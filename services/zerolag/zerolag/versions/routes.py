@@ -342,7 +342,8 @@ async def start_run(
     except BaseException:
         runs.release(project.id)
         raise
-    runs.start(app, run.id, project.id, project.owner_id, build_id)
+    actor = access.user.id if access.role == "collaborator" else None  # counts as theirs
+    runs.start(app, run.id, project.id, project.owner_id, build_id, actor)
     return {"id": run.id}
 
 

@@ -23,16 +23,30 @@ TOKEN_NAME = "Builder session"
 
 @asynccontextmanager
 async def builder_client(
-    app: FastAPI, db: AsyncSession, owner_id: str, *, long_running: bool = False
+    app: FastAPI,
+    db: AsyncSession,
+    owner_id: str,
+    *,
+    long_running: bool = False,
+    agent_id: str | None = None,
+    actor_user_id: str | None = None,
 ) -> AsyncIterator[anthropic.AsyncAnthropic]:
     """`db` is the caller's session; it is not used for the token. The token is issued and
     revoked in short sessions of their own, committed at once, because the gateway
     authenticates it on another connection while the caller's transaction is still open.
-    `long_running`: the build of a `task` agent (its token lives as long as that build)."""
+    `long_running`: the build of a `task` agent (its token lives as long as that build).
+    `agent_id` and `actor_user_id`: a collaborator's turn on that agent (its spend counts
+    toward the agent's helper allowance)."""
     del db
     async with app.state.sessionmaker() as s:
         plaintext, row = await issue_token(
-            s, owner_id, "builder", TOKEN_NAME, long_running=long_running
+            s,
+            owner_id,
+            "builder",
+            TOKEN_NAME,
+            long_running=long_running,
+            agent_id=agent_id,
+            actor_user_id=actor_user_id,
         )
         token_id = row.id
         await s.commit()

@@ -426,6 +426,7 @@ OWNER_ONLY = [
 SHARING = [
     ("POST", "/api/projects/{pid}/invite-links", {}),
     ("GET", "/api/projects/{pid}/sharing", None),
+    ("PUT", "/api/projects/{pid}/sharing/allowance", {"helperAllowanceUsd": "1.00"}),
     ("DELETE", "/api/projects/{pid}/invite-links/lnk_x", None),
     ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
 ]

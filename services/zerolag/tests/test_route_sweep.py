@@ -426,6 +426,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {}}
     if "/improvements" in path and method == "POST":
         return {"json": {}}
+    if path.endswith("/sharing/allowance"):
+        return {"json": {"helperAllowanceUsd": "1.00"}}
     if path.endswith("/autonomy") and method == "PUT":
         return {"json": {"mode": "off"}}
     if path.endswith("/autonomy/prepare"):
@@ -472,6 +474,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/changes"): _create_project,
     ("POST", "/api/projects/{project_id}/invite-links"): _create_project,
     ("GET", "/api/projects/{project_id}/sharing"): _create_project,
+    ("PUT", "/api/projects/{project_id}/sharing/allowance"): _create_project,
     ("DELETE", "/api/projects/{project_id}/invite-links/{link_id}"): _create_project,
     ("DELETE", "/api/projects/{project_id}/collaborators/{user_id}"): _create_project,
     ("POST", "/api/projects/{project_id}/changes/revert"): _create_project,

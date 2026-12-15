@@ -165,8 +165,10 @@ async def _turn(
     project: Project,
     text: str,
     author_email: str | None = None,
+    actor_user_id: str | None = None,
 ) -> None:
-    """`author_email`: a collaborator's turn (their email is kept on their message)."""
+    """`author_email`: a collaborator's turn (their email is kept on their message);
+    `actor_user_id`: that collaborator (their turn counts toward the helper allowance)."""
     try:
         await run_turn(
             request.app,
@@ -176,6 +178,7 @@ async def _turn(
             _start_from(text),
             collaborator=author_email is not None,
             author_email=author_email,
+            actor_user_id=actor_user_id,
         )
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -350,8 +353,15 @@ async def send_message(
     _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
     project = access.project
-    author = access.user.email if access.role == "collaborator" else None
-    await _turn(request, access.scope, project, body.text, author)
+    helper = access.user if access.role == "collaborator" else None
+    await _turn(
+        request,
+        access.scope,
+        project,
+        body.text,
+        helper.email if helper else None,
+        helper.id if helper else None,
+    )
     return await agent_view(access, request.app.state.settings, project)
 
 

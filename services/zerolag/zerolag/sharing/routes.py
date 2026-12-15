@@ -2,10 +2,10 @@
 POST /api/invites/accept (the token travels in the body, never the URL)."""
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
@@ -42,8 +42,29 @@ async def create_invite_link(access: OwnerAgent, db: Db, request: Request) -> di
 
 
 @router.get("/api/projects/{project_id}/sharing")
-async def get_sharing(access: OwnerAgent, db: Db) -> dict:
-    pid = access.project.id
+async def get_sharing(access: OwnerAgent, db: Db, request: Request) -> dict:
+    return await _sharing(db, access.project.id, request)
+
+
+class AllowanceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # "7.50", a number, or null/blank for the default; checked by `service.parse_allowance`.
+    helperAllowanceUsd: Any = Field(...)
+
+
+@router.put("/api/projects/{project_id}/sharing/allowance")
+async def set_allowance(body: AllowanceBody, access: OwnerAgent, db: Db, request: Request) -> dict:
+    try:
+        amount = service.parse_allowance(body.helperAllowanceUsd)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    await service.set_allowance(db, access.project.id, amount)
+    await db.commit()
+    return await _sharing(db, access.project.id, request)
+
+
+async def _sharing(db: Db, pid: str, request: Request) -> dict:
+    """The Share dialog's payload: collaborators, open links and the helper allowance."""
     rows = (
         await db.execute(
             select(ProjectCollaborator, User.email)
@@ -73,6 +94,7 @@ async def get_sharing(access: OwnerAgent, db: Db) -> dict:
             {"id": link.id, "createdAt": _iso(link.created_at), "expiresAt": _iso(link.expires_at)}
             for link in links
         ],
+        **await service.allowance_view(db, pid, request.app.state.settings),
     }
 
 

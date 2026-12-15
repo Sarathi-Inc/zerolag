@@ -3,6 +3,8 @@
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,11 +13,14 @@ from zerolag.accounts.models import User
 from zerolag.accounts.service import hash_token
 from zerolag.builder.models import Project
 from zerolag.config import Settings
+from zerolag.proxy.limits import helper_allowance, helper_spent_today
 from zerolag.sharing.access import is_employee_project
-from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink
+from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink, ProjectShareSettings
 
 MAX_COLLABORATORS = 10
 LINK_DAYS = 7
+MAX_ALLOWANCE = Decimal(1000)
+BAD_ALLOWANCE = "The helper allowance must be between $0 and $1,000."
 
 MESSAGES = {
     "expired": "This invite link has expired.",
@@ -25,6 +30,49 @@ MESSAGES = {
     "employee": "AI employees can't be shared yet.",
     "full": "This agent already has 10 collaborators.",
 }
+
+
+def _usd(amount: Decimal) -> str:
+    return str(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def parse_allowance(value: Any) -> Decimal | None:
+    """The owner's helper allowance from a request: None (or blank) for the default, else
+    0-1000 dollars with at most two decimals. Raises ValueError (`BAD_ALLOWANCE`)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    # A string or a plain number; anything else (true, a list) reads as no amount.
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    text = value.strip() if isinstance(value, str) else str(value) if number else ""
+    try:
+        amount = Decimal(text)
+    except InvalidOperation:
+        raise ValueError(BAD_ALLOWANCE) from None
+    if not amount.is_finite() or not 0 <= amount <= MAX_ALLOWANCE:
+        raise ValueError(BAD_ALLOWANCE)
+    if amount != amount.quantize(Decimal("0.01")):  # more than two decimals
+        raise ValueError(BAD_ALLOWANCE)
+    return amount
+
+
+async def set_allowance(db: AsyncSession, project_id: str, amount: Decimal | None) -> None:
+    row = await db.get(ProjectShareSettings, project_id)
+    if row is None:
+        row = ProjectShareSettings(project_id=project_id)
+        db.add(row)
+    row.helper_allowance_usd = amount
+    await db.flush()
+
+
+async def allowance_view(db: AsyncSession, project_id: str, settings: Settings) -> dict:
+    """The sharing payload's allowance fields: the amount, whether it is the default, and
+    what collaborators have caused on the agent today."""
+    row = await db.get(ProjectShareSettings, project_id)
+    return {
+        "helperAllowanceUsd": _usd(await helper_allowance(db, project_id, settings)),
+        "helperAllowanceIsDefault": row is None or row.helper_allowance_usd is None,
+        "helpersSpentTodayUsd": _usd(await helper_spent_today(db, project_id, datetime.now(UTC))),
+    }
 
 
 def link_url(settings: Settings, token: str) -> str:

@@ -12,6 +12,8 @@ from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import AGENT_PURPOSES, SHARE_PURPOSES, ModelToken
+from zerolag.runtime.models import AgentRuntime
+from zerolag.sharing.models import ProjectShareSettings
 from zerolag.tools.models import ToolEvent
 
 _QUANTUM = Decimal("0.000001")
@@ -20,17 +22,22 @@ _QUANTUM = Decimal("0.000001")
 # refusal body carries it as "code".
 LIMIT_HEADER = "x-zerolag-limit"
 
-LimitCode = Literal["daily_limit", "monthly_limit", "agent_share_limit", "account_disabled"]
+LimitCode = Literal[
+    "daily_limit", "monthly_limit", "agent_share_limit", "account_disabled", "helper_limit"
+]
 
 _DAILY = "You've reached your daily spending limit of "
 _MONTHLY = "You've reached your monthly spending limit of "
 _SHARE = "Deployed agents have used their share of today's limit "
+# A collaborator's own limit on one shared agent: theirs to see, never rewritten for them.
+_HELPER = "This agent's helper allowance for today is used up."
 # Every refusal sentence starts with its prefix (the amounts and times come after).
 _PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
     (_DAILY, "daily_limit"),
     (_MONTHLY, "monthly_limit"),
     (_SHARE, "agent_share_limit"),
     (DISABLED, "account_disabled"),
+    (_HELPER, "helper_limit"),
 )
 # Sentences stored before the admin page (run errors, feedback notes): recognised, never made.
 _LEGACY_PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
@@ -91,6 +98,8 @@ def with_contact(sentence: str, code: str, settings: Settings) -> str:
     """The Studio's form of a refusal: who to ask, when a contact email is set."""
     if code == "account_disabled":
         return disabled_sentence(settings)
+    if code == "helper_limit":  # the owner raises it, not the admin
+        return sentence
     email = settings.contact_email()
     return f"{sentence} To raise it, contact {email}." if email else sentence
 
@@ -120,9 +129,19 @@ OWNER_LIMIT_MESSAGE = (
 # A refusal sentence anywhere in a text ("The model call failed (429): You've reached ..."),
 # up to the end of its line or JSON string: a quote, backslash or newline ends it, so the
 # same pattern is safe on raw JSON and event-stream text.
+# The helper allowance's sentence is the collaborator's own: left as it is.
 _REFUSAL_IN_TEXT = re.compile(
-    "(?:" + "|".join(re.escape(p) for p in LIMIT_PREFIXES) + r')[^"\\\n]*'
+    "(?:" + "|".join(re.escape(p) for p in LIMIT_PREFIXES if p != _HELPER) + r')[^"\\\n]*'
 )
+
+
+_HELPER_IN_TEXT = re.compile(re.escape(_HELPER) + r'[^"\\\n]*')
+
+
+def helper_refusal_in(text: str | None) -> str | None:
+    """The helper allowance's refusal sentence inside `text` (an agent's run error), or None."""
+    found = _HELPER_IN_TEXT.search(text) if isinstance(text, str) else None
+    return found.group(0) if found else None
 
 
 def for_collaborator(text: str | None) -> str | None:
@@ -220,6 +239,49 @@ async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> D
     return total.quantize(_QUANTUM)
 
 
+async def helper_allowance(db: AsyncSession, project_id: str, settings: Settings) -> Decimal:
+    """What collaborators may cause on this agent per day: the owner's amount or the default."""
+    row = await db.get(ProjectShareSettings, project_id)
+    if row is not None and row.helper_allowance_usd is not None:
+        return row.helper_allowance_usd
+    return settings.helper_allowance_usd
+
+
+async def _agent_ids(db: AsyncSession, project_id: str) -> list[str]:
+    """The ids an agent's tokens carry: its project id, and its runtime id (case runs)."""
+    runtime = await db.scalar(select(AgentRuntime.id).where(AgentRuntime.project_id == project_id))
+    return [project_id] if runtime is None else [project_id, runtime]
+
+
+async def _project_of(db: AsyncSession, agent_id: str) -> str:
+    """The project behind a token's agent id (a runtime id or the project id itself)."""
+    project_id = await db.scalar(select(AgentRuntime.project_id).where(AgentRuntime.id == agent_id))
+    return project_id or agent_id
+
+
+async def helper_spent_today(db: AsyncSession, agent_id: str, now: datetime) -> Decimal:
+    """Model plus tool spend since 00:00 UTC that collaborators caused on this agent (its
+    project id): tokens that carry the agent and an actor."""
+    now = now.astimezone(UTC)
+    end = _next_day(now)
+    ids = await _agent_ids(db, agent_id)
+    total = Decimal(0)
+    for table in (UsageEvent, ToolEvent):
+        part = await db.scalar(
+            select(func.coalesce(func.sum(table.cost_usd), 0))
+            .select_from(table)
+            .join(ModelToken, ModelToken.id == table.token_id)
+            .where(
+                ModelToken.agent_id.in_(ids),
+                ModelToken.actor_user_id.is_not(None),
+                table.created_at >= end - timedelta(days=1),
+                table.created_at < end,
+            )
+        )
+        total += Decimal(part)
+    return total.quantize(_QUANTUM)
+
+
 async def limit_refusal(
     db: AsyncSession, user: User, settings: Settings, now: datetime
 ) -> Refusal | None:
@@ -255,7 +317,8 @@ async def spend_refusal(
     db: AsyncSession, token: ModelToken, user: User, settings: Settings, now: datetime
 ) -> Refusal | None:
     """Why this token may not spend now, or None. The account's limits come first, then
-    the agents' share for agent tokens."""
+    the agents' share for agent tokens, then the agent's helper allowance for a
+    collaborator's token."""
     now = now.astimezone(UTC)
     if (refusal := await limit_refusal(db, user, settings, now)) is not None:
         return refusal
@@ -268,6 +331,12 @@ async def spend_refusal(
                 f"{_SHARE}(${share:.2f}). It renews at {_when(at, now)}.",
                 at,
             )
+    if token.actor_user_id is not None and token.agent_id is not None:
+        project_id = await _project_of(db, token.agent_id)
+        allowance = await helper_allowance(db, project_id, settings)
+        if await helper_spent_today(db, project_id, now) >= allowance:
+            at = _next_day(now)
+            return Refusal("helper_limit", f"{_HELPER} It renews at {_when(at, now)}.", at)
     return None
 
 
