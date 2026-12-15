@@ -14,7 +14,6 @@ from zerolag.accounts.service import hash_token
 from zerolag.builder.models import Project
 from zerolag.config import Settings
 from zerolag.proxy.limits import helper_allowance, helper_spent_today
-from zerolag.sharing.access import is_employee_project
 from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink, ProjectShareSettings
 
 MAX_COLLABORATORS = 10
@@ -27,7 +26,6 @@ MESSAGES = {
     "used": "This invite link has already been used.",
     "cancelled": "This invite link was cancelled.",
     "own": "This is your own agent.",
-    "employee": "AI employees can't be shared yet.",
     "full": "This agent already has 10 collaborators.",
 }
 
@@ -151,8 +149,6 @@ async def judge(
         state = "used"
     elif link.expires_at <= datetime.now(UTC):
         state = "expired"
-    elif await is_employee_project(db, project.id):
-        state = "employee"
     elif await collaborator_count(db, project.id) >= MAX_COLLABORATORS:
         state = "full"
     else:

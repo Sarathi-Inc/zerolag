@@ -562,6 +562,7 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
             max_tool_calls=MAX_TOOL_CALLS,
             long_running=True,  # all of the Assistant's tokens: the counts are per agent
             expires_at=_now() + TOKEN_LIFETIME,
+            actor_user_id=job.actor_user_id,
         )
         if job.token_id:
             await _revoke(db, job.token_id)
@@ -659,6 +660,8 @@ async def start_job(
             raise LookupError("no such thread for this owner and agent")
         if outside and agent_id is None:
             raise LookupError("an outside job needs an AI employee")
+        if thread.helper_user_id is not None and (thread.routine_id is not None or outside):
+            raise LookupError("a helper thread is a chat")
         if (thread.routine_id is not None or outside) and status != "active":
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
@@ -695,6 +698,9 @@ async def start_job(
             # Outside data carries over within a thread (memory's trust rule).
             read_outside_data=thread.read_outside_data,
             outside=outside,
+            # A collaborator's helper thread: they caused the job (its spend counts toward the
+            # agent's helper allowance), though it runs as the owner.
+            actor_user_id=thread.helper_user_id,
         )
         db.add(job)
         await db.flush()

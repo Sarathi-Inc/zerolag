@@ -13,7 +13,7 @@ from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.http import require_json
 from zerolag.sharing import service
-from zerolag.sharing.access import Agent, OwnerAgent, is_employee_project
+from zerolag.sharing.access import Agent, OwnerAgent
 from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink
 
 router = APIRouter(tags=["sharing"], dependencies=[Depends(require_json)])
@@ -30,8 +30,6 @@ def _iso(dt: datetime) -> str:
 @router.post("/api/projects/{project_id}/invite-links", status_code=201)
 async def create_invite_link(access: OwnerAgent, db: Db, request: Request) -> dict:
     pid = access.project.id
-    if await is_employee_project(db, pid):
-        raise HTTPException(status_code=400, detail=service.MESSAGES["employee"])
     if await service.collaborator_count(db, pid) >= service.MAX_COLLABORATORS:
         raise HTTPException(status_code=409, detail=service.MESSAGES["full"])
     link, token = await service.create_link(db, pid, access.user.id)

@@ -1,7 +1,8 @@
 """/api/assistant: the Assistant's chat threads, their messages and jobs.
 
 Session only: a model token never reads or drives the chat. Every row is scoped to the
-signed-in owner. Message bodies are stored encrypted and decrypted here for the owner.
+signed-in owner, except a helper thread: the collaborator testing that AI employee reaches it
+too (`_thread`), and its owner only reads it. Message bodies are stored encrypted and decrypted here for the owner.
 Writes are committed before a job starts and before the response is sent.
 """
 
@@ -36,6 +37,7 @@ MSG_BUSY = jobs.THREAD_BUSY
 MSG_ROUTINE_THREAD = "This thread shows a routine's runs. Ask in the chat instead."
 MSG_OUTSIDE_THREAD = "This thread shows a task from outside Zerolag. Ask in the chat instead."
 MSG_ARCHIVED = "This conversation was closed. Reload to continue in the new one."
+MSG_HELPER_THREAD = "This is a collaborator's test conversation."
 JOB_KIND = "assistant"
 EMPLOYEE_JOB_KIND = "employee"  # a thread with an agent id is an AI employee's
 CONTEXT_CAP = 20_000
@@ -107,14 +109,37 @@ def _job(job: AssistantJob | None) -> dict[str, Any] | None:
     return out
 
 
-async def _thread(db: Db, owner: User, thread_id: str, lock: bool = False) -> AssistantThread:
-    stmt = select(AssistantThread).where(
-        AssistantThread.id == thread_id, AssistantThread.owner_id == owner.id
-    )
+async def _helps(db: Db, user: User, thread: AssistantThread) -> bool:
+    """Whether `user` is the collaborator of this helper thread and still shares its AI
+    employee (removed, the owner disabled or the agent gone: no)."""
+    from zerolag.sharing.access import agent_access
+
+    if thread.helper_user_id is None or thread.helper_user_id != user.id or not thread.agent_id:
+        return False
+    try:
+        access = await agent_access(thread.agent_id, db, user)
+    except HTTPException:
+        return False
+    return access.role == "collaborator" and access.owner.id == thread.owner_id
+
+
+async def _thread(db: Db, user: User, thread_id: str, lock: bool = False) -> AssistantThread:
+    """A thread the signed-in person may see: their own, or the helper thread they test an
+    AI employee in (owned by its owner's account). Anything else is not found."""
+    stmt = select(AssistantThread).where(AssistantThread.id == thread_id)
     row = await db.scalar(stmt.with_for_update() if lock else stmt)
-    if row is None:
+    if row is None or (row.owner_id != user.id and not await _helps(db, user, row)):
         raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
     return row
+
+
+async def _job_thread(db: Db, user: User, job_id: str) -> AssistantJob:
+    """A job on a thread the signed-in person may see (`_thread`), else not found."""
+    job = await db.scalar(select(AssistantJob).where(AssistantJob.id == job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    await _thread(db, user, job.thread_id)
+    return job
 
 
 async def _latest_job(db: Db, thread_id: str) -> AssistantJob | None:
@@ -185,7 +210,10 @@ async def _start(
     one_per_thread: bool = False,
 ) -> str:
     """Post the person's message, commit, start the job. If the runtime refuses, the new
-    rows in `undo` are removed again and the refusal's sentence is shown."""
+    rows in `undo` are removed again and the refusal's sentence is shown.
+
+    The job runs as the thread's owner: on a helper thread that is the AI employee's owner
+    (their apps, their limits), with the collaborator as its actor (`start_job`)."""
     settings = request.app.state.settings
     context = await _context(db, settings, thread.id)
     message_id = await jobs.post_message(
@@ -195,7 +223,7 @@ async def _start(
     try:
         return await jobs.start_job(
             request.app,
-            owner_id=owner.id,
+            owner_id=thread.owner_id,
             thread_id=thread.id,
             kind=EMPLOYEE_JOB_KIND if thread.agent_id else JOB_KIND,
             messages=_first_message(context, text),
@@ -360,6 +388,9 @@ async def send_message(
     if thread.outside:
         # An outside task's thread is read-only too: its job answers the outside caller.
         raise HTTPException(status_code=409, detail=MSG_OUTSIDE_THREAD)
+    if thread.helper_user_id is not None and thread.helper_user_id != owner.id:
+        # A collaborator's test conversation: the owner reads it, only the collaborator asks.
+        raise HTTPException(status_code=409, detail=MSG_HELPER_THREAD)
     latest = await _latest_job(db, thread.id)
     if latest is not None and latest.status in ACTIVE:
         raise HTTPException(status_code=409, detail=MSG_BUSY)
@@ -410,11 +441,7 @@ BOOKKEEPING = ("share_plan", "progress", "ask_person", "final_answer")
 async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
     """The job's tool steps in words, oldest first. Each summary is built from the step's
     input only, never its result."""
-    found = await db.scalar(
-        select(AssistantJob.id).where(AssistantJob.id == job_id, AssistantJob.owner_id == owner.id)
-    )
-    if found is None:
-        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    await _job_thread(db, owner, job_id)
     rows = (
         await db.scalars(
             select(AssistantStep)
@@ -445,12 +472,8 @@ async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict
 
 @router.post("/jobs/{job_id}/stop", status_code=204)
 async def stop_job(job_id: str, db: Db, owner: Owner) -> Response:
-    found = await db.scalar(
-        select(AssistantJob.id).where(AssistantJob.id == job_id, AssistantJob.owner_id == owner.id)
-    )
-    if found is None:
-        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
-    await jobs.request_stop(db, owner.id, job_id)
+    job = await _job_thread(db, owner, job_id)
+    await jobs.request_stop(db, job.owner_id, job_id)
     return Response(status_code=204)
 
 

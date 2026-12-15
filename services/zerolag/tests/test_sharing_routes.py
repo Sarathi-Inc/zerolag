@@ -131,20 +131,21 @@ async def test_owner_opening_own_link(app):
     assert (r.status_code, r.json()["detail"]) == (409, "This is your own agent.")
 
 
-async def test_employee_projects_cannot_be_shared(app):
+async def test_employee_projects_can_be_shared(app):
+    """Helper mode: an AI employee is shared like any agent (a link made before it became one
+    still works)."""
     owner, oid, pid = await _setup(app)
     token = await _link(owner, pid)
     async with app.state.sessionmaker() as s:
         s.add(Employee(project_id=pid, owner_id=oid, prd_version=1, status="active"))
         await s.commit()
     r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    assert (r.status_code, r.json()["detail"]) == (400, "AI employees can't be shared yet.")
+    assert r.status_code == 201, r.text
     other, _ = await _login(app)
-    assert (await other.post("/api/invites/preview", json={"token": token})).json()[
-        "state"
-    ] == "employee"
+    seen = (await other.post("/api/invites/preview", json={"token": token})).json()
+    assert (seen["state"], seen["message"]) == ("ok", None)
     r = await other.post("/api/invites/accept", json={"token": token})
-    assert (r.status_code, r.json()["detail"]) == (409, "AI employees can't be shared yet.")
+    assert (r.status_code, r.json()) == (200, {"projectId": pid})
 
 
 async def test_ten_collaborators_max(app):

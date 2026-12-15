@@ -6,7 +6,8 @@ or one of its routines' threads. Its spec:
   version's learned rules, approvals, the untrusted-data rules, plan first; a routine's run
   adds that nobody is watching);
 - the Assistant's tools but `propose_employee` and `ask_person`, plus the employee-only tools
-  registered with `add_tool` (Task 2), and memory's tools and prompt section when memory is on. App access is
+  registered with `add_tool` (Task 2), and memory's tools and prompt section when memory is on
+  (a collaborator's helper thread: no memory and no browser tools). App access is
   limited by the employee's own permissions (the plan's apps), enforced by the tool gateway;
 - the Assistant's hook around each tool (plan first; approvals and browser jobs become waits)
   and its wrapping of results as untrusted data.
@@ -21,6 +22,7 @@ from sqlalchemy import select
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
 from zerolag.assistant.models import AssistantJob, AssistantThread
+from zerolag.browser import tools as browser_tools
 from zerolag.employees.identity import load_plan
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.plan import DEFAULT_RUN_USD, MAX_RUN_MINUTES, MAX_RUN_STEPS, RunLimits
@@ -101,22 +103,36 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
         if job is not None and version is not None:  # the version whose rules it loaded
             job.version_number = version.number
             await db.commit()
-        routine_id = await db.scalar(
-            select(AssistantThread.routine_id).where(AssistantThread.id == ctx.thread_id)
-        )
+        found = (
+            await db.execute(
+                select(AssistantThread.routine_id, AssistantThread.helper_user_id).where(
+                    AssistantThread.id == ctx.thread_id
+                )
+            )
+        ).first()
+        routine_id, helper_user_id = found if found is not None else (None, None)
+        helper = helper_user_id is not None
         routine_name: str | None = None
         if routine_id is not None:
             routine_name = await db.scalar(
                 select(EmployeeRoutine.name).where(EmployeeRoutine.id == routine_id)
             )
             routine_name = routine_name or "Routine"
-    tools = [t for t in brain.base_tools(ctx.app) if t.name not in NOT_OFFERED]
+    # A collaborator's helper thread never drives a browser (it could sign in to the owner's
+    # accounts), so its tools leave the browser out.
+    skip = NOT_OFFERED + (browser_tools.NAMES if helper else ())
+    tools = [t for t in brain.base_tools(ctx.app) if t.name not in skip]
     names = {t.name for t in tools}
     tools += [t for name, t in _EXTRA.items() if name not in names]
     tools, memory = await brain.with_memory(ctx, tools)
     return jobs.JobSpec(
         system_prompt=system_prompt(
-            plan, routine_name=routine_name, memory=memory, rules=rules, outside=outside
+            plan,
+            routine_name=routine_name,
+            memory=memory,
+            rules=rules,
+            outside=outside,
+            helper=helper,
         ),
         tools=tools,
         wrap_result=brain.wrap_result,

@@ -37,7 +37,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from zerolag.assistant import runtime as jobs
-from zerolag.assistant.models import AssistantJob, AssistantStep
+from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
 from zerolag.connections import approvals, composite
 from zerolag.connections import tools as app_tools
 from zerolag.employees.models import EmployeeScanPage
@@ -518,11 +518,21 @@ async def _base_refusal(app: Any, owner_id: str, agent_id: str, base: str) -> st
     return None
 
 
-async def _outside(ctx: jobs.JobContext) -> bool:
-    """Whether the job is an outside task's. Fails closed: a job that isn't found counts."""
+async def _held(ctx: jobs.JobContext) -> bool:
+    """Whether the job's writes wait for the owner: an outside task's, or a collaborator's in
+    a helper thread. Fails closed: a job or thread that isn't found counts."""
     async with ctx.app.state.sessionmaker() as db:
-        outside = await db.scalar(select(AssistantJob.outside).where(AssistantJob.id == ctx.job_id))
-    return outside is not False
+        found = (
+            await db.execute(
+                select(AssistantJob.outside, AssistantThread.helper_user_id)
+                .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+                .where(AssistantJob.id == ctx.job_id, AssistantThread.id == ctx.thread_id)
+            )
+        ).first()
+    if found is None:
+        return True
+    outside, helper_user_id = found
+    return outside is not False or helper_user_id is not None
 
 
 async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
@@ -536,7 +546,7 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         return _refused(f"A document can hold at most {MAX_TEXT:,} characters.")
     if await _writes_so_far(ctx) >= MAX_WRITES:
         return _refused(TOO_MANY_WRITES)
-    if not await _outside(ctx):
+    if not await _held(ctx):
         return jobs.ToolOutcome(
             await write_document(
                 ctx.app,
@@ -547,8 +557,8 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
                 text=text,
             )
         )
-    # An outside task's write waits for the owner: one card; the executor writes it once
-    # approved (`connections/executor.py`), re-checking the base then.
+    # An outside task's or a helper thread's write waits for the owner: one card; the
+    # executor writes it once approved (`connections/executor.py`), re-checking the base then.
     if sentence := await _base_refusal(ctx.app, ctx.owner_id, ctx.agent_id, base):
         return _refused(sentence)
     label = f'Save "{title}" to {base}'

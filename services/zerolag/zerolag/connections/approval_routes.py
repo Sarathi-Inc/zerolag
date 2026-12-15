@@ -101,6 +101,7 @@ async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approva
             AssistantStep.approval_id.in_(ids),
             AssistantJob.owner_id == owner_id,
             AssistantThread.private.is_(False),
+            AssistantThread.helper_user_id.is_(None),
         )
     )
     return {i for i in rows.all() if i}

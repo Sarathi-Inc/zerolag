@@ -180,14 +180,13 @@ async def test_collaborator_cannot_approve_an_employee_plan(app):
         assert latest.approved_at is None
 
 
-async def test_collaborator_loses_an_agent_that_became_an_employee(app):
+async def test_collaborator_keeps_an_agent_that_became_an_employee(app):
+    """Helper mode: an agent the owner turns into an AI employee stays shared."""
     owner, oid, helper, _hid, pid = await _shared(app)
-    assert (await helper.get(f"/api/projects/{pid}")).status_code == 200
     async with app.state.sessionmaker() as s:
         s.add(Employee(project_id=pid, owner_id=oid, prd_version=1))
         await s.commit()
-    r = await helper.get(f"/api/projects/{pid}")
-    assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
+    assert (await helper.get(f"/api/projects/{pid}")).status_code == 200
     assert (await owner.get(f"/api/projects/{pid}")).status_code == 200
 
 
@@ -431,7 +430,7 @@ SHARING = [
     ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
 ]
 # Never shared: the agent's app permissions key on the signed-in person (the owner's apps),
-# and an AI employee's outside access (employees can't be shared yet).
+# and an AI employee's outside access (owner-only in helper mode).
 OUTSIDE = [
     ("GET", "/api/employees/{pid}/outside", None),
     ("POST", "/api/employees/{pid}/outside/enable", {}),
@@ -439,6 +438,13 @@ OUTSIDE = [
     ("POST", "/api/employees/{pid}/outside/keys", {"name": "Helper's key"}),
     ("DELETE", "/api/employees/{pid}/outside/keys/key_x", None),
     ("POST", "/api/employees/{pid}/outside/webhook-secret", {}),
+]
+# Helper mode (tested in test_helper_threads.py): the collaborator's own test conversation,
+# and the owner's list of them.
+HELPER = [
+    ("GET", "/api/employees/{pid}/helper-thread", None),
+    ("POST", "/api/employees/{pid}/helper-thread/new", {}),
+    ("GET", "/api/employees/{pid}/helper-threads", None),
 ]
 NOT_SHARED = [
     ("GET", "/api/agents/{pid}/permissions", None),
@@ -580,8 +586,8 @@ async def test_agent_app_permissions_stay_the_owners(app, kdb, _key, method, pat
 
 @pytest.mark.parametrize(("method", "path", "body"), OUTSIDE, ids=_ids(OUTSIDE))
 async def test_employee_outside_access_stays_the_owners(app, kdb, _key, method, path, body):
-    """Even with a collaborator row on an employee's project (which sharing never makes), the
-    outside-access routes answer "not found" and change nothing."""
+    """A collaborator on an employee's project (helper mode): the outside-access routes
+    answer "not found" and change nothing."""
     from test_route_sweep import _create_outside
 
     from zerolag.employees.models import Employee
@@ -666,7 +672,7 @@ async def test_every_agent_route_is_classified(app):
     }
     seed = {k: f"x_{k}" for k in ("pid", "case", "fid", "iid", "run", "kb")}
     classified = {_resolve(app, m, f"/api/projects/p1{p}") for m, p, _ in ROUTES}
-    for listed in (ALLOWED, OWNER_ONLY, SHARING, NOT_SHARED):
+    for listed in (ALLOWED, OWNER_ONLY, SHARING, NOT_SHARED, HELPER):
         classified |= {_resolve(app, m, _fill(p, seed)) for m, p, _ in listed}
     unclassified = sorted(agent_routes - classified)
     assert not unclassified, f"classify these for collaborators: {unclassified}"

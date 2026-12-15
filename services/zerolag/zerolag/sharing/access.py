@@ -44,10 +44,8 @@ async def agent_access(
             ProjectCollaborator.user_id == user.id,
         )
     )
-    # An AI employee can't be shared yet: a shared agent the owner turns into one is closed
-    # to its collaborators (its routines would run on the owner's apps).
-    if shared is not None and await is_employee_project(db, project.id):
-        shared = None
+    # An AI employee is shared in helper mode: its owner-only routes (routines, pause, the
+    # owner's chat, outside access, approvals) stay keyed on the owner's id.
     owner = await db.get(User, project.owner_id) if shared is not None else None
     if owner is None or owner.disabled_at is not None:
         raise HTTPException(status_code=404, detail="Not found")

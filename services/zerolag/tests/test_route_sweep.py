@@ -326,6 +326,35 @@ async def _create_employee(client: httpx.AsyncClient):
     return employee_id, verify
 
 
+async def _create_helper_employee(client: httpx.AsyncClient):
+    """A's AI employee (by project id) for the helper-mode routes: B, not a collaborator,
+    gets no helper thread on it and no list of them."""
+    from sqlalchemy import func, select
+
+    from zerolag.assistant.models import AssistantThread
+    from zerolag.employees.models import Employee
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    employee_id, _routine_id = await _make_employee(client)
+    async with app.state.sessionmaker() as s:
+        project_id = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_employee(client_a, employee_id)
+        async with app.state.sessionmaker() as s:
+            helpers = await s.scalar(
+                select(func.count())
+                .select_from(AssistantThread)
+                .where(
+                    AssistantThread.agent_id == project_id,
+                    AssistantThread.helper_user_id.is_not(None),
+                )
+            )
+        assert helpers == 0
+
+    return project_id, verify
+
+
 async def _create_outside(client: httpx.AsyncClient):
     """A's employee with outside access on and one key."""
     from sqlalchemy import select
@@ -570,6 +599,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/{employee_id}/thread/new"): _create_employee,
     ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
     ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
+    ("GET", "/api/employees/{project_id}/helper-thread"): _create_helper_employee,
+    ("POST", "/api/employees/{project_id}/helper-thread/new"): _create_helper_employee,
+    ("GET", "/api/employees/{project_id}/helper-threads"): _create_helper_employee,
     ("GET", "/api/employees/{project_id}/outside"): _create_outside,
     ("POST", "/api/employees/{project_id}/outside/enable"): _create_outside,
     ("POST", "/api/employees/{project_id}/outside/disable"): _create_outside,
