@@ -5,9 +5,10 @@ own outside thread, opened by "From outside: <first 6 words>". When no outside s
 it waits `queued`: a per-employee FIFO of up to MAX_QUEUED tasks, started oldest first by
 `drain` (the minute tick `outside.drain`, and right after any outside job ends). A task queued
 for QUEUE_HOURS without starting ends `expired`. Revoking a key ends that key's queued tasks
-`cancelled`, and turning outside access off ends all of them (`cancel_queued`, no webhook: the
-caller's key is gone); a task found that way when it would start is ended the same way. Tasks
-already running carry on.
+`cancelled`, and turning outside access off ends all of its key tasks (`cancel_queued`, no
+webhook: the caller's key is gone); revoking a personal token ends its queued tasks the same
+way. A task found that way when it would start is ended the same way. Tasks already running
+carry on.
 
 The task follows its job through the runtime's observer. Observer events can come twice (a
 step run again after a restart) and a `running` one can be missed after a crash, so the job
@@ -67,6 +68,7 @@ KEY_NAME_MAX = 60
 QUEUE_FULL = "This AI employee has too many tasks waiting. Try again later."
 EXPIRED = "This task waited 24 hours without starting."
 KEY_REVOKED = "This task was cancelled because its key was revoked."
+TOKEN_REVOKED = "This task was cancelled because its token was revoked."
 ACCESS_OFF = "This task was cancelled because outside access was turned off."
 NOT_STARTED = "This task couldn't be started."
 
@@ -285,16 +287,28 @@ async def _end_cancelled(
 
 
 async def cancel_queued(
-    db: AsyncSession, settings: Any, employee_id: str, key_id: str | None = None
+    db: AsyncSession,
+    settings: Any,
+    employee_id: str | None = None,
+    key_id: str | None = None,
+    *,
+    token_id: str | None = None,
 ) -> None:
-    """End the employee's queued tasks (only `key_id`'s when given) `cancelled`, in the
-    caller's transaction: its key was revoked, or outside access was turned off."""
-    stmt = select(EmployeeTask).where(
-        EmployeeTask.employee_id == employee_id, EmployeeTask.status == "queued"
-    )
-    if key_id is not None:
-        stmt = stmt.where(EmployeeTask.key_id == key_id)
-    sentence = KEY_REVOKED if key_id is not None else ACCESS_OFF
+    """End queued tasks `cancelled`, in the caller's transaction: a revoked personal token's
+    (`token_id`), a revoked key's (`key_id`), or, with only `employee_id`, every key task of
+    an employee whose outside access was turned off (a personal token doesn't need that
+    switch, so its tasks wait on)."""
+    stmt = select(EmployeeTask).where(EmployeeTask.status == "queued")
+    if token_id is not None:
+        stmt = stmt.where(EmployeeTask.token_id == token_id)
+        sentence = TOKEN_REVOKED
+    elif key_id is not None:
+        stmt = stmt.where(EmployeeTask.employee_id == employee_id, EmployeeTask.key_id == key_id)
+        sentence = KEY_REVOKED
+    else:
+        assert employee_id is not None
+        stmt = stmt.where(EmployeeTask.employee_id == employee_id, EmployeeTask.key_id.is_not(None))
+        sentence = ACCESS_OFF
     for task in (await db.scalars(stmt.order_by(EmployeeTask.id).with_for_update())).all():
         await _end_cancelled(db, task, sentence, settings)
 

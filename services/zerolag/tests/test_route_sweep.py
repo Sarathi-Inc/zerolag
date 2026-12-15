@@ -354,6 +354,22 @@ async def _create_outside(client: httpx.AsyncClient):
     return project_id, verify
 
 
+async def _create_personal_token(client: httpx.AsyncClient):
+    """A personal token of A's."""
+    r = await client.post(
+        "/api/personal-tokens",
+        json={"name": "A's token", "all_employees": True, "employee_ids": [], "delegate": False},
+    )
+    assert r.status_code == 201, r.text
+    token_id = r.json()["token"]["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/personal-tokens")).json()
+        assert [t["id"] for t in listed] == [token_id]  # not revoked
+
+    return token_id, verify
+
+
 async def _create_employee_routine(client: httpx.AsyncClient):
     employee_id, routine_id = await _make_employee(client)
 
@@ -573,6 +589,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/{project_id}/outside/keys"): _create_outside,
     ("DELETE", "/api/employees/{project_id}/outside/keys/{key_id}"): _create_outside,
     ("POST", "/api/employees/{project_id}/outside/webhook-secret"): _create_outside,
+    ("DELETE", "/api/personal-tokens/{token_id}"): _create_personal_token,
     ("PATCH", "/api/memory/{memory_id}"): _create_memory,
     ("DELETE", "/api/memory/{memory_id}"): _create_memory,
     ("POST", "/api/memory/{memory_id}/undo"): _create_memory,

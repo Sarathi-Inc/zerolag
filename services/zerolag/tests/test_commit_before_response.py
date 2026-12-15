@@ -446,6 +446,47 @@ async def test_outside_task_writes_are_visible_immediately(app):
         await c.aclose()
 
 
+async def test_personal_token_writes_are_visible_immediately(app):
+    """A new personal token works as the response goes out; a revoked one is refused."""
+    from datetime import UTC, datetime
+
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    from zerolag.outside import tokens
+    from zerolag.outside.keys import OutsideRefused
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+    plaintext = ""
+
+    async def status(body: bytes) -> object:
+        bearer = json.loads(body)["plaintext"] if body else plaintext
+        async with app.state.sessionmaker() as db:
+            try:
+                await tokens.authenticate(db, bearer, datetime.now(UTC))
+            except OutsideRefused as e:
+                return e.status
+            return 200
+
+    try:
+        probed.arm("POST", "/api/personal-tokens", status)
+        made = {"name": "Laptop", "all_employees": True, "employee_ids": [], "delegate": False}
+        r = await c.post("/api/personal-tokens", json=made)
+        assert r.status_code == 201, r.text
+        assert probed.result == 200
+        plaintext = r.json()["plaintext"]
+        url = f"/api/personal-tokens/{r.json()['token']['id']}"
+        probed.arm("DELETE", url, status)
+        assert (await c.delete(url)).status_code == 204
+        assert probed.result == 401
+    finally:
+        await c.aclose()
+
+
 async def _outside_employee(app):
     from cryptography.fernet import Fernet
     from pydantic import SecretStr

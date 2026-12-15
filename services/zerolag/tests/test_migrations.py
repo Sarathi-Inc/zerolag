@@ -1057,3 +1057,70 @@ def test_0038_gives_every_chat_io_and_employee_agent_an_autonomy_row() -> None:
     ]
     command.downgrade(cfg, "0037")
     command.upgrade(cfg, "head")
+
+
+def test_0043_personal_tokens_upgrade_downgrade() -> None:
+    """Key tasks survive the round trip; tasks a personal token started go with the tokens."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def task(tid: str, column: str, caller: str, employee: str = "'e1'") -> str:
+        return (
+            f"INSERT INTO employee_tasks (id, employee_id, owner_id, {column}, status, "
+            "input_json, limits_json, created_at) VALUES "
+            f"('{tid}', {employee}, 'u1', '{caller}', 'queued', 'x', '{{}}', now())"
+        )
+
+    command.upgrade(cfg, "0042")
+    for sql in (
+        (
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        ),
+        (
+            "INSERT INTO projects (id, owner_id, title, prompt, status, messages, transcript, "
+            "created_at, updated_at) VALUES ('p1', 'u1', 't', 'p', 'ready', '[]', '[]', now(), "
+            "now())"
+        ),
+        (
+            "INSERT INTO employees (id, project_id, owner_id, prd_version, status, created_at, "
+            "updated_at) VALUES ('e1', 'p1', 'u1', 1, 'active', now(), now())"
+        ),
+        (
+            "INSERT INTO employee_keys (id, employee_id, owner_id, name, key_hash, created_at) "
+            "VALUES ('k1', 'e1', 'u1', 'Zapier', 'h1', now())"
+        ),
+        task("t-key", "key_id", "k1"),
+    ):
+        asyncio.run(run(sql))
+    command.upgrade(cfg, "0043")
+    asyncio.run(
+        run(
+            "INSERT INTO personal_tokens (id, owner_id, name, token_hash, employee_ids, "
+            "created_at, expires_at) VALUES ('ptk1', 'u1', 'Laptop', 'h2', '[]', now(), "
+            "now() + interval '30 days')"
+        )
+    )
+    asyncio.run(run(task("t-token", "token_id", "ptk1")))
+    asyncio.run(run(task("t-delegate", "token_id", "ptk1", employee="NULL")))
+    assert asyncio.run(
+        run("SELECT all_employees, delegate FROM personal_tokens WHERE id = 'ptk1'")
+    ) == [(False, False)]
+    with pytest.raises(ProgrammingError):
+        asyncio.run(run(task("t-none", "key_id", "k1", employee="NULL")))
+    command.downgrade(cfg, "0042")
+    assert asyncio.run(run("SELECT id FROM employee_tasks")) == [("t-key",)]
+    command.upgrade(cfg, "head")
