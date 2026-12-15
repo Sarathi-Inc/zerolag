@@ -2,7 +2,7 @@ import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,10 @@ class BadCredentials(Exception):
 
 
 class TooManyAttempts(Exception):
+    pass
+
+
+class AccountDisabled(Exception):
     pass
 
 
@@ -76,7 +80,17 @@ async def login(db: AsyncSession, settings: Settings, email: str, password: str)
         await db.commit()  # keep the failure record; the request is about to error out
         raise BadCredentials
 
+    if user.disabled_at is not None:
+        # The password was right, so this is not a failed attempt; nothing is recorded.
+        await db.rollback()
+        raise AccountDisabled
+
     return await create_session(db, settings, user)
+
+
+async def end_sessions(db: AsyncSession, user_id: str) -> None:
+    await db.execute(delete(LoginSession).where(LoginSession.user_id == user_id))
+    await db.flush()
 
 
 async def create_session(db: AsyncSession, settings: Settings, user: User) -> str:
@@ -108,5 +122,6 @@ async def user_for_token(db: AsyncSession, token: str) -> User | None:
         .where(
             LoginSession.token_hash == hash_token(token),
             LoginSession.expires_at > datetime.now(UTC),
+            User.disabled_at.is_(None),
         )
     )

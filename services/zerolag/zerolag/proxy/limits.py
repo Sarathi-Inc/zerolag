@@ -19,6 +19,13 @@ def effective_cap(user: User, settings: Settings) -> Decimal:
     return settings.default_daily_cap_usd
 
 
+def monthly_cap(user: User, settings: Settings) -> Decimal | None:
+    """The monthly spend limit, or None when there is none."""
+    if user.monthly_cap_usd is not None:
+        return user.monthly_cap_usd
+    return settings.default_monthly_cap_usd
+
+
 def cap_sentence(cap: Decimal) -> str:
     """The daily-cap refusal, the same for the model and the tool gateway."""
     return f"Daily spend limit of ${cap:.2f} reached. It resets at 00:00 UTC."

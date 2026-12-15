@@ -8,3 +8,8 @@ def is_founding_admin(user: User, settings: Settings) -> bool:
 
 def is_admin(user: User, settings: Settings) -> bool:
     return bool(user.is_admin) or is_founding_admin(user, settings)
+
+
+def disabled_sentence(settings: Settings) -> str:
+    email = settings.contact_email()
+    return "This account is disabled." + (f" Contact {email}." if email else "")
