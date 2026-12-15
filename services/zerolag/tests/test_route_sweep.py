@@ -658,7 +658,7 @@ async def test_route_sweep_employee_routes_take_an_employee_key(app):
         for r in _walk(app.routes)
         for p in [getattr(r, "path", "")]
         if p.startswith("/employees/")
-        for m in (getattr(r, "methods", None) or set()) - {"HEAD", "OPTIONS"}
+        for m in ((getattr(r, "methods", None) or {"ANY"}) - {"HEAD", "OPTIONS"})
     )
     keyed = [
         ("GET", "/employees/{slug}/v1/tasks"),
@@ -666,11 +666,15 @@ async def test_route_sweep_employee_routes_take_an_employee_key(app):
         ("GET", "/employees/{slug}/v1/tasks/{task_id}/events"),
         ("POST", "/employees/{slug}/v1/tasks"),
         ("POST", "/employees/{slug}/v1/tasks/{task_id}/cancel"),
+        ("ANY", "/employees/{slug}/mcp"),
+        ("ANY", "/employees/{slug}/a2a"),
+    ]
+    public = [
+        ("GET", "/employees/{slug}/health"),
+        ("ANY", "/employees/{slug}/.well-known/agent-card.json"),  # a card, like /health
     ]
     catch_all = "/employees/{slug}/{path:path}"
-    assert [r for r in employee_routes if r[1] != catch_all] == sorted(
-        [("GET", "/employees/{slug}/health"), *keyed]
-    )
+    assert [r for r in employee_routes if r[1] != catch_all] == sorted([*public, *keyed])
     from test_employees import _employee
 
     from zerolag.outside import keys
@@ -685,9 +689,16 @@ async def test_route_sweep_employee_routes_take_an_employee_key(app):
         for method, path in keyed:
             url = path.replace("{slug}", employee.slug or "").replace("{task_id}", "etk_x")
             for headers in ({}, {"Authorization": "Bearer zle_nope"}, {"X-Api-Key": "x"}):
-                r = await c.request(method, url, json={"input": "hi"}, headers=headers)
+                r = await c.request(
+                    "POST" if method == "ANY" else method,
+                    url,
+                    json={"input": "hi"},
+                    headers=headers,
+                )
                 assert r.status_code == 401, (method, path, headers, r.status_code)
         assert (await c.get(f"/employees/{employee.slug}/health")).status_code == 200
+        card = f"/employees/{employee.slug}/.well-known/agent-card.json"
+        assert (await c.get(card)).status_code == 200  # public: no key
     finally:
         await c.aclose()
 

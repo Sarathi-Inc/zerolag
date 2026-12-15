@@ -444,3 +444,125 @@ async def test_outside_task_writes_are_visible_immediately(app):
         assert probed.result == "cancelled"
     finally:
         await c.aclose()
+
+
+async def _outside_employee(app):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from test_employees import _employee
+    from test_memory_jobs import _owner
+
+    from zerolag.outside import keys
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    owner, _ = await _owner(app)
+    employee = await _employee(app, owner)
+    async with app.state.sessionmaker() as db:
+        employee = await keys.enable(db, owner, employee.project_id, app.state.settings)
+        _key, plaintext = await keys.create_key(db, owner, employee.project_id, "Zapier")
+        await db.commit()
+    return employee, plaintext
+
+
+async def _listed_tasks(app, employee, plaintext: str) -> list[dict]:
+    async with _client(app) as raw:
+        r = await raw.get(
+            f"/employees/{employee.slug}/v1/tasks", headers={"Authorization": f"Bearer {plaintext}"}
+        )
+        return r.json()["tasks"]
+
+
+async def test_a2a_send_message_is_visible_immediately(app):
+    employee, plaintext = await _outside_employee(app)
+    headers = {"Authorization": f"Bearer {plaintext}"}
+    path = f"/employees/{employee.slug}/a2a"
+    probed = ProbeOnResponse(app)
+    c = _client(probed)
+
+    async def listed(_body: bytes) -> object:
+        return [t["status"] for t in await _listed_tasks(app, employee, plaintext)]
+
+    try:
+        probed.arm("POST", path, listed)
+        message = {"messageId": "m-1", "role": "user", "parts": [{"kind": "text", "text": "Go."}]}
+        r = await c.post(
+            path,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "message/send",
+                "params": {"message": message},
+            },
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["id"].startswith("etk_")
+        assert probed.result == ["queued"]  # the job runtime isn't running here
+    finally:
+        await c.aclose()
+
+
+async def test_mcp_start_task_is_visible_immediately(app):
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    employee, plaintext = await _outside_employee(app)
+    seen: list[object] = []
+
+    class AfterToolCall:
+        """Before the response to a `start_task` call goes out, list the tasks on a second session."""
+
+        async def __call__(self, scope, receive, send):
+            if scope.get("method") != "POST" or not scope.get("path", "").endswith("/mcp"):
+                return await app(scope, receive, send)
+            chunks: list[bytes] = []
+
+            async def watch():
+                message = await receive()
+                if message["type"] == "http.request":
+                    chunks.append(message.get("body", b""))
+                return message
+
+            held: list[dict] = []
+
+            async def hold(message):
+                held.append(message)
+                if message["type"] != "http.response.body" or message.get("more_body"):
+                    return
+                if b"start_task" in b"".join(chunks):
+                    try:
+                        found = await asyncio.wait_for(_listed_tasks(app, employee, plaintext), 5)
+                        seen.append([t["status"] for t in found])
+                    except TimeoutError:
+                        seen.append("timed out")
+                for m in held:
+                    await send(m)
+
+            await app(scope, watch, hold)
+
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def run() -> None:
+        async with app.state.outside_mcp.session_manager.run():
+            started.set()
+            await stop.wait()
+
+    runner = asyncio.create_task(run())
+    await started.wait()
+    try:
+        http = httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=AfterToolCall()),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {plaintext}"},
+        )
+        url = f"http://test/employees/{employee.slug}/mcp"
+        async with http, Client(streamable_http_client(url, http_client=http)) as mcp:
+            result = await mcp.call_tool("start_task", {"input": "Sort the leads."})
+            assert not result.is_error, result.content
+    finally:
+        stop.set()
+        await runner
+    assert seen == [["queued"]]
