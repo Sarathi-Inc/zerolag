@@ -14,8 +14,8 @@ template's, so a caller who knows one knows the other:
 Every answer carries the agent proxy's security headers and is never cached. Errors are
 `{"detail": "<plain sentence>"}` (the agent proxy's and the template's shape) and never hold
 the key, a URL or an id that isn't the caller's. Limits per key: requests a minute (in
-memory: one API process) and new tasks an hour (counted from the tasks); per employee: open
-event streams. The owner's spending limits are checked before a task is made.
+memory: one API process), new tasks an hour (counted from the tasks) and open event streams
+(5, within the employee's 20). The owner's spending limits are checked before a task is made.
 
 The stream's timings are read when a request comes in, so tests can shorten them.
 """
@@ -59,6 +59,7 @@ MAX_INPUT = 8000
 MAX_DATA = 256 * 1024  # bytes of `data` as JSON
 MAX_IDEMPOTENCY_KEY = 200
 MAX_STREAMS = 20  # per employee: event streams open at once
+MAX_KEY_STREAMS = 5  # per key, within the employee's: one key can't hold every slot
 RETRY_AFTER_S = 60
 WINDOW_S = 60.0
 POLL_S = 1.0  # an event stream looks for new events this often
@@ -91,6 +92,7 @@ router = APIRouter(tags=["outside"], include_in_schema=False)
 def init_state(app: FastAPI) -> None:
     app.state.outside_hits = {}  # key id -> times of its requests in the last minute
     app.state.outside_streams = {}  # employee id -> event streams open
+    app.state.outside_key_streams = {}  # key id -> event streams open
 
 
 # --- answers ---------------------------------------------------------------------------------
@@ -410,9 +412,18 @@ async def task_events(slug: str, task_id: str, request: Request) -> Response:
             raise OutsideRefused(400, BAD_EVENT_ID) from None
     except OutsideRefused as exc:
         return _refused(exc)
-    release = _take(app.state.outside_streams, employee.id, MAX_STREAMS)
-    if release is None:
+    release_key = _take(app.state.outside_key_streams, key.id, MAX_KEY_STREAMS)
+    if release_key is None:
         return _error(429, STREAMS_FULL, RETRY_AFTER_S)
+    release_employee = _take(app.state.outside_streams, employee.id, MAX_STREAMS)
+    if release_employee is None:
+        release_key()
+        return _error(429, STREAMS_FULL, RETRY_AFTER_S)
+
+    def release() -> None:  # once each, however often it is called
+        release_employee()
+        release_key()
+
     poll_s, reauth_s, keepalive_s = POLL_S, REAUTH_S, KEEPALIVE_S
     bearer = _bearer(request)
 

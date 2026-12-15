@@ -12,7 +12,7 @@ import pytest_asyncio
 from conftest import TEST_DB_URL
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import Script
@@ -248,25 +248,29 @@ async def test_a_key_revoked_mid_stream_closes_the_stream_and_401s_after(
     h = _auth(plaintext)
     base = _base(employee)
     opened = gate(app, [FINAL])
-    task = (await client.post(f"{base}/v1/tasks", json={"input": "Wait."}, headers=h)).json()
-    stream = asyncio.create_task(client.get(f"{base}/v1/tasks/{task['id']}/events", headers=h))
-    await asyncio.sleep(0.3)
-    assert not stream.done()  # open: the task is still running
-    assert app.state.outside_streams == {employee.id: 1}
-    async with app.state.sessionmaker() as db:
-        await keys.revoke_key(db, employee.owner_id, employee.project_id, key.id)
-        await db.commit()
-    r = await asyncio.wait_for(stream, 5)
-    assert r.status_code == 200
-    assert r.headers["content-type"].startswith("text/event-stream")
-    assert "no-store" in r.headers["cache-control"]
-    events = _sse(r.text)
-    assert [e[1] for e in events][:1] == ["status"] and events[0][2]["status"] == "queued"
-    assert all(e[2].get("status") not in ot.ENDED for e in events)
-    assert app.state.outside_streams == {}
-    r = await client.get(f"{base}/v1/tasks/{task['id']}", headers=h)
-    assert (r.status_code, r.json()) == (401, {"detail": BAD_KEY})
-    opened.set()
+    try:
+        task = (await client.post(f"{base}/v1/tasks", json={"input": "Wait."}, headers=h)).json()
+        url = f"{base}/v1/tasks/{task['id']}/events"
+        stream = asyncio.create_task(client.get(url, headers=h))
+        await asyncio.sleep(0.3)
+        assert not stream.done()  # open: the task is still running
+        assert app.state.outside_streams == {employee.id: 1}
+        assert app.state.outside_key_streams == {key.id: 1}
+        async with app.state.sessionmaker() as db:
+            await keys.revoke_key(db, employee.owner_id, employee.project_id, key.id)
+            await db.commit()
+        r = await asyncio.wait_for(stream, 5)
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/event-stream")
+        assert "no-store" in r.headers["cache-control"]
+        events = _sse(r.text)
+        assert [e[1] for e in events][:1] == ["status"] and events[0][2]["status"] == "queued"
+        assert all(e[2].get("status") not in ot.ENDED for e in events)
+        assert app.state.outside_streams == {} and app.state.outside_key_streams == {}
+        r = await client.get(f"{base}/v1/tasks/{task['id']}", headers=h)
+        assert (r.status_code, r.json()) == (401, {"detail": BAD_KEY})
+    finally:
+        opened.set()  # never leave the job held: shutdown would wait on it
 
 
 async def test_events_resume_after_last_event_id(
@@ -293,16 +297,70 @@ async def test_events_resume_after_last_event_id(
     assert r.status_code == 400
 
 
-async def test_at_most_20_streams_per_employee(client, outside_employee_key):
+async def test_streams_are_capped_per_key_and_per_employee(client, outside_employee_key):
     app = client._transport.app
     employee, key, plaintext = outside_employee_key
+    base = _base(employee)
     await _queued_rows(app, employee, key, 1)
-    task = (await client.get(f"{_base(employee)}/v1/tasks", headers=_auth(plaintext))).json()
-    app.state.outside_streams[employee.id] = outside_routes.MAX_STREAMS
-    url = f"{_base(employee)}/v1/tasks/{task['tasks'][0]['id']}/events"
+    task = (await client.get(f"{base}/v1/tasks", headers=_auth(plaintext))).json()["tasks"][0]
+    url = f"{base}/v1/tasks/{task['id']}/events"
+
+    # One key holds at most 5 of the employee's 20.
+    app.state.outside_key_streams[key.id] = outside_routes.MAX_KEY_STREAMS
     r = await client.get(url, headers=_auth(plaintext))
-    assert r.status_code == 429 and r.headers["retry-after"] == "60"
+    assert (r.status_code, r.json()) == (429, {"detail": outside_routes.STREAMS_FULL})
+    assert r.headers["retry-after"] == "60"
+    assert app.state.outside_streams == {}  # the refusal took no employee slot
+    # Another key still gets a stream (its task has ended, so the stream closes at once).
+    other, other_plain = await _new_key(app, employee, "Other")
+    await _queued_rows(app, employee, other, 1)
+    oh = _auth(other_plain)
+    mine = (await client.get(f"{base}/v1/tasks", headers=oh)).json()["tasks"][0]["id"]
+    assert (await client.post(f"{base}/v1/tasks/{mine}/cancel", headers=oh)).status_code == 200
+    r = await client.get(f"{base}/v1/tasks/{mine}/events", headers=oh)
+    assert r.status_code == 200 and _sse(r.text)[-1][2]["status"] == "cancelled"
+    assert other.id not in app.state.outside_key_streams and app.state.outside_streams == {}
+
+    # The employee's 20 are full: refused, and the key's slot is given back.
+    app.state.outside_key_streams.clear()
+    app.state.outside_streams[employee.id] = outside_routes.MAX_STREAMS
+    r = await client.get(url, headers=_auth(plaintext))
+    assert (r.status_code, r.json()) == (429, {"detail": outside_routes.STREAMS_FULL})
+    assert r.headers["retry-after"] == "60"
     assert app.state.outside_streams[employee.id] == outside_routes.MAX_STREAMS
+    assert app.state.outside_key_streams == {}
+
+
+async def test_a_key_opens_only_its_own_employee(client, outside_employee_key):
+    app = client._transport.app
+    employee_a, key_a, plaintext_a = outside_employee_key
+    owner, _ = await _owner(app, email="other-owner@example.com")
+    employee_b = await _employee(app, owner)
+    async with app.state.sessionmaker() as db:
+        employee_b = await keys.enable(db, owner, employee_b.project_id, app.state.settings)
+        await db.commit()
+    key_b, _plaintext_b = await _new_key(app, employee_b)
+    await _queued_rows(app, employee_b, key_b, 1)
+    async with app.state.sessionmaker() as db:
+        task_b = await db.scalar(select(EmployeeTask.id).where(EmployeeTask.key_id == key_b.id))
+    base_b = _base(employee_b)
+    h = _auth(plaintext_a)
+    for method, url, body in (
+        ("POST", f"{base_b}/v1/tasks", {"input": "hi"}),
+        ("GET", f"{base_b}/v1/tasks", None),
+        ("GET", f"{base_b}/v1/tasks/{task_b}", None),
+        ("GET", f"{base_b}/v1/tasks/{task_b}/events", None),
+        ("POST", f"{base_b}/v1/tasks/{task_b}/cancel", None),
+    ):
+        r = await client.request(method, url, json=body, headers=h)
+        assert (r.status_code, r.json()) == (401, {"detail": BAD_KEY}), url
+    async with app.state.sessionmaker() as db:
+        made = await db.scalar(
+            select(func.count()).select_from(EmployeeTask).where(EmployeeTask.key_id == key_a.id)
+        )
+        status_b = await db.scalar(select(EmployeeTask.status).where(EmployeeTask.id == task_b))
+    assert made == 0 and status_b == "queued"
+    assert employee_a.id not in app.state.outside_streams
 
 
 async def test_rate_limits_answer_429_with_retry_after(
