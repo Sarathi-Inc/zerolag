@@ -273,3 +273,23 @@ async def test_recent_tasks_carry_their_thread_id(app, employee):
         thread_id = thread.id
     got = (await c.get(_url(emp))).json()["recent_tasks"]
     assert sorted(t["thread_id"] or "" for t in got) == sorted(["", thread_id])
+
+
+async def test_the_owner_opens_an_outside_thread_and_another_owner_cannot(app, employee):
+    from zerolag.assistant.models import AssistantThread
+
+    c, emp = employee
+    async with app.state.sessionmaker() as db:
+        thread = AssistantThread(
+            owner_id=emp.owner_id, agent_id=emp.project_id, title="From outside: x", outside=True
+        )
+        db.add(thread)
+        await db.commit()
+        thread_id = thread.id
+    got = await c.get(f"/api/assistant/threads/{thread_id}")
+    assert got.status_code == 200, got.text
+    other = await _signed_in(app, "other@example.com")
+    try:
+        assert (await other.get(f"/api/assistant/threads/{thread_id}")).status_code == 404
+    finally:
+        await other.aclose()

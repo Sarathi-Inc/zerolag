@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   OUTSIDE_OFF_NOTE,
+  ROTATE_CONFIRM,
   SHOWN_ONCE,
   TURN_OFF_CONFIRM,
   createOutsideKey,
@@ -138,7 +139,7 @@ export function OutsideAccessView(p: OutsideViewProps) {
           >
             <Input
               aria-label="Key name"
-              placeholder="Name it, such as Zapier"
+              placeholder="Name it, such as billing backend"
               maxLength={60}
               value={p.keyName}
               onChange={(e) => p.onKeyName(e.target.value)}
@@ -218,6 +219,7 @@ export function OutsideAccessSection({ projectId }: { projectId: string }) {
   const [secret, setSecret] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("");
   const [asking, setAsking] = useState(false);
+  const [rotating, setRotating] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -257,8 +259,9 @@ export function OutsideAccessSection({ projectId }: { projectId: string }) {
         onTurnOn={() =>
           void run(async () => {
             const d = await enableOutsideAccess(projectId);
-            setSecret(d.webhook_secret ?? null);
-            setData(d);
+            const { webhook_secret, ...rest } = d;
+            setSecret(webhook_secret ?? null);
+            setData(rest);
           })
         }
         onAskTurnOff={() => setAsking(true)}
@@ -276,14 +279,25 @@ export function OutsideAccessSection({ projectId }: { projectId: string }) {
             await reload();
           })
         }
-        onRotate={() =>
-          void run(async () => {
-            setSecret(await rotateWebhookSecret(projectId));
-            await reload().catch(() => {});
-          })
-        }
+        onRotate={() => setRotating(true)}
         onCloseKey={() => setNewKey(null)}
         onCloseSecret={() => setSecret(null)}
+      />
+      <ConfirmDialog
+        open={rotating}
+        onOpenChange={setRotating}
+        title="Rotate the webhook secret"
+        description={ROTATE_CONFIRM}
+        confirmLabel="Rotate"
+        onConfirm={async () => {
+          try {
+            setSecret(await rotateWebhookSecret(projectId));
+            await reload().catch(() => {});
+          } catch (e) {
+            toast(errorMessage(e, "Couldn't rotate it — try again."));
+          }
+          setRotating(false);
+        }}
       />
       <ConfirmDialog
         open={asking}

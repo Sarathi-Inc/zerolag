@@ -306,10 +306,11 @@ export const rotateWebhookSecret = (id: string) =>
   api<{ webhook_secret: string }>(`${O(id)}/webhook-secret`, { method: "POST" }).then((r) => r.webhook_secret);
 
 export const OUTSIDE_OFF_NOTE =
-  "Let your own software and agents hand this AI employee tasks. Actions still wait for your approval.";
+  "Let your own software and AI tools hand this AI employee tasks. Actions still wait for your approval.";
+export const ROTATE_CONFIRM = "The old secret stops working at once. Update your software with the new one.";
 export const SHOWN_ONCE = "Copy it now: it won't be shown again.";
 export const TURN_OFF_CONFIRM =
-  "Turn off outside access? Keys stop working and software can't hand this AI employee new tasks. Your keys are kept.";
+  "Every key is revoked, so your software can't hand this AI employee new tasks. Turning it on again needs new keys. Tasks already running carry on.";
 export const OUTSIDE_STATUS: Record<string, string> = {
   queued: "Waiting to start",
   running: "Working",
