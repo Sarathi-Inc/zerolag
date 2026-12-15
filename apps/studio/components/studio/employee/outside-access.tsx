@@ -14,8 +14,10 @@ import {
   createOutsideKey,
   disableOutsideAccess,
   enableOutsideAccess,
+  a2aCardUrl,
   fromOutside,
   getOutsideAccess,
+  mcpSnippet,
   outsideHref,
   outsideSnippet,
   outsideStatus,
@@ -175,6 +177,32 @@ export function OutsideAccessView(p: OutsideViewProps) {
           {outsideSnippet(base)}
         </pre>
         <p className="text-[13px] text-muted">Put one of your keys in place of $KEY.</p>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <h3 className="text-[13px] font-semibold text-text">Use it from an MCP client</h3>
+        <pre aria-label="MCP client config" className="overflow-x-auto rounded-input bg-surface-muted p-3 font-mono text-[12px] leading-relaxed">
+          {mcpSnippet(base)}
+        </pre>
+        <div>
+          <Button variant="tertiary" size="sm" aria-label="Copy the MCP config" onClick={() => void copyText(mcpSnippet(base), "MCP config")}>
+            <Copy aria-hidden="true" /> Copy
+          </Button>
+        </div>
+        <p className="text-[13px] text-muted">Put one of your keys in place of &lt;your key&gt;.</p>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <h3 className="text-[13px] font-semibold text-text">Use it over A2A</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <code aria-label="A2A card address" className="min-w-0 break-all rounded-input bg-surface-muted px-2 py-1 font-mono text-[13px]">
+            {a2aCardUrl(base)}
+          </code>
+          <Button variant="tertiary" size="sm" aria-label="Copy the card address" onClick={() => void copyText(a2aCardUrl(base), "Card address")}>
+            <Copy aria-hidden="true" /> Copy
+          </Button>
+        </div>
+        <p className="text-[13px] text-muted">The card is public. Calls need one of your keys.</p>
       </div>
 
       <div className="flex flex-col gap-2">

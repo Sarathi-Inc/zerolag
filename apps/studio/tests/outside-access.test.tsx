@@ -14,6 +14,8 @@ import {
   REVOKE_NOTE,
   TURN_OFF_CONFIRM,
   outsideHref,
+  a2aCardUrl,
+  mcpSnippet,
   outsideSnippet,
   type OutsideAccess,
 } from "@/lib/employees";
@@ -84,7 +86,7 @@ describe("Outside access", () => {
     const out = html(props(on));
     expect(out).toContain("Zapier");
     expect(out).toContain("Never used");
-    expect(out).not.toMatch(/\bagent\b/i);
+    expect(out.replace(/agent-card\.json/g, "")).not.toMatch(/\bagent\b/i); // the card's file name is a protocol term
     expect(out).toContain('aria-label="Revoke Zapier"');
   });
 
@@ -93,6 +95,26 @@ describe("Outside access", () => {
     expect(snippet).toContain("curl -X POST https://zl.example/employees/inbox-helper/v1/tasks");
     expect(snippet).toContain("Bearer $KEY");
     expect(html(props(on))).toContain("https://zl.example/employees/inbox-helper/v1/tasks");
+  });
+
+  it("shows the MCP client config and the A2A card address, never a real key", () => {
+    const mcp = JSON.parse(mcpSnippet(on.base_url!));
+    expect(mcp).toEqual({
+      mcpServers: {
+        "inbox-helper": {
+          type: "http",
+          url: "https://zl.example/employees/inbox-helper/mcp",
+          headers: { Authorization: "Bearer <your key>" },
+        },
+      },
+    });
+    expect(a2aCardUrl(on.base_url!)).toBe(
+      "https://zl.example/employees/inbox-helper/.well-known/agent-card.json",
+    );
+    const out = html(props(on));
+    expect(out).toContain("Bearer &lt;your key&gt;");
+    expect(out).toContain("https://zl.example/employees/inbox-helper/.well-known/agent-card.json");
+    expect(out).toContain("https://zl.example/employees/inbox-helper/mcp");
   });
 
   it("says which key each recent task came from", () => {

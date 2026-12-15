@@ -443,8 +443,8 @@ the Assistant.
 - **Chat:** each employee has a chat for questions plus one read-only thread per routine.
 - **Spend:** employee runs count toward the agents' share of your daily cap. Limits per run
   default to 150 tool calls, $3 and 60 minutes.
-- Employees aren't downloadable. Outside software can give them tasks over REST (below); MCP
-  and A2A for employees are coming.
+- Employees aren't downloadable. Outside software and agents can give them tasks over REST,
+  MCP or A2A (below).
 
 #### Outside access: your software gives an AI employee tasks
 
@@ -502,6 +502,56 @@ curl -s -X POST $BASE/v1/tasks/etk_…/cancel -H "Authorization: Bearer $KEY"
 The owner's side is `GET/POST/DELETE /api/employees/{id}/outside…` in the Studio (session only).
 Each task from outside shows in the employee's Work view under "From outside", named with its
 key, and its thread is read-only.
+
+#### Outside access over MCP and A2A
+
+The same keys, limits, approvals and privacy apply. A task started over MCP or A2A is the same
+task as one started over REST, and each caller sees only the tasks of its own key.
+
+**MCP** at `$BASE/mcp` (streamable HTTP). Add this to an MCP client (Claude Code, Cursor and other MCP clients),
+with one of your keys:
+
+```json
+{"mcpServers": {"<slug>": {"type": "http",
+                           "url": "http://localhost:8000/employees/<slug>/mcp",
+                           "headers": {"Authorization": "Bearer <your key>"}}}}
+```
+
+Three tools: `start_task(input, data?)`, `get_task(task_id)` and `cancel_task(task_id)`. `start_task`
+returns the task's id and status; `get_task` and `cancel_task` return the same task as REST. A failure is a tool error such as
+`Error executing tool get_task: <plain sentence>`. There is no idempotency key over MCP.
+
+**A2A** (versions 1.0 and 0.3) at `$BASE/a2a`, with a public card at
+`$BASE/.well-known/agent-card.json`. The card needs no key and answers `404` unless outside
+access is on; it shows only the employee's name, its first goal and one skill.
+
+```bash
+curl -s $BASE/.well-known/agent-card.json
+curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1, "method": "message/send",
+  "params": {"message": {"messageId": "invoice-4411", "role": "user",
+    "parts": [{"kind": "text", "text": "Summarise this week'"'"'s unread emails"}]}}}'
+curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": {"id": "etk_…"}}'
+```
+
+- **Methods:** A2A 1.0 clients may call `SendMessage`, `GetTask`, `CancelTask` and `ListTasks`;
+  0.3 clients `message/send`, `tasks/get`, `tasks/cancel` and `tasks/list`. You see only your own
+  tasks; the `contextId` is the task id; artifacts come back only when you ask with
+  `includeArtifacts`.
+- **Sending:** text parts make the input, the first data part is the task's `data`, and
+  `messageId` (up to 200 characters) is the idempotency key. A `taskPushNotificationConfig` URL in
+  the send configuration is the task's webhook. It gets Zerolag's signed Standard Webhooks message
+  (see Webhooks under Outside access above), not an A2A push, so the card says
+  `pushNotifications: false`. `tasks/pushNotificationConfig/get` and `list` return the URL set at
+  send.
+- **Refusals:** the hourly, queue and spending-cap refusals come back as InvalidParams errors
+  carrying the plain sentence.
+- **States:** `queued` is `submitted`, `running` is `working`, `waiting` is `input-required`,
+  `succeeded` is `completed`, `failed`, `stopped` and `expired` are `failed`, and `cancelled` is
+  `canceled`.
+- **Not supported**, each with a plain sentence as the answer: streaming, subscribing to a task,
+  and creating or deleting push-notification configs.
 
 ### Memory
 

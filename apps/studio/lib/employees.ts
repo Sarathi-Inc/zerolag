@@ -345,3 +345,16 @@ export function outsideSnippet(baseUrl: string): string {
     `  -d '{"input": "What needs my attention today?"}'`,
   ].join("\n");
 }
+
+/** The config an MCP client (Claude Code, Cursor and other MCP clients) takes; the key stays a placeholder. */
+export function mcpSnippet(baseUrl: string): string {
+  const slug = baseUrl.replace(/\/+$/, "").split("/").pop() ?? "employee";
+  return JSON.stringify(
+    { mcpServers: { [slug]: { type: "http", url: `${baseUrl}/mcp`, headers: { Authorization: "Bearer <your key>" } } } },
+    null,
+    2,
+  );
+}
+
+/** Where an A2A client finds the employee's public card. */
+export const a2aCardUrl = (baseUrl: string) => `${baseUrl}/.well-known/agent-card.json`;
