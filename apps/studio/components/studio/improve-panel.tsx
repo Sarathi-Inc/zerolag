@@ -17,6 +17,7 @@ import {
   type LatestImprovement,
 } from "@/lib/data";
 import { inputPreview } from "@/components/studio/saved-tests";
+import { whoText } from "@/components/studio/project-feedback";
 import { Scorecard, warningsOf } from "@/components/studio/scorecard";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { builderAskPath } from "@/lib/builder-ask";
@@ -239,7 +240,7 @@ function Results({ imp }: { imp: Improvement }) {
   );
 }
 
-function FeedbackBehind({ imp }: { imp: Improvement }) {
+function FeedbackBehind({ imp, collaborator = false }: { imp: Improvement; collaborator?: boolean }) {
   if (imp.feedback.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
@@ -248,7 +249,7 @@ function FeedbackBehind({ imp }: { imp: Improvement }) {
         {imp.feedback.map((i) => (
           <li key={i.id} className="flex flex-col gap-1 px-3 py-2 text-[13px]">
             <p className="text-muted">
-              <span className="font-medium text-text">{i.source === "owner" ? "You" : i.source === "collaborator" ? "A collaborator" : "A user"}</span>
+              <span className="font-medium text-text">{whoText(i, collaborator)}</span>
               {` · ${i.statusText}`}
             </p>
             {i.correction ? <p className="whitespace-pre-wrap text-text">{i.correction}</p> : null}
@@ -286,8 +287,9 @@ function DiscardBox({ disabled, onDiscard }: { disabled: boolean; onDiscard: (re
   );
 }
 
-/** Who started an improvement (in Changes and on the proposal). */
-export function triggerText(trigger: string | undefined): string {
+/** Who started an improvement (in Changes and on the proposal). `collaborator`: the reader is
+ *  one, so the owner's is "Started by the owner". */
+export function triggerText(trigger: string | undefined, collaborator = false): string {
   switch (trigger) {
     case "fixes":
       return "Started by itself: 3 or more fixes were waiting";
@@ -300,7 +302,7 @@ export function triggerText(trigger: string | undefined): string {
     case "collaborator":
       return "Started by a collaborator";
     default:
-      return "Started by you";
+      return collaborator ? "Started by the owner" : "Started by you";
   }
 }
 
@@ -327,9 +329,10 @@ export interface ImprovePanelViewProps {
 
 /** What started an improvement the agent started by itself, or a collaborator (nothing for the
  *  owner's own). */
-function ByItself({ imp }: { imp: Improvement }) {
-  if (!imp.trigger || imp.trigger === "owner") return null;
-  return <p className="text-[13px] text-muted">{triggerText(imp.trigger)}</p>;
+function ByItself({ imp, collaborator = false }: { imp: Improvement; collaborator?: boolean }) {
+  // the owner's own needs no line for the owner; a collaborator is told it was the owner's
+  if (!imp.trigger || (imp.trigger === "owner" && !collaborator)) return null;
+  return <p className="text-[13px] text-muted">{triggerText(imp.trigger, collaborator)}</p>;
 }
 
 function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
@@ -340,7 +343,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         <h3 className="text-[15px] font-semibold text-text">A proposal is waiting for you</h3>
         <p className="font-mono text-[13px] text-text">{compareText(imp)}</p>
       </div>
-      <ByItself imp={imp} />
+      <ByItself imp={imp} collaborator={p.collaborator} />
       <div className="flex flex-col gap-1">
         <label htmlFor="imp-sentence" className="text-[13px] text-muted">
           {`What changes in the ${subject(!!p.employee)}'s behaviour`}
@@ -359,7 +362,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
       </div>
       {imp.scorecard ? <Scorecard card={imp.scorecard} /> : null}
       <Results imp={imp} />
-      <FeedbackBehind imp={imp} />
+      <FeedbackBehind imp={imp} collaborator={p.collaborator} />
       {warnings.length > 0 ? (
         <div role="status" className="flex flex-col gap-1 rounded-input border border-border bg-surface-muted px-3 py-2 text-[13px] text-text">
           <p className="font-medium">This change has warnings:</p>

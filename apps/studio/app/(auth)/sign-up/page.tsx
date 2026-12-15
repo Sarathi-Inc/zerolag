@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
 import { KeyRound } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { withNext } from "@/lib/api";
 import { PasswordField, useHydrated, validateEmail } from "@/components/studio/auth-fields";
 import { AuthLayout, authHeading } from "@/components/studio/auth-art";
 import { BOOK_A_CALL_URL, ExternalLink } from "@/components/landing/links";
@@ -14,7 +15,16 @@ import { authMessage, signUp } from "@/lib/data/auth";
 import { useStudio } from "@/lib/store";
 
 export default function SignUpPage() {
+  return (
+    <Suspense>
+      <SignUpForm />
+    </Suspense>
+  );
+}
+
+function SignUpForm() {
   const router = useRouter();
+  const params = useSearchParams();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -37,7 +47,7 @@ export default function SignUpPage() {
     try {
       const created = await signUp(email.trim(), password);
       setFullName(created.id, name.trim());
-      router.push("/onboarding");
+      router.push(withNext("/onboarding", params.get("next")));
     } catch (err) {
       setErrors({ form: authMessage(err) });
       setBusy(false);
@@ -98,7 +108,7 @@ export default function SignUpPage() {
       </p>
       <p className="mt-6 text-center text-[14px] text-muted">
         Already have an account?{" "}
-        <Link href="/sign-in" className="font-semibold text-text underline-offset-[3px] hover:underline">Sign in</Link>
+        <Link href={withNext("/sign-in", params.get("next"))} className="font-semibold text-text underline-offset-[3px] hover:underline">Sign in</Link>
       </p>
     </AuthLayout>
   );

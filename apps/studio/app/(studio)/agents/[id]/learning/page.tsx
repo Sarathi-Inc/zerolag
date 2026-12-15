@@ -69,7 +69,7 @@ export default function Page() {
       {/* the self-improvement setting is the owner's alone */}
       {collaborator ? null : <SelfImprovement projectId={project.draft.id} />}
       <ProjectChanges projectId={project.draft.id} template={template} collaborator={collaborator} />
-      <ProjectFeedback projectId={project.draft.id} hasMemory={!!project.draft.prd?.memory} template={template} />
+      <ProjectFeedback projectId={project.draft.id} hasMemory={!!project.draft.prd?.memory} template={template} collaborator={collaborator} />
     </div>
   );
 }

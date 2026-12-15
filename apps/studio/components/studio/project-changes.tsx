@@ -61,6 +61,17 @@ export const BY_ITSELF = "by itself";
 /** Said of a change someone the agent is shared with made. */
 export const BY_COLLABORATOR = "by a collaborator";
 
+/** Said, to a collaborator, of a change the owner made. */
+export const BY_OWNER = "by the owner";
+
+/** A Changes line that is not a version: who made it is named unless it was the reader (the
+ *  owner reading their own). A collaborator is never "you": the server doesn't say which. */
+export function changeLineText(c: Pick<ChangeLine, "summary" | "actor">, when: string, collaborator = false): string {
+  if (c.actor === "collaborator") return `${c.summary} · ${BY_COLLABORATOR} · ${when}`;
+  if (c.actor !== "agent" && collaborator) return `${c.summary} · ${BY_OWNER} · ${when}`;
+  return `${c.summary} · ${when}`;
+}
+
 /** Fired on `window` after something outside the list (Undo in Self-improvement) changed the
  *  agent's versions: the list reads them again. */
 export const CHANGES_EVENT = "zerolag:changes";
@@ -68,12 +79,12 @@ export const CHANGES_EVENT = "zerolag:changes";
 export const fromFeedbackText = (n: number) => `From ${n} feedback ${n === 1 ? "item" : "items"}`;
 
 /** What an approved improvement came from, how it compared, and its instruction change. */
-function ImprovementDetails({ i }: { i: VersionImprovement }) {
+function ImprovementDetails({ i, collaborator }: { i: VersionImprovement; collaborator: boolean }) {
   const approved = dayText(i.approvedAt);
   return (
     <div className="mt-1 flex flex-col gap-1 text-[13px] text-muted">
       <p>
-        {[triggerText(i.trigger), fromFeedbackText(i.feedbackCount), `${i.livePassed}/${i.liveTotal} → ${i.candidatePassed}/${i.candidateTotal}`, approved ? `Approved ${approved}` : null]
+        {[triggerText(i.trigger, collaborator), fromFeedbackText(i.feedbackCount), `${i.livePassed}/${i.liveTotal} → ${i.candidatePassed}/${i.candidateTotal}`, approved ? `Approved ${approved}` : null]
           .filter(Boolean)
           .join(" · ")}
       </p>
@@ -112,9 +123,12 @@ function VersionItem({
   goBack,
   onRevert,
   byCollaborator,
+  collaborator,
 }: {
   v: AgentVersion;
   byCollaborator: boolean;
+  /** the reader is a collaborator */
+  collaborator: boolean;
   current: boolean;
   live: boolean;
   busy: boolean;
@@ -135,7 +149,7 @@ function VersionItem({
           {employee ? relativeTime(v.createdAt) : `${relativeTime(v.createdAt)} · ${testsText(v)}`}
         </p>
         {byCollaborator ? <p className="text-[13px] text-muted">By a collaborator</p> : null}
-        {v.improvement ? <ImprovementDetails i={v.improvement} /> : null}
+        {v.improvement ? <ImprovementDetails i={v.improvement} collaborator={collaborator} /> : null}
         {v.check && v.check.warnings.length > 0 ? (
           <div className="mt-1 flex flex-col gap-1 text-[13px] text-warning">
             <p>{checkText(v.check.warnings)}</p>
@@ -179,8 +193,11 @@ export function ChangesList({
   employee = false,
   goBack = false,
   canRevert = true,
+  collaborator = false,
   onRevert,
 }: {
+  /** the reader is a collaborator: who-did-what reads from their side */
+  collaborator?: boolean;
   data: Changes;
   busy: boolean;
   employee?: boolean;
@@ -208,6 +225,7 @@ export function ChangesList({
           employee={employee}
           canRevert={canRevert && (!employee || v.planVersion === currentPlan)}
           byCollaborator={collaboratorVersions.has(v.number)}
+          collaborator={collaborator}
           goBack={goBack}
           onRevert={onRevert}
         />
@@ -225,12 +243,8 @@ export function ChangesList({
                 {c.summary.includes(BY_ITSELF) ? null : ` · ${BY_ITSELF}`} · {relativeTime(c.createdAt)}
                 {c.reason && !c.summary.includes(c.reason) ? <span className="block">{c.reason}</span> : null}
               </>
-            ) : c.actor === "collaborator" ? (
-              <>{`${c.summary} · ${BY_COLLABORATOR} · ${relativeTime(c.createdAt)}`}</>
             ) : (
-              <>
-                {c.summary} · {relativeTime(c.createdAt)}
-              </>
+              <>{changeLineText(c, relativeTime(c.createdAt), collaborator)}</>
             )}
           </li>
         ),
@@ -370,7 +384,7 @@ export function ProjectChanges({
             body={employee ? "Each approved plan is saved here as a version." : "Each ready build is saved here as a version."}
           />
         ) : (
-          <ChangesList data={data} busy={busy} employee={employee} goBack canRevert={!collaborator} onRevert={setAsking} />
+          <ChangesList data={data} busy={busy} employee={employee} goBack canRevert={!collaborator} collaborator={collaborator} onRevert={setAsking} />
         )}
       </section>
       {saved ? (
@@ -380,6 +394,7 @@ export function ProjectChanges({
           versions={(data?.versions ?? []).filter((v) => !employee || v.number === data?.current)}
           current={data?.current ?? null}
           employee={employee}
+          collaborator={collaborator}
         />
       ) : (
         <section aria-labelledby="saved-h" className="flex flex-col gap-2">

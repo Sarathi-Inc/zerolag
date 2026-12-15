@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { safeNext } from "@/lib/api";
+import { safeNext, withNext } from "@/lib/api";
 import {
   acceptInvite,
   agentShareLine,
@@ -23,7 +23,7 @@ import { InviteView } from "@/components/studio/invite-view";
 import { SharingActions } from "@/components/studio/agent-header";
 import { SharedRosterRow } from "@/components/studio/agent-row";
 import { OwnerOnly, OWNER_ONLY_DEPLOY } from "@/components/studio/owner-only";
-import { ChangesList } from "@/components/studio/project-changes";
+import { ChangesList, changeLineText } from "@/components/studio/project-changes";
 import { ImprovePanelView, OWNER_APPROVES, triggerText } from "@/components/studio/improve-panel";
 import { whoText } from "@/components/studio/project-feedback";
 import { caseSourceText } from "@/components/studio/saved-tests";
@@ -42,6 +42,36 @@ const noop = () => {};
 const render = (el: (p: any) => ReactElement | null, props: object) => renderToStaticMarkup(createElement(el, props));
 
 afterEach(() => vi.unstubAllGlobals());
+
+const imp0 = {
+  id: "i1",
+  status: "review",
+  stage: null,
+  attempt: 1,
+  maxAttempts: 3,
+  baseVersion: 1,
+  proposedVersion: 2,
+  sentence: "Greets people by name.",
+  oldRules: "",
+  newRules: "",
+  diff: [],
+  livePassed: 1,
+  liveTotal: 1,
+  candidatePassed: 1,
+  candidateTotal: 1,
+  regressions: 0,
+  results: [],
+  feedback: [],
+  error: null,
+  canApprove: false,
+  approveBlocked: null,
+  canRetry: false,
+  trigger: "collaborator",
+  askReason:
+    "A collaborator shaped this change (their feedback, saved tests or version), not you. Editing or removing a collaborator's saved test makes it yours.",
+  createdAt: "2026-12-10T10:00:00Z",
+  finishedAt: null,
+} as unknown as Improvement;
 
 const sharing: Sharing = {
   collaborators: [{ userId: "usr_2", email: "bo@example.com", addedAt: "2026-12-14T10:00:00Z" }],
@@ -244,35 +274,7 @@ describe("owner-only controls for a collaborator", () => {
     expect(render(ChangesList, { data: changes, busy: false, goBack: true, onRevert: noop })).toContain("Go back to v1");
   });
 
-  const imp = {
-    id: "i1",
-    status: "review",
-    stage: null,
-    attempt: 1,
-    maxAttempts: 3,
-    baseVersion: 1,
-    proposedVersion: 2,
-    sentence: "Greets people by name.",
-    oldRules: "",
-    newRules: "",
-    diff: [],
-    livePassed: 1,
-    liveTotal: 1,
-    candidatePassed: 1,
-    candidateTotal: 1,
-    regressions: 0,
-    results: [],
-    feedback: [],
-    error: null,
-    canApprove: false,
-    approveBlocked: null,
-    canRetry: false,
-    trigger: "collaborator",
-    askReason:
-      "A collaborator shaped this change (their feedback, saved tests or version), not you. Editing or removing a collaborator's saved test makes it yours.",
-    createdAt: "2026-12-10T10:00:00Z",
-    finishedAt: null,
-  } as unknown as Improvement;
+  const imp = imp0;
 
   it("hides Approve and says the owner approves", () => {
     const h = render(ImprovePanelView, {
@@ -332,10 +334,69 @@ describe("collaborator labels", () => {
   });
 });
 
+describe("who-did-what for a collaborator reading it", () => {
+  it("feedback: the owner's is the owner's, never 'You'", () => {
+    expect(whoText({ source: "owner" }, true)).toBe("The owner");
+    expect(whoText({ source: "collaborator" }, true)).toBe("A collaborator");
+    expect(whoText({ source: "caller" }, true)).toBe("A user");
+    expect(whoText({ source: "owner" }, false)).toBe("You");
+  });
+
+  it("improvements: started by the owner", () => {
+    expect(triggerText("owner", true)).toBe("Started by the owner");
+    expect(triggerText("collaborator", true)).toBe("Started by a collaborator");
+    expect(triggerText("weekly", true)).toBe("Started by itself: the weekly check found a test that broke");
+    expect(triggerText("owner")).toBe("Started by you");
+  });
+
+  it("Changes lines name the owner", () => {
+    expect(changeLineText({ summary: "Added a saved test case.", actor: "owner" }, "2h ago", true)).toBe(
+      "Added a saved test case. · by the owner · 2h ago",
+    );
+    expect(changeLineText({ summary: "Added a saved test case.", actor: "collaborator" }, "2h ago", true)).toBe(
+      "Added a saved test case. · by a collaborator · 2h ago",
+    );
+    expect(changeLineText({ summary: "Added a saved test case.", actor: "owner" }, "2h ago")).toBe("Added a saved test case. · 2h ago");
+  });
+
+  it("saved tests: the owner's read 'the owner'", () => {
+    expect(caseSourceText("owner", true)).toBe("the owner");
+    expect(caseSourceText("collaborator", true)).toBe("a collaborator");
+    expect(caseSourceText("build", true)).toBe("build");
+    expect(caseSourceText("owner")).toBe("owner");
+  });
+
+  it("a proposal's feedback and trigger read from the collaborator's side", () => {
+    const fbItem = { id: "f1", source: "owner", rating: "down", statusText: "Proposed", correction: null };
+    const h = render(ImprovePanelView, {
+      latest: { improvement: { ...imp0, trigger: "owner", feedback: [fbItem] }, waitingFixes: 0, suggest: false },
+      sentence: "x",
+      busy: false,
+      error: null,
+      collaborator: true,
+      onSentence: noop,
+      onStart: noop,
+      onApprove: noop,
+      onRetry: noop,
+      onDiscard: noop,
+    });
+    expect(h).toContain("The owner");
+    expect(h).toContain("Started by the owner");
+    expect(h).not.toContain(">You<");
+  });
+});
+
 describe("safeNext", () => {
   it("keeps same-origin paths only", () => {
     expect(safeNext("/invite/x", "/home")).toBe("/invite/x");
     expect(safeNext("https://evil.test", "/home")).toBe("/home");
     expect(safeNext("//evil.test", "/home")).toBe("/home");
+  });
+
+  it("carries a safe next on through sign-up and onboarding", () => {
+    expect(withNext("/sign-up", "/invite/abc")).toBe("/sign-up?next=%2Finvite%2Fabc");
+    expect(withNext("/onboarding", "https://evil.test")).toBe("/onboarding");
+    expect(withNext("/onboarding", "//evil.test")).toBe("/onboarding");
+    expect(withNext("/onboarding", null)).toBe("/onboarding");
   });
 });

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { safeNext } from "@/lib/api";
 import { ArrowRight } from "lucide-react";
 import { Logo } from "@/components/studio/logo";
 import { FieldError } from "@/components/studio/field-error";
@@ -12,7 +13,16 @@ import { Input } from "@/components/ui/input";
 import { useStudio } from "@/lib/store";
 
 export default function OnboardingPage() {
+  return (
+    <Suspense>
+      <Onboarding />
+    </Suspense>
+  );
+}
+
+function Onboarding() {
   const router = useRouter();
+  const params = useSearchParams();
   const setWorkspaceName = useStudio((s) => s.setWorkspaceName);
   const [name, setName] = useState("");
   const [error, setError] = useState<string>();
@@ -25,8 +35,9 @@ export default function OnboardingPage() {
     }
     setWorkspaceName(name.trim());
     setError(undefined);
-    // Straight to Home: the first AI employee starts from New agent, with nothing pre-filled.
-    router.push("/home");
+    // Straight to Home (the first AI employee starts from New agent, with nothing pre-filled),
+    // or back to the invite link they arrived from.
+    router.push(safeNext(params.get("next"), "/home"));
   }
 
   return (

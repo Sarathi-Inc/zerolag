@@ -50,10 +50,13 @@ const LABEL_TEXT: Record<FeedbackLabel, string> = {
   suspicious: "Suspicious",
 };
 
-/** Who gave it. Never the raw user id. */
-export const whoText = (i: Pick<FeedbackItem, "source">) =>
+/** Who gave it. Never the raw user id. `collaborator`: the reader is one, so the owner's own
+ *  feedback is "The owner" (and a collaborator's is never "You": the server doesn't say which). */
+export const whoText = (i: Pick<FeedbackItem, "source">, collaborator = false) =>
   i.source === "owner"
-    ? "You"
+    ? collaborator
+      ? "The owner"
+      : "You"
     : i.source === "rollback"
       ? "Left by a rollback"
       : i.source === "collaborator"
@@ -119,6 +122,8 @@ export interface FeedbackListProps {
   onRelabel: (i: FeedbackItem, label: FeedbackLabel) => void;
   onSort: (i: FeedbackItem) => void;
   onSavePreference: (i: FeedbackItem) => void;
+  /** the reader is a collaborator (who-did-what reads from their side) */
+  collaborator?: boolean;
 }
 
 function Chip({ children }: { children: React.ReactNode }) {
@@ -170,7 +175,7 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
   return (
     <li className="flex flex-col gap-3 p-4" data-testid="feedback-item">
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
-        <span className="font-medium text-text">{whoText(i)}</span>
+        <span className="font-medium text-text">{whoText(i, p.collaborator)}</span>
         {rollback ? null : <Chip>{ratingText(i.rating)}</Chip>}
         <Chip>{LABEL_TEXT[i.label]}</Chip>
         <span>{relativeTime(i.createdAt)}</span>
@@ -309,7 +314,17 @@ export function StatusChips({
 }
 
 /** Learning's feedback inbox: ratings from you and from your users, sorted for you to act on. */
-export function ProjectFeedback({ projectId, hasMemory, template }: { projectId: string; hasMemory: boolean; template: string }) {
+export function ProjectFeedback({
+  projectId,
+  hasMemory,
+  template,
+  collaborator = false,
+}: {
+  projectId: string;
+  hasMemory: boolean;
+  template: string;
+  collaborator?: boolean;
+}) {
   const [items, setItems] = useState<FeedbackItem[] | null>(null);
   const [counts, setCounts] = useState<FeedbackCounts | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -453,6 +468,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
           ) : (
             <>
               <FeedbackList
+                collaborator={collaborator}
                 items={items}
                 hasMemory={hasMemory}
                 template={template}
