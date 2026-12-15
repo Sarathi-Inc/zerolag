@@ -11,21 +11,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useStudio } from "@/lib/store";
 
-function slugify(name: string) {
-  return name
-    .toLowerCase()
-    .replace(/['’]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
 export default function OnboardingPage() {
   const router = useRouter();
   const setWorkspaceName = useStudio((s) => s.setWorkspaceName);
   const [name, setName] = useState("");
   const [error, setError] = useState<string>();
-  const [slugEdit, setSlugEdit] = useState<string | null>(null);
-  const slug = slugEdit ?? slugify(name);
 
   function createWorkspace(e: React.FormEvent) {
     e.preventDefault();
@@ -65,23 +55,6 @@ export default function OnboardingPage() {
               autoComplete="organization"
             />
             {error ? <FieldError id="ws-name-error">{error}</FieldError> : null}
-          </div>
-          <div>
-            <label htmlFor="ws-url" className="mb-1.5 block text-[13px] font-medium text-text">Workspace URL</label>
-            <div className="flex h-10 items-stretch overflow-hidden rounded-input border border-input bg-surface focus-within:border-primary focus-within:ring-3 focus-within:ring-primary/30">
-              <input
-                id="ws-url"
-                value={slug}
-                onChange={(e) => setSlugEdit(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
-                placeholder="your-workspace"
-                autoCapitalize="none"
-                spellCheck={false}
-                className="min-w-0 flex-1 bg-transparent px-2.5 text-[15px] text-text outline-none placeholder:text-muted"
-              />
-              <span className="flex items-center border-l border-border bg-surface-muted px-3 text-[15px] text-muted select-none">
-                .zerolag.app
-              </span>
-            </div>
           </div>
           <Button type="submit" className="w-full">
             Create workspace <ArrowRight />
