@@ -25,6 +25,9 @@ def _key(name: str) -> str:
     return unicodedata.normalize("NFKC", name).strip().casefold()
 
 
+name_key = _key  # the same matching, for the builder's tools
+
+
 async def _ready_counts(db: AsyncSession, kb_ids: Sequence[str]) -> dict[str, int]:
     if not kb_ids:
         return {}
@@ -50,10 +53,16 @@ async def _company_bases(db: AsyncSession, owner_id: str) -> list[KnowledgeBase]
     )
 
 
-async def list_for_builder(db: AsyncSession, owner_id: str, project_id: str) -> dict:
+async def list_for_builder(
+    db: AsyncSession, owner_id: str, project_id: str, only: Sequence[str] | None = None
+) -> dict:
     """The owner's company knowledge bases and this agent's own documents, as names and
-    ready-document counts. Only the owner's rows are read."""
+    ready-document counts. Only the owner's rows are read. `only`: list just the company
+    bases with these names (a collaborator sees only what the plan already uses)."""
     bases = await _company_bases(db, owner_id)
+    if only is not None:
+        keep = {_key(n) for n in only}
+        bases = [b for b in bases if _key(b.name) in keep]
     own = await db.scalar(
         select(KnowledgeBase.id).where(
             KnowledgeBase.account_id == owner_id,

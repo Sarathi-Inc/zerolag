@@ -110,3 +110,10 @@ export function safeNext(next: string | null | undefined, fallback: string): str
     return fallback;
   }
 }
+
+/** `path` carrying a safe `next` on to the following page (sign-in → sign-up → onboarding), so
+ *  someone who arrived from an invite link lands back on it; `path` alone when there is none. */
+export function withNext(path: string, next: string | null | undefined): string {
+  const safe = safeNext(next, "");
+  return safe ? `${path}?next=${encodeURIComponent(safe)}` : path;
+}

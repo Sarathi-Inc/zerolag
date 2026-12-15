@@ -224,6 +224,42 @@ async def test_search_excludes_current_and_private_threads(mapp):
     assert await _search(mapp, stranger, other, "zeppelin") == []
 
 
+async def test_outside_threads_are_never_indexed_or_found(mapp):
+    """An outside task's thread holds another program's request: like a private thread it is
+    never indexed, and a stale entry for one is never returned (not even to the owner)."""
+    f = await _fixture(mapp)
+    outside = await _thread(mapp, f["owner"], title="Outside", agent_id=f["agent"], outside=True)
+    mid = await _say(mapp, outside, TOPIC)
+    await _index(mapp)
+    assert outside not in {e.thread_id for e in await _entries(mapp, f["owner"])}
+    async with mapp.state.sessionmaker() as db:  # a stale entry for the outside thread
+        db.add(
+            HistoryEntry(
+                owner_id=f["owner"],
+                thread_id=outside,
+                message_id=mid,
+                at=datetime.now(UTC),
+                embedding=await embed_text(mapp, TOPIC),
+            )
+        )
+        await db.commit()
+    other = await _thread(mapp, f["owner"])
+    res = await _search(mapp, f["owner"], other, "zeppelin invoices Hamburg", limit=8)
+    assert all(r["thread"] != "Outside" and "zeppelin" not in r["text"] for r in res)
+
+
+async def test_history_search_from_the_owners_chat_skips_outside_threads(mapp):
+    owner, thread = await _owner(mapp)
+    outside = await _thread(mapp, owner, title="From outside: zeppelin", outside=True)
+    await _say(mapp, outside, TOPIC)
+    await _index(mapp)
+    ctx = await _ctx(mapp, owner, thread)
+    spec = await brain.build(ctx)
+    out = await _tool(spec, "history_search").run(ctx, {"query": "zeppelin invoices"})
+    assert out.result["ok"] is True
+    assert out.result["messages"] == []
+
+
 async def test_search_skips_empty_text_entries_and_limits(mapp):
     owner = await _user(mapp, "e@example.com")
     thread = await _thread(mapp, owner)

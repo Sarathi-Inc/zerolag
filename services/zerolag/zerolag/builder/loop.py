@@ -30,7 +30,7 @@ from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
 from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, is_employee, ui_message
 from zerolag.models_catalog.routing import resolve_model_name
-from zerolag.proxy.limits import limit_message
+from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
 
 __all__ = [
     "ERROR_MESSAGE",
@@ -86,9 +86,15 @@ async def run_turn(
     project: Project,
     user_text: str,
     on_message: Callable[[Project], None] | None = None,
+    *,
+    collaborator: bool = False,
+    author_email: str | None = None,
 ) -> Project:
     """`on_message` makes further changes to the project that are committed together with
-    the person's message (before the builder is called)."""
+    the person's message (before the builder is called). `collaborator`: the person is a
+    collaborator on the owner's agent (the builder's tools keep the owner's other knowledge
+    and apps from them, and the owner's limit stays theirs). `author_email`: who wrote the
+    message, kept on it (a collaborator's; the owner's messages carry none)."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -109,8 +115,10 @@ async def run_turn(
                 raise WrongStateError()
             snapshot = {a.key: getattr(project, a.key) for a in Project.__mapper__.column_attrs}
             user_message = ui_message("user", user_text)
+            if author_email is not None:
+                user_message["author"] = author_email
             try:
-                await _run(app, db, project, user_text, user_message, on_message)
+                await _run(app, db, project, user_text, user_message, on_message, collaborator)
                 await db.commit()
             except Exception:
                 log.exception("builder turn failed for project %s", project.id)
@@ -160,6 +168,42 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict
     return block
 
 
+# Builder tools whose results list the owner's whole account (all company knowledge, all
+# connected apps). On a collaborator's turn the model never sees an earlier turn's copy.
+_OWNER_LISTS = frozenset({"list_knowledge", "list_connections"})
+LISTED_FOR_OWNER = "Listed earlier for the owner."
+
+
+def _without_owner_lists(transcript: list[dict[str, Any]], upto: int) -> list[dict[str, Any]]:
+    """A copy of `transcript` in which the results of list_knowledge / list_connections calls
+    in its first `upto` messages read LISTED_FOR_OWNER. The stored transcript is unchanged."""
+    ids = {
+        b.get("id")
+        for m in transcript[:upto]
+        if m.get("role") == "assistant" and isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in _OWNER_LISTS
+    }
+    if not ids:
+        return transcript
+    out = []
+    for i, m in enumerate(transcript):
+        if i < upto and m.get("role") == "user" and isinstance(m.get("content"), list):
+            m = {
+                **m,
+                "content": [
+                    {**b, "content": LISTED_FOR_OWNER}
+                    if isinstance(b, dict)
+                    and b.get("type") == "tool_result"
+                    and b.get("tool_use_id") in ids
+                    else b
+                    for b in m["content"]
+                ],
+            }
+        out.append(m)
+    return out
+
+
 def _request_extras(app: FastAPI, model_name: str) -> dict[str, Any]:
     model = resolve_model_name(app.state.catalog, model_name)
     if model is not None and model.provider == "anthropic":
@@ -198,10 +242,12 @@ async def _run(
     user_text: str,
     user_message: dict[str, Any],
     on_message: Callable[[Project], None] | None,
+    collaborator: bool = False,
 ) -> None:
     """Unexpected exceptions propagate to `run_turn`, which handles them."""
     project.messages = _mark_answer(list(project.messages), user_text)
     _say(project, user_message)
+    earlier = len(project.transcript)  # messages from before this turn
     project.transcript = _with_user_text(list(project.transcript), user_text)
     if on_message is not None:
         on_message(project)
@@ -232,7 +278,11 @@ async def _run(
                     max_tokens=MAX_TOKENS,
                     system=system,
                     tools=TOOLS,
-                    messages=project.transcript,
+                    messages=(
+                        _without_owner_lists(project.transcript, earlier)
+                        if collaborator
+                        else project.transcript
+                    ),
                     **extras,
                 )
                 blocks: list[dict[str, Any]] = []
@@ -253,7 +303,14 @@ async def _run(
                         if ended:
                             results.append(_tool_result(b.id, _SKIPPED, is_error=True))
                             continue
-                        outcome = await dispatch(b.name, b.input, db=db, project=project, app=app)
+                        outcome = await dispatch(
+                            b.name,
+                            b.input,
+                            db=db,
+                            project=project,
+                            app=app,
+                            collaborator=collaborator,
+                        )
                         results.append(_tool_result(b.id, outcome.result, outcome.is_error))
                         if outcome.messages:
                             _say(project, *outcome.messages)
@@ -271,7 +328,10 @@ async def _run(
                         _say(project, ui_message("assistant", GAVE_UP_MESSAGE))
                     return
     except anthropic.RateLimitError:
-        _say(project, ui_message("assistant", await _cap_message(app, db, project.owner_id)))
+        message = await _cap_message(app, db, project.owner_id)
+        if collaborator and message != ERROR_MESSAGE:  # the owner's limit stays theirs
+            message = OWNER_LIMIT_MESSAGE
+        _say(project, ui_message("assistant", message))
     except anthropic.APIError:
         log.warning("builder model call failed for project %s", project.id, exc_info=True)
         _say(project, ui_message("assistant", ERROR_MESSAGE))

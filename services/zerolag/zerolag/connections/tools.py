@@ -612,6 +612,9 @@ async def _gate(
     # 1. a plain action name (nothing path-like reaches a provider)
     if not ACTION_NAME.fullmatch(action):
         return _Refusal(BAD_ACTION)
+    # Zerolag's own slugs (browser steps, knowledge writes) are never an app's.
+    if app_slug in approvals.RESERVED_APPS:
+        return _Refusal(NOT_ALLOWED)
     async with request.app.state.sessionmaker() as db:
         # 2. the agent may use this app and action (dev tokens: any connected app)
         if token.agent_id is not None and not await _agent_may_use(

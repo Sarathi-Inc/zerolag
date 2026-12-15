@@ -96,8 +96,14 @@ export interface Routine {
 
 export interface RoutineRun {
   job_id: string;
-  routine_id: string;
+  /** null for a task from outside */
+  routine_id: string | null;
+  /** a routine's name, or "From outside · <key name>" */
   routine_name: string;
+  /** a task from outside Zerolag: its thread opens with `outsideHref` */
+  outside?: boolean;
+  /** an outside task's first words */
+  title?: string;
   thread_id: string;
   status: JobStatus;
   steps: number;
@@ -109,7 +115,7 @@ export interface RoutineRun {
 
 export interface EmployeeDetail extends EmployeeSummary {
   routines: Routine[];
-  /** the last 20 runs, newest first */
+  /** the last 20 runs (routines' and outside tasks'), newest first */
   runs: RoutineRun[];
 }
 
@@ -205,12 +211,19 @@ export function runAnchor(messages: Msg[], startedAt: string | null): string | n
   return found;
 }
 
-/** Where a run is shown: its routine's thread in the employee's chat, scrolled to the run. */
-export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "started_at">): string {
+/** Where a run is shown: its routine's thread in the employee's chat, scrolled to the run, or an
+ *  outside task's own thread. */
+export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "started_at" | "outside">): string {
+  if (run.outside) return outsideHref(projectId, run.thread_id);
   const q = new URLSearchParams({ thread: run.thread_id });
   if (run.started_at) q.set("at", run.started_at);
   return `/agents/${projectId}?${q.toString()}`;
 }
+
+/** Where an outside task's thread is shown: read-only in the employee's chat view. */
+export const outsideHref = (projectId: string, threadId: string) =>
+  `/agents/${projectId}?${new URLSearchParams({ thread: threadId, outside: "1" }).toString()}`;
+export const OUTSIDE_THREAD_NOTE = "This thread shows a task from outside. Ask in the chat instead.";
 
 /** The composer is shown only on the chat thread: a routine's thread is read-only. */
 export const canMessage = (threadId: string | null | undefined, chatThreadId: string | null | undefined) =>
@@ -260,3 +273,88 @@ export const isActiveEmployeePlan = (d: { status: string; prd: { template: strin
 
 export const EMPLOYEE_CHANGE_PLACEHOLDER = "Describe what should change…";
 export const EMPLOYEE_ACTIVE_NOTE = "This AI employee is working on its approved plan. Describe a change to plan a new version.";
+
+// --- Outside access: other software hands the employee tasks with a key ---------------------
+
+export interface OutsideKey {
+  id: string;
+  name: string;
+  created_at: string | null;
+  last_used_at: string | null;
+}
+export interface OutsideTask {
+  id: string;
+  status: string;
+  /** null while the task is queued */
+  thread_id: string | null;
+  created_at: string | null;
+  /** the first words of the task */
+  title: string;
+  /** the name of the key it came with (kept after the key is revoked) */
+  key_name: string;
+}
+export interface OutsideAccess {
+  enabled: boolean;
+  slug: string | null;
+  base_url: string | null;
+  keys: OutsideKey[];
+  has_webhook_secret: boolean;
+  recent_tasks: OutsideTask[];
+  /** only in the answer to the first Turn on */
+  webhook_secret?: string;
+}
+
+const O = (id: string) => `${E}/${id}/outside`;
+export const getOutsideAccess = (id: string) => api<OutsideAccess>(O(id));
+export const enableOutsideAccess = (id: string) => api<OutsideAccess>(`${O(id)}/enable`, { method: "POST" });
+export const disableOutsideAccess = (id: string) => api<{ enabled: boolean }>(`${O(id)}/disable`, { method: "POST" });
+export const createOutsideKey = (id: string, name: string) =>
+  api<{ key: OutsideKey; plaintext: string }>(`${O(id)}/keys`, { method: "POST", body: { name } });
+export const revokeOutsideKey = (id: string, keyId: string) =>
+  api<void>(`${O(id)}/keys/${encodeURIComponent(keyId)}`, { method: "DELETE" });
+export const rotateWebhookSecret = (id: string) =>
+  api<{ webhook_secret: string }>(`${O(id)}/webhook-secret`, { method: "POST" }).then((r) => r.webhook_secret);
+
+export const OUTSIDE_OFF_NOTE =
+  "Let your own software and AI tools hand this AI employee tasks. Actions still wait for your approval.";
+export const ROTATE_CONFIRM = "The old secret stops working at once. Update your software with the new one.";
+export const SHOWN_ONCE = "Copy it now: it won't be shown again.";
+export const TURN_OFF_CONFIRM =
+  "Every key is revoked and waiting tasks are cancelled. Tasks already running carry on. Turning it on again needs new keys.";
+export const REVOKE_NOTE = "Revoking a key cancels its waiting tasks. Tasks already running carry on.";
+/** Where an outside task came from, as Activity and the task list show it. */
+export const fromOutside = (keyName: string) => `From outside · ${keyName}`;
+export const OUTSIDE_STATUS: Record<string, string> = {
+  queued: "Waiting to start",
+  running: "Working",
+  waiting: "Waiting for your OK",
+  succeeded: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  stopped: "Stopped",
+  expired: "Expired",
+};
+export const outsideStatus = (s: string) => OUTSIDE_STATUS[s] ?? s;
+
+/** The call that hands the employee a task, with `$KEY` standing for one of its keys. */
+export function outsideSnippet(baseUrl: string): string {
+  return [
+    `curl -X POST ${baseUrl}/v1/tasks \\`,
+    `  -H "Authorization: Bearer $KEY" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"input": "What needs my attention today?"}'`,
+  ].join("\n");
+}
+
+/** The config an MCP client (Claude Code, Cursor and other MCP clients) takes; the key stays a placeholder. */
+export function mcpSnippet(baseUrl: string): string {
+  const slug = baseUrl.replace(/\/+$/, "").split("/").pop() ?? "employee";
+  return JSON.stringify(
+    { mcpServers: { [slug]: { type: "http", url: `${baseUrl}/mcp`, headers: { Authorization: "Bearer <your key>" } } } },
+    null,
+    2,
+  );
+}
+
+/** Where an A2A client finds the employee's public card. */
+export const a2aCardUrl = (baseUrl: string) => `${baseUrl}/.well-known/agent-card.json`;

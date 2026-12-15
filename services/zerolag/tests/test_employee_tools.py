@@ -1035,8 +1035,20 @@ async def test_knowledge_writes_only_reach_the_employees_own_bases(kapp, apps):
         plaintext, _ = await issue_token(
             db, owner, "employee", "t", agent_id=employee.project_id, tools=["app_run"]
         )
+        job = AssistantJob(  # a chat job: an unknown job counts as outside (fails closed)
+            thread_id=employee.chat_thread_id,
+            owner_id=owner,
+            agent_id=employee.project_id,
+            kind="employee",
+            model="test",
+            max_steps=150,
+            max_usd=Decimal(3),
+            max_seconds=3600,
+            input_json=jobs.seal([], app.state.settings),
+        )
+        db.add(job)
         await db.commit()
-    ctx = Ctx(app, "asj_kb", owner, employee.chat_thread_id, employee.project_id, plaintext)
+    ctx = Ctx(app, job.id, owner, employee.chat_thread_id, employee.project_id, plaintext)
     out = await et.knowledge_write(
         ctx, {"base": "Company policies", "title": "Refund policy", "text": "No refunds."}
     )

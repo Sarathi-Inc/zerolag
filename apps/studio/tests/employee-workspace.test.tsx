@@ -32,6 +32,7 @@ import {
   resumeEmployee,
   routineSchedule,
   runAnchor,
+  outsideHref,
   runHref,
   runRoutine,
   setRoutineEnabled,
@@ -219,6 +220,9 @@ describe("routine switch and Run now", () => {
     expect(out).not.toContain("Recent runs");
     expect(html(createElement(RoutinesView, { detail, plan, paused: true, pending: null, onToggle: () => {}, onRun: () => {} }))).toContain(PAUSED_RUN_HINT);
     expect(runHref("prj_1", { thread_id: "t", started_at: null })).toBe("/agents/prj_1?thread=t");
+    expect(runHref("prj_1", { thread_id: "t", started_at: "2026-12-14T10:00:00Z", outside: true })).toBe(
+      outsideHref("prj_1", "t"),
+    );
   });
 });
 
@@ -286,6 +290,29 @@ describe("the employee view picks the chat by default", () => {
     const out = html(createElement(EmployeeThreadList, { projectId: "prj_1", entries, current: "thr_chat" }));
     expect(out).toMatch(/aria-current="page"[^>]*>Chat</);
     expect(out).toContain("Routines");
+  });
+  it("lists recent tasks from outside after the routines, each with its key", () => {
+    const outsideRun = {
+      thread_id: "thr_out",
+      routine_name: "From outside · Zapier",
+      outside: true,
+      title: "Sort the new leads",
+    };
+    const entries = threadEntries("thr_chat", [routine()], [
+      { thread_id: "thr_r1", routine_name: "Weekly summary" },
+      outsideRun,
+      outsideRun,
+    ]);
+    expect(entries.map((e) => [e.label, e.from ?? null])).toEqual([
+      ["Chat", null],
+      ["Weekly summary", null],
+      ["Sort the new leads", "From outside · Zapier"],
+    ]);
+    const out = html(createElement(EmployeeThreadList, { projectId: "prj_1", entries, current: "thr_out" }));
+    expect(out).toContain("From outside");
+    expect(out).toContain("From outside · Zapier");
+    expect(out).toContain(`href="${outsideHref("prj_1", "thr_out").replace("&", "&amp;")}"`);
+    expect(out).toMatch(/aria-current="page"[^>]*>Sort the new leads</);
   });
   it("only the chat thread takes messages", () => {
     expect(canMessage("thr_chat", "thr_chat")).toBe(true);

@@ -19,11 +19,11 @@ from zerolag.ids import new_id
 
 VERSION_KINDS = ("plan", "template", "improve")
 CHANGE_KINDS = ("version", "revert", "case_added", "case_edited", "case_removed")
-CASE_SOURCES = ("build", "owner", "feedback", "generated")
+CASE_SOURCES = ("build", "owner", "feedback", "generated", "collaborator")
 # Learn cases teach the improver; Hidden and Core cases only judge its work (Level 8).
 CASE_POOLS = ("learn", "hidden", "core")
 RUN_STATUSES = ("running", "done", "failed")
-ACTORS = ("owner", "agent")
+ACTORS = ("owner", "agent", "collaborator")
 # The saved-test check of an owner's rebuild (a warning, never a block).
 CHECK_STATUSES = ("none", "pending", "running", "done", "failed")
 

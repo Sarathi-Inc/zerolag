@@ -120,7 +120,7 @@ export function Conversation({
           {visible.map((m, i) => {
             if (m.role === "user") {
               return (
-                <Message key={m.id} role="user">
+                <Message key={m.id} role="user" author={m.author}>
                   {m.text}
                 </Message>
               );

@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -49,6 +50,11 @@ class Employee(Base):
     # The plan version it runs (the latest approved one).
     prd_version: Mapped[int] = mapped_column(Integer)
     status: Mapped[EmployeeStatus] = mapped_column(String, default="active")
+    # Outside access: the short name in its REST address, whether it takes outside tasks, and
+    # the sealed secret that signs its webhooks.
+    slug: Mapped[str | None] = mapped_column(String, unique=True, default=None)
+    outside_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    webhook_secret: Mapped[str | None] = mapped_column(Text, default=None)
     # Its one chat thread with the person (created on first activation).
     chat_thread_id: Mapped[str | None] = mapped_column(
         ForeignKey("assistant_threads.id", ondelete="SET NULL"), default=None

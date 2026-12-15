@@ -345,6 +345,33 @@ that never went live lose their files and image after 7 days. The loop's own eva
 `cd services/zerolag && uv run python -m zerolag.evals.loop` (real model calls; see
 `services/zerolag/evals/BASELINE.md`).
 
+### Sharing an agent
+
+An owner can share an agent (not an AI employee) with up to 10 collaborators. Open the agent, click
+**Share**, then **Create invite link** and send the link. The link works once, expires in
+7 days and can be cancelled. A signed-in Zerolag user who opens it joins as a collaborator,
+and the agent appears under "Shared with me". A collaborator can **Leave**; the owner can
+remove anyone.
+
+- **Collaborators can** chat with the builder (each message shows who wrote it), approve the
+  plan and build, use Test, saved tests, the versions list, Activity, the feedback inbox and
+  improvements (start, retry, discard), and search the agent's attached knowledge.
+- **Only the owner can** deploy or undeploy, download the package, see the webhook secret,
+  set autonomy, revert a version, approve an improvement, save a user's preference to a
+  deployed agent's memory, add or remove knowledge or apps
+  (a collaborator's builder turn can't add knowledge, apps or browser tools), and share.
+- **The owner pays** for everything on that agent: collaborators spend from the owner's daily limit
+  for now; a per-agent helper allowance comes in a later step. Collaborators aren't shown the
+  owner's account-wide spend, limit or contact, and the builder doesn't show them lists of the
+  owner's other knowledge or apps from the owner's earlier turns.
+- **The owner stays in control.** Anything a collaborator changes (a version they built, a
+  saved test, feedback they accepted) always asks the owner before an automatic release.
+- AI employees can't be shared yet.
+
+Known trade-offs: the Test tab's memory and previews are shared between the owner and
+collaborators (it is one agent), and collaborators' test sessions count toward the owner's
+preview limit. A collaborator's thumbs-down doesn't feed drift or rollback signals.
+
 ### Usage and costs
 
 The **Usage** page (and `GET /api/usage?days=30`, 1–90 days) shows what your account spent, in
@@ -416,7 +443,115 @@ the Assistant.
 - **Chat:** each employee has a chat for questions plus one read-only thread per routine.
 - **Spend:** employee runs count toward the agents' share of your daily cap. Limits per run
   default to 150 tool calls, $3 and 60 minutes.
-- Employees aren't downloadable and have no REST, MCP or A2A endpoint in Level 5.
+- Employees aren't downloadable. Outside software and agents can give them tasks over REST,
+  MCP or A2A (below).
+
+#### Outside access: your software gives an AI employee tasks
+
+Open an employee's **Role** page and switch on **Outside access**. You get a key
+(`zle_…`, **shown once**) and a signing secret (`whsec_…`, shown once, the first time you
+switch it on). You can keep up to 10 keys per employee, revoke one at any time, and make a new
+signing secret. Revoking a key cancels its tasks still waiting in the queue; switching it off
+stops every key at once and cancels every waiting task (no webhook is sent for either). Tasks
+already running carry on. A paused employee refuses calls.
+
+The tasks API lives on the API host, under the employee's slug (`GET $BASE/health` needs no
+key):
+
+```bash
+BASE=http://localhost:8000/employees/<slug>
+# Start a task: 202 with {"id": "etk_…", "status": "queued" | "running", …}.
+# Optional: "data" (a JSON object, up to 256 KB), "limits", "webhook_url".
+curl -s $BASE/v1/tasks -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -H 'Idempotency-Key: invoice-4411' \
+  -d '{"input": "Summarise this week'"'"'s unread emails from our vendors"}'
+curl -s $BASE/v1/tasks/etk_… -H "Authorization: Bearer $KEY"      # status, result, cost
+curl -s "$BASE/v1/tasks?status=running&limit=20" -H "Authorization: Bearer $KEY"
+curl -sN $BASE/v1/tasks/etk_…/events -H "Authorization: Bearer $KEY" \
+  -H 'Last-Event-ID: 3'                                           # live progress (SSE)
+curl -s -X POST $BASE/v1/tasks/etk_…/cancel -H "Authorization: Bearer $KEY"
+```
+
+- **Statuses:** `queued`, `running`, `waiting` (for an approval), then `succeeded`, `failed`,
+  `cancelled`, `stopped` (a limit was reached) or `expired` (queued for 24 hours without
+  starting). When the employee is busy a task waits in a queue of up to 50, oldest first.
+- **Approvals still apply.** A task that tries to send, change, delete or pay waits for your
+  approval in Zerolag, unless you chose "always allow" for that action. The caller sees
+  `waiting`, `"waiting_for": "approval"`, and the `approvals` list (title and decision): the
+  entries whose decision is `pending` are what it waits for.
+- **A task** has `id`, `status`, `created_at`, `started_at`, `ended_at`, `result` (`text` and
+  `data`; `data` is always `null` for now), `cost_usd`, `approvals`, `waiting_for` and `error`.
+  Each caller sees only the tasks made with its own key.
+- **Privacy:** a task from outside never reads or saves your memory and never searches your
+  past chats, and its thread is left out of history search, like a private chat.
+- **Limits:** input up to 8,000 characters; `limits` takes `max_steps`, `max_usd` and
+  `max_minutes`; 60 requests a minute and 20 new tasks an hour per key (`429` with
+  `Retry-After`); 5 open event streams per key. Tasks count toward your daily cap and the
+  agents' share, like the employee's other work.
+- **Events** (`status`, `tool_call`) each have an id; reconnect with `Last-Event-ID` to carry
+  on. A `tool_call` event holds only the tool's name, never its input or output.
+- **Idempotency:** the same `Idempotency-Key` returns the same task, so a retry never starts a
+  second one.
+- **Webhooks:** give a task a `webhook_url` (a public `https` address). The employee calls it
+  when the task starts waiting for an approval and when it ends, as a
+  [Standard Webhooks](https://www.standardwebhooks.com) message (`webhook-id`,
+  `webhook-timestamp`, `webhook-signature`) with `type` (`task.waiting` or `task.ended`), the
+  `task` and a `result_url`. Failed attempts are retried (7 in all, over 24 hours).
+- **Errors** are `{"detail": "<plain sentence>"}`.
+
+The owner's side is `GET/POST/DELETE /api/employees/{id}/outside…` in the Studio (session only).
+Each task from outside shows in the employee's Work view under "From outside", named with its
+key, and its thread is read-only.
+
+#### Outside access over MCP and A2A
+
+The same keys, limits, approvals and privacy apply. A task started over MCP or A2A is the same
+task as one started over REST, and each caller sees only the tasks of its own key.
+
+**MCP** at `$BASE/mcp` (streamable HTTP). Add this to an MCP client (Claude Code, Cursor and other MCP clients),
+with one of your keys:
+
+```json
+{"mcpServers": {"<slug>": {"type": "http",
+                           "url": "http://localhost:8000/employees/<slug>/mcp",
+                           "headers": {"Authorization": "Bearer <your key>"}}}}
+```
+
+Three tools: `start_task(input, data?)`, `get_task(task_id)` and `cancel_task(task_id)`. `start_task`
+returns the task's id and status; `get_task` and `cancel_task` return the same task as REST. A failure is a tool error such as
+`Error executing tool get_task: <plain sentence>`. There is no idempotency key over MCP.
+
+**A2A** (versions 1.0 and 0.3) at `$BASE/a2a`, with a public card at
+`$BASE/.well-known/agent-card.json`. The card needs no key and answers `404` unless outside
+access is on; it shows only the employee's name, its first goal and one skill.
+
+```bash
+curl -s $BASE/.well-known/agent-card.json
+curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1, "method": "message/send",
+  "params": {"message": {"messageId": "invoice-4411", "role": "user",
+    "parts": [{"kind": "text", "text": "Summarise this week'"'"'s unread emails"}]}}}'
+curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": {"id": "etk_…"}}'
+```
+
+- **Methods:** A2A 1.0 clients may call `SendMessage`, `GetTask`, `CancelTask` and `ListTasks`;
+  0.3 clients `message/send`, `tasks/get`, `tasks/cancel` and `tasks/list`. You see only your own
+  tasks; the `contextId` is the task id; artifacts come back only when you ask with
+  `includeArtifacts`.
+- **Sending:** text parts make the input, the first data part is the task's `data`, and
+  `messageId` (up to 200 characters) is the idempotency key. A `taskPushNotificationConfig` URL in
+  the send configuration is the task's webhook. It gets Zerolag's signed Standard Webhooks message
+  (see Webhooks under Outside access above), not an A2A push, so the card says
+  `pushNotifications: false`. `tasks/pushNotificationConfig/get` and `list` return the URL set at
+  send.
+- **Refusals:** the hourly, queue and spending-cap refusals come back as InvalidParams errors
+  carrying the plain sentence.
+- **States:** `queued` is `submitted`, `running` is `working`, `waiting` is `input-required`,
+  `succeeded` is `completed`, `failed`, `stopped` and `expired` are `failed`, and `cancelled` is
+  `canceled`.
+- **Not supported**, each with a plain sentence as the answer: streaming, subscribing to a task,
+  and creating or deleting push-notification configs.
 
 ### Memory
 

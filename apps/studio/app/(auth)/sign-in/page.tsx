@@ -8,7 +8,7 @@ import { AuthLayout, authHeading } from "@/components/studio/auth-art";
 import { FieldError } from "@/components/studio/field-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { safeNext } from "@/lib/api";
+import { safeNext, withNext } from "@/lib/api";
 import { authMessage, signIn } from "@/lib/data/auth";
 
 export default function SignInPage() {
@@ -73,7 +73,7 @@ function SignInForm() {
       </form>
       <p className="mt-6 text-center text-[14px] text-muted">
         New to Zerolag?{" "}
-        <Link href="/sign-up" className="font-semibold text-text underline-offset-[3px] hover:underline">Join with your invite</Link>
+        <Link href={withNext("/sign-up", params.get("next"))} className="font-semibold text-text underline-offset-[3px] hover:underline">Join with your invite</Link>
       </p>
     </AuthLayout>
   );

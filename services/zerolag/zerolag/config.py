@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     agent_rpm_limit: int = 60
     task_rpm_limit: int = 300
     task_tool_rpm_limit: int = 600
+    # Outside access: per employee key.
+    outside_requests_per_minute: int = 60
+    outside_tasks_per_hour: int = 20
     session_days: int = 30
     cookie_secure: bool = False
     # Comma-separated emails allowed to sign up; empty = anyone (local use). The hosted stack requires it.

@@ -12,7 +12,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, StrictBool
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
@@ -23,9 +23,11 @@ from zerolag.employees import routines
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.names import employee_name
 from zerolag.http import require_json
+from zerolag.outside.models import EmployeeKey, EmployeeTask
 
 MSG_NOT_FOUND = "That wasn't found."
 RUNS_SHOWN = 20
+FROM_OUTSIDE = "From outside · "
 
 router = APIRouter(
     prefix="/api/employees",
@@ -156,17 +158,23 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
     ).all()
     threads = await _routine_threads(db, [r.id for r in rows])
     poll_s = int(request.app.state.settings.employee_poll_seconds)
-    # Its last runs: jobs on its routines' threads (dropped routines' too), newest first.
+    # Its last runs: jobs on its routines' threads (dropped routines' too) and on outside
+    # tasks' threads, newest first.
     run_threads = (
         await db.execute(
-            select(AssistantThread.id, AssistantThread.routine_id, AssistantThread.title).where(
+            select(
+                AssistantThread.id,
+                AssistantThread.routine_id,
+                AssistantThread.title,
+                AssistantThread.outside,
+            ).where(
                 AssistantThread.agent_id == employee.project_id,
                 AssistantThread.owner_id == owner.id,
-                AssistantThread.routine_id.is_not(None),
+                or_(AssistantThread.routine_id.is_not(None), AssistantThread.outside),
             )
         )
     ).all()
-    by_thread = {tid: (rid, title) for tid, rid, title in run_threads}
+    by_thread = {tid: (rid, title, outside) for tid, rid, title, outside in run_threads}
     names = {r.id: r.name for r in rows}
     jobs_rows = (
         (
@@ -180,13 +188,31 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
         if by_thread
         else []
     )
+    outside_threads = [j.thread_id for j in jobs_rows if by_thread[j.thread_id][2]]
+    key_names = (
+        dict(
+            (
+                await db.execute(
+                    select(EmployeeTask.thread_id, EmployeeKey.name)
+                    .join(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+                    .where(EmployeeTask.thread_id.in_(outside_threads))
+                )
+            ).all()
+        )
+        if outside_threads
+        else {}
+    )
     runs = []
     for job in jobs_rows:
-        routine_id, title = by_thread[job.thread_id]
+        routine_id, title, outside = by_thread[job.thread_id]
         run: dict[str, Any] = {
             "job_id": job.id,
             "routine_id": routine_id,
-            "routine_name": names.get(routine_id) or title.removeprefix("Routine: "),
+            "routine_name": (
+                FROM_OUTSIDE + (key_names.get(job.thread_id) or "a key")
+                if outside
+                else names.get(routine_id) or title.removeprefix("Routine: ")
+            ),
             "thread_id": job.thread_id,
             "status": job.status,
             "steps": job.steps,
@@ -194,6 +220,9 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
             "started_at": _iso(job.created_at),
             "ended_at": _iso(job.ended_at),
         }
+        if outside:
+            run["outside"] = True
+            run["title"] = (title or "").removeprefix("From outside: ")
         if job.error:
             run["error"] = job.error
         runs.append(run)

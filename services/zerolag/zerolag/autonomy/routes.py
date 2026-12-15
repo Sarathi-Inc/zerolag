@@ -2,9 +2,9 @@
 release watch, and its Hidden and Core tests. /api/notices: what the owner should hear about.
 /api/self-improvement: the account's switch that pauses every agent's self-improvement.
 
-Owner-scoped through `OwnerScope` (another person's project is a 404); the notices and the
-switch are the signed-in person's own, session only. Every write is committed before the
-response is sent.
+The agent's owner only (a collaborator gets 403, another person's project is a 404); the
+notices and the switch are the signed-in person's own, session only. Every write is
+committed before the response is sent.
 """
 
 from datetime import UTC, datetime
@@ -22,26 +22,25 @@ from zerolag.autonomy.models import AgentRun, Notice, ReleaseWatch
 from zerolag.autonomy.shadow import CANARY_JOBS, SHADOW_JOBS
 from zerolag.autonomy.store import AUTOMATIC_CLEAN_RELEASES, ensure_row
 from zerolag.builder.models import Project
-from zerolag.builder.routes import Json
+from zerolag.builder.routes import CurrentUser, Json
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.http import require_json
 from zerolag.improve import gate
 from zerolag.improve.anchors import MIN_ANCHORS, load_anchors
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.scoped import OwnerScope
+from zerolag.sharing.access import AgentAccess, OwnerAgent
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions import store as versions_store
 
 router = APIRouter(prefix="/api/projects", tags=["autonomy"])
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
-
 NOT_AVAILABLE = "Long-running agents don't improve themselves yet."
 
 
-async def _project(scope: OwnerScope, project_id: str) -> tuple[Project, dict[str, Any]]:
-    project = await scope.get(Project, project_id)
-    return project, await saved.plan_data(scope.db, project.id)
+async def _project(access: AgentAccess) -> tuple[Project, dict[str, Any]]:
+    project = access.project
+    return project, await saved.plan_data(access.scope.db, project.id)
 
 
 def _available(plan: dict[str, Any]) -> bool:
@@ -49,10 +48,12 @@ def _available(plan: dict[str, Any]) -> bool:
 
 
 @router.post("/{project_id}/autonomy/prepare", status_code=202)
-async def prepare(project_id: str, request: Request, scope: Scope, _json: Json) -> dict[str, str]:
+async def prepare(
+    _user: CurrentUser, _json: Json, access: OwnerAgent, request: Request
+) -> dict[str, str]:
     """Write the agent's missing Hidden and Core tests in the background."""
-    db = scope.db
-    project, plan = await _project(scope, project_id)
+    db = access.scope.db
+    project, plan = await _project(access)
     if plan.get("template") == "task":
         raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
     if not _available(plan) or await versions_store.current_version(db, project.id) is None:
@@ -180,8 +181,9 @@ async def _view(
 
 
 @router.get("/{project_id}/autonomy")
-async def get_autonomy(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
-    project, plan = await _project(scope, project_id)
+async def get_autonomy(access: OwnerAgent, request: Request) -> dict[str, Any]:
+    scope = access.scope
+    project, plan = await _project(access)
     view = await _view(request, scope, project, plan)
     await scope.db.commit()
     return view
@@ -189,13 +191,14 @@ async def get_autonomy(project_id: str, request: Request, scope: Scope) -> dict[
 
 @router.put("/{project_id}/autonomy")
 async def put_autonomy(
-    project_id: str, body: AutonomyBody, request: Request, scope: Scope, _json: Json
+    _user: CurrentUser, _json: Json, access: OwnerAgent, body: AutonomyBody, request: Request
 ) -> dict[str, Any]:
     """Set the mode. Choosing Earned or Suggest while the agent has never had its tests
     written starts writing them (when its run slot is free; otherwise the next trigger does).
     Standing is never set here."""
+    scope = access.scope
     db = scope.db
-    project, plan = await _project(scope, project_id)
+    project, plan = await _project(access)
     if body.mode is None:  # only turning it back on after rollbacks (AI employees too)
         row = await ensure_row(db, project.id, project.owner_id)
         if body.resume:

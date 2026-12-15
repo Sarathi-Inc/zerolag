@@ -20,8 +20,9 @@ export interface FeedbackTurn {
 /** One piece of feedback in the inbox (the API's item JSON). */
 export interface FeedbackItem {
   id: string;
-  /** `rollback`: a run that went wrong on a version the agent rolled back by itself */
-  source: "owner" | "caller" | "rollback";
+  /** `rollback`: a run that went wrong on a version the agent rolled back by itself;
+   *  `collaborator`: someone the owner shared the agent with */
+  source: "owner" | "caller" | "rollback" | "collaborator";
   runId: string;
   rating: "up" | "down";
   correction: string | null;

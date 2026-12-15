@@ -283,14 +283,17 @@ async def start_build(
     project: Project,
     prd_version: int,
     slots: dict[str, str] | None = None,
+    actor: str = "owner",
     *,
     keep_status: bool = False,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
     `slots`, the build re-renders them on the current template and makes no builder
-    model call. With `keep_status` (a change to a built agent) the project keeps its status,
-    so the live version stays usable while the change builds."""
+    model call. `actor`: who started it ("collaborator" for one of the agent's
+    collaborators), recorded on the version it makes. With `keep_status` (a change to a
+    built agent) the project keeps its status, so the live version stays usable while the
+    change builds."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -317,7 +320,7 @@ async def start_build(
         _running.discard(project.id)
         raise
     args = (app, project.id, build.id) if slots is None else (app, project.id, build.id, slots)
-    task = asyncio.create_task(run_build(*args))
+    task = asyncio.create_task(run_build(*args, actor=actor))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return build
@@ -461,9 +464,11 @@ async def run_build(
     build_id: str,
     slots: dict[str, str] | None = None,
     candidate: bool = False,
+    actor: str = "owner",
 ) -> None:
     """The background build. Never raises (except cancellation, after recording it). A
-    candidate stores its files and outcome only: no version, no project status."""
+    candidate stores its files and outcome only: no version, no project status. `actor` is
+    recorded on the version it makes."""
     state: _State | None = None
     status, error = "build_failed", ERROR_MESSAGE
     deadline: asyncio.Timeout | None = None
@@ -495,6 +500,7 @@ async def run_build(
                     "build_failed",
                     INTERRUPTED_MESSAGE,
                     candidate=candidate,
+                    actor=actor,
                 )
             )
         finally:
@@ -504,7 +510,15 @@ async def run_build(
         log.exception("build %s failed for project %s", build_id, project_id)
     try:
         await _finish(
-            app, project_id, build_id, state, status, error, slots is not None, candidate=candidate
+            app,
+            project_id,
+            build_id,
+            state,
+            status,
+            error,
+            slots is not None,
+            candidate=candidate,
+            actor=actor,
         )
     finally:
         _running.discard(project_id)
@@ -550,6 +564,7 @@ async def _finish(
     error: str | None,
     template_rebuild: bool = False,
     candidate: bool = False,
+    actor: str = "owner",
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
     the agent's next version in the same transaction, then any improvement proposal made on
@@ -604,7 +619,9 @@ async def _finish(
                     if kind == "plan" and split_rules(prompt)[1]:
                         summary = plan_summary(build.prd_version, rules_kept=True)
                     base = await current_version(s, project_id) if kind == "plan" else None
-                    version = await add_version(s, build, kind, app.state.settings, summary)
+                    version = await add_version(
+                        s, build, kind, app.state.settings, summary, actor=actor
+                    )
                     if base is not None and await _checkable(s, project_id, base):
                         from zerolag.versions import rebuild_check  # it runs the agent
 

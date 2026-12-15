@@ -326,6 +326,34 @@ async def _create_employee(client: httpx.AsyncClient):
     return employee_id, verify
 
 
+async def _create_outside(client: httpx.AsyncClient):
+    """A's employee with outside access on and one key."""
+    from sqlalchemy import select
+
+    from zerolag.employees.models import Employee
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    employee_id, _routine_id = await _make_employee(client)
+    async with app.state.sessionmaker() as s:
+        project_id = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+    assert (await client.post(f"/api/employees/{project_id}/outside/enable", json={})).is_success
+    r = await client.post(f"/api/employees/{project_id}/outside/keys", json={"name": "A's key"})
+    assert r.status_code == 201
+    key_id = r.json()["key"]["id"]
+    async with app.state.sessionmaker() as s:
+        sealed = await s.scalar(select(Employee.webhook_secret).where(Employee.id == employee_id))
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get(f"/api/employees/{project_id}/outside")).json()
+        assert d["enabled"] is True and d["has_webhook_secret"] is True
+        assert [k["id"] for k in d["keys"]] == [key_id]  # none made by B, none revoked
+        async with app.state.sessionmaker() as s:
+            now = await s.scalar(select(Employee.webhook_secret).where(Employee.id == employee_id))
+        assert now == sealed  # not rotated
+
+    return project_id, verify
+
+
 async def _create_employee_routine(client: httpx.AsyncClient):
     employee_id, routine_id = await _make_employee(client)
 
@@ -404,6 +432,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {}}
     if path.endswith("/changes/revert"):
         return {"json": {"version": 1}}
+    if method == "POST" and path.endswith(("/invite-links", "/invites/accept", "/invites/preview")):
+        return {"json": {}}
     if path.endswith("/cases/runs"):
         return {"json": {"version": 1}}
     if "/cases" in path and method in {"POST", "PUT"}:
@@ -420,6 +450,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"query": "x"}}
     if path.endswith("/login"):
         return {"json": {"start_url": "https://example.com/login"}}
+    if path.endswith("/outside/keys") and method == "POST":
+        return {"json": {"name": "B's key"}}
     if method == "PUT":
         return {"json": {"enabled": True}}
     if method == "PATCH":
@@ -438,6 +470,10 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/usage"): _create_project,
     ("GET", "/api/projects/{project_id}/versions"): _create_project,
     ("GET", "/api/projects/{project_id}/changes"): _create_project,
+    ("POST", "/api/projects/{project_id}/invite-links"): _create_project,
+    ("GET", "/api/projects/{project_id}/sharing"): _create_project,
+    ("DELETE", "/api/projects/{project_id}/invite-links/{link_id}"): _create_project,
+    ("DELETE", "/api/projects/{project_id}/collaborators/{user_id}"): _create_project,
     ("POST", "/api/projects/{project_id}/changes/revert"): _create_project,
     ("GET", "/api/projects/{project_id}/cases"): _create_project,
     ("POST", "/api/projects/{project_id}/cases"): _create_project,
@@ -531,6 +567,12 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/{employee_id}/thread/new"): _create_employee,
     ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
     ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
+    ("GET", "/api/employees/{project_id}/outside"): _create_outside,
+    ("POST", "/api/employees/{project_id}/outside/enable"): _create_outside,
+    ("POST", "/api/employees/{project_id}/outside/disable"): _create_outside,
+    ("POST", "/api/employees/{project_id}/outside/keys"): _create_outside,
+    ("DELETE", "/api/employees/{project_id}/outside/keys/{key_id}"): _create_outside,
+    ("POST", "/api/employees/{project_id}/outside/webhook-secret"): _create_outside,
     ("PATCH", "/api/memory/{memory_id}"): _create_memory,
     ("DELETE", "/api/memory/{memory_id}"): _create_memory,
     ("POST", "/api/memory/{memory_id}/undo"): _create_memory,
@@ -610,6 +652,59 @@ async def test_route_sweep_tools_require_a_model_token(app):
             for headers in ({}, {"Authorization": "Bearer zlm_nope"}, {"X-Api-Key": "x"}):
                 r = await c.post(f"/tools/{name}", json={"expression": "1"}, headers=headers)
                 assert r.status_code == 401, (name, headers, r.status_code)
+    finally:
+        await c.aclose()
+
+
+async def test_route_sweep_employee_routes_take_an_employee_key(app):
+    """/employees/<slug>/… is outside /api: an employee key (zle_…), never a login cookie.
+    Only /health answers without one."""
+    employee_routes = sorted(
+        (m, p)
+        for r in _walk(app.routes)
+        for p in [getattr(r, "path", "")]
+        if p.startswith("/employees/")
+        for m in ((getattr(r, "methods", None) or {"ANY"}) - {"HEAD", "OPTIONS"})
+    )
+    keyed = [
+        ("GET", "/employees/{slug}/v1/tasks"),
+        ("GET", "/employees/{slug}/v1/tasks/{task_id}"),
+        ("GET", "/employees/{slug}/v1/tasks/{task_id}/events"),
+        ("POST", "/employees/{slug}/v1/tasks"),
+        ("POST", "/employees/{slug}/v1/tasks/{task_id}/cancel"),
+        ("ANY", "/employees/{slug}/mcp"),
+        ("ANY", "/employees/{slug}/a2a"),
+    ]
+    public = [
+        ("GET", "/employees/{slug}/health"),
+        ("ANY", "/employees/{slug}/.well-known/agent-card.json"),  # a card, like /health
+    ]
+    catch_all = "/employees/{slug}/{path:path}"
+    assert [r for r in employee_routes if r[1] != catch_all] == sorted([*public, *keyed])
+    from test_employees import _employee
+
+    from zerolag.outside import keys
+
+    c = await _user_client(app, "a@example.com")  # a logged-in session is not enough
+    try:
+        owner = (await c.get("/api/auth/me")).json()["id"]
+        employee = await _employee(app, owner)
+        async with app.state.sessionmaker() as s:
+            employee = await keys.enable(s, owner, employee.project_id, app.state.settings)
+            await s.commit()
+        for method, path in keyed:
+            url = path.replace("{slug}", employee.slug or "").replace("{task_id}", "etk_x")
+            for headers in ({}, {"Authorization": "Bearer zle_nope"}, {"X-Api-Key": "x"}):
+                r = await c.request(
+                    "POST" if method == "ANY" else method,
+                    url,
+                    json={"input": "hi"},
+                    headers=headers,
+                )
+                assert r.status_code == 401, (method, path, headers, r.status_code)
+        assert (await c.get(f"/employees/{employee.slug}/health")).status_code == 200
+        card = f"/employees/{employee.slug}/.well-known/agent-card.json"
+        assert (await c.get(card)).status_code == 200  # public: no key
     finally:
         await c.aclose()
 

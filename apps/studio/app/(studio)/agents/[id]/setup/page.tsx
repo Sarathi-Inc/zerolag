@@ -2,7 +2,7 @@
 
 import { Plug } from "lucide-react";
 import { toolWords, type Prd } from "@/lib/data";
-import { useAgent, useProject, useRefreshAgent } from "@/components/studio/agent-context";
+import { useAgent, useIsCollaborator, useProject, useRefreshAgent } from "@/components/studio/agent-context";
 import { AgentMemoryView } from "@/components/studio/agent-memory";
 import { AgentKnowledge } from "@/components/studio/knowledge/agent-knowledge";
 import { ToolList } from "@/components/studio/prd-panel";
@@ -73,6 +73,7 @@ function SamplePage() {
 export default function Page() {
   const project = useProject();
   const refresh = useRefreshAgent();
+  const collaborator = useIsCollaborator();
   if (!project) return <SamplePage />;
   const prd = project.draft.prd;
   return (
@@ -80,7 +81,7 @@ export default function Page() {
       <TemplateRebuild projectId={project.draft.id} onDone={refresh} />
       <ProjectAbout project={project} />
       <Section id="knowledge-h" title="Knowledge it reads">
-        <AgentKnowledge level={3} />
+        <AgentKnowledge level={3} readOnly={collaborator} />
       </Section>
       <ToolsSection tools={prd?.tools} />
       {prd?.template === "chat" ? <AgentMemoryView memory={prd.memory} template="chat" /> : null}

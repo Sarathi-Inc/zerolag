@@ -36,8 +36,12 @@ export type ChangeCard = {
   action: "redeploy" | "deploy" | "fix" | null;
 };
 
-/** What the result card under the chat says about a change; null when the review card covers it. */
-export function changeCard(c: DraftChange | null): ChangeCard | null {
+/** Shown instead of Deploy/Redeploy to a collaborator: deploying is owner-only. */
+export const OWNER_DEPLOYS = "The agent's owner can deploy it.";
+
+/** What the result card under the chat says about a change; null when the review card covers it.
+ *  `canDeploy`: false for a collaborator (deploy is owner-only), so no Deploy/Redeploy is offered. */
+export function changeCard(c: DraftChange | null, canDeploy = true): ChangeCard | null {
   if (!c || c.phase === "waiting") return null;
   switch (c.phase) {
     case "building":
@@ -48,8 +52,8 @@ export function changeCard(c: DraftChange | null): ChangeCard | null {
       return {
         tone: "ok",
         text: c.checked ? "This change passed its checks." : "The change built, but your saved tests weren't checked.",
-        lines: [],
-        action: c.deployed ? "redeploy" : "deploy",
+        lines: canDeploy ? [] : [OWNER_DEPLOYS],
+        action: canDeploy ? (c.deployed ? "redeploy" : "deploy") : null,
       };
     case "unstable":
       return {

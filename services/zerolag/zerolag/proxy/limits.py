@@ -1,7 +1,8 @@
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -107,6 +108,41 @@ def limit_code(text: str | None) -> LimitCode | None:
             if text.startswith(prefix):
                 return code
     return None
+
+
+# What one of an agent's collaborators sees in place of the owner's spending refusal: never
+# the owner's amount, renewal time or admin contact.
+OWNER_LIMIT_MESSAGE = (
+    "This agent's owner has reached their spending limit for today. Try again later."
+)
+
+
+# A refusal sentence anywhere in a text ("The model call failed (429): You've reached ..."),
+# up to the end of its line or JSON string: a quote, backslash or newline ends it, so the
+# same pattern is safe on raw JSON and event-stream text.
+_REFUSAL_IN_TEXT = re.compile(
+    "(?:" + "|".join(re.escape(p) for p in LIMIT_PREFIXES) + r')[^"\\\n]*'
+)
+
+
+def for_collaborator(text: str | None) -> str | None:
+    """`text` as one of the agent's collaborators sees it: any of the owner's spending
+    refusals in it (any form, stored or new, alone or inside another sentence) becomes
+    `OWNER_LIMIT_MESSAGE`; anything else is unchanged."""
+    if not isinstance(text, str):
+        return text
+    return _REFUSAL_IN_TEXT.sub(OWNER_LIMIT_MESSAGE, text)
+
+
+def json_for_collaborator(value: Any) -> Any:
+    """`for_collaborator` on every string in a JSON value (an agent's reply, a run, a task)."""
+    if isinstance(value, str):
+        return for_collaborator(value)
+    if isinstance(value, list):
+        return [json_for_collaborator(v) for v in value]
+    if isinstance(value, dict):
+        return {k: json_for_collaborator(v) for k, v in value.items()}
+    return value
 
 
 def studio_sentence(text: str, settings: Settings) -> str:

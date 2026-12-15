@@ -57,7 +57,7 @@ from zerolag.runtime.target import (
     container_name,
     volume_name,
 )
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import OwnerAgent
 from zerolag.versions.models import AgentVersion
 
 log = logging.getLogger(__name__)
@@ -663,13 +663,12 @@ async def startup(app: FastAPI) -> None:
 
 router = APIRouter(prefix="/api/projects", tags=["deploy"])
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
-
-async def _owned(project_id: str, scope: Scope) -> Project:
-    """Resolved before the body is validated, so another person's project is a 404 first."""
-    project = await scope.get(Project, project_id)
-    await scope.db.commit()  # hold no connection while the agent builds and starts
+async def _owned(access: OwnerAgent) -> Project:
+    """Resolved before the body is validated, so another person's project is a 404 first.
+    Deploying is the owner's alone: a collaborator gets 403."""
+    project = access.project
+    await access.scope.db.commit()  # hold no connection while the agent builds and starts
     return project
 
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { Agent, ProjectAgent } from "@/lib/data";
+import { isCollaborator, type Agent, type ProjectAgent } from "@/lib/data";
 import type { EmployeeSummary } from "@/lib/employees";
 
 interface AgentContextValue {
@@ -32,6 +32,9 @@ export const useRefreshAgent = (): (() => Promise<void>) => useValue().refresh;
 
 /** The real project behind this agent page, or null for a sample agent. */
 export const useProject = (): ProjectAgent | null => useValue().project;
+
+/** Whether the reader is a collaborator on this agent (owner-only controls are hidden). */
+export const useIsCollaborator = (): boolean => isCollaborator(useValue().project?.draft);
 
 /** The AI employee behind this agent page, or null for any other agent. */
 export const useEmployee = (): EmployeeSummary | null => useValue().employee ?? null;

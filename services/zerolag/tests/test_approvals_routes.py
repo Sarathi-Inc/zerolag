@@ -488,3 +488,64 @@ async def test_permissions_owner_scoped(app, fake):
     finally:
         await a_client.aclose()
         await b_client.aclose()
+
+
+async def test_an_outside_tasks_approval_names_the_key(app, fake):
+    from decimal import Decimal
+
+    from test_employees import _employee
+
+    from zerolag.assistant.models import AssistantJob, AssistantStep
+    from zerolag.outside import keys
+    from zerolag.outside.models import EmployeeTask
+
+    c, owner = await _user(app)
+    emp = await _employee(app, owner)
+    outside = await _make(app, owner, emp.project_id)
+    plain = await _make(app, owner, emp.project_id, to="p@b.co")
+    async with app.state.sessionmaker() as s:
+        key, _ = await keys.create_key(s, owner, emp.project_id, "Zapier")
+        job = AssistantJob(
+            thread_id=emp.chat_thread_id,
+            owner_id=owner,
+            agent_id=emp.project_id,
+            kind="employee",
+            model="m",
+            status="waiting",
+            max_steps=10,
+            max_usd=Decimal(1),
+            max_seconds=600,
+            input_json="x",
+        )
+        s.add(job)
+        await s.flush()
+        s.add(
+            AssistantStep(
+                job_id=job.id,
+                seq=1,
+                kind="tool",
+                name="x",
+                tool_use_id="t1",
+                status="done",
+                approval_id=outside.id,
+            )
+        )
+        s.add(
+            EmployeeTask(
+                employee_id=emp.id,
+                owner_id=owner,
+                key_id=key.id,
+                job_id=job.id,
+                input_json="x",
+                limits_json={},
+            )
+        )
+        await s.commit()
+    try:
+        listed = {a["id"]: a for a in (await c.get("/api/approvals")).json()["approvals"]}
+        assert listed[outside.id]["source"] == "From outside · Zapier"
+        assert listed[plain.id]["source"] is None
+        one = (await c.get(f"/api/approvals/{outside.id}")).json()
+        assert one["source"] == "From outside · Zapier"
+    finally:
+        await c.aclose()

@@ -19,7 +19,10 @@ export function DocumentTable({
   toggle,
   kbId,
   caption = "Documents in this collection",
+  readOnly = false,
 }: {
+  /** no delete or dismiss (a collaborator looking at the agent's documents) */
+  readOnly?: boolean;
   documents: KnowledgeDocument[];
   onChanged: () => void;
   /** Lets failed uploads (rows with no document) be dismissed. */
@@ -96,7 +99,7 @@ export function DocumentTable({
                     </td>
                   ) : null}
                   <td className="px-3 py-2">
-                    {d.job ? (
+                    {readOnly ? null : d.job ? (
                       d.status === "failed" && kbId ? (
                         <Button
                           variant="tertiary"

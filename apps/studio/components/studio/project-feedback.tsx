@@ -50,9 +50,18 @@ const LABEL_TEXT: Record<FeedbackLabel, string> = {
   suspicious: "Suspicious",
 };
 
-/** Who gave it. Never the raw user id. */
-export const whoText = (i: Pick<FeedbackItem, "source">) =>
-  i.source === "owner" ? "You" : i.source === "rollback" ? "Left by a rollback" : "A user";
+/** Who gave it. Never the raw user id. `collaborator`: the reader is one, so the owner's own
+ *  feedback is "The owner" (and a collaborator's is never "You": the server doesn't say which). */
+export const whoText = (i: Pick<FeedbackItem, "source">, collaborator = false) =>
+  i.source === "owner"
+    ? collaborator
+      ? "The owner"
+      : "You"
+    : i.source === "rollback"
+      ? "Left by a rollback"
+      : i.source === "collaborator"
+        ? "A collaborator"
+        : "A user";
 
 export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Rated 👎");
 
@@ -62,7 +71,8 @@ export const canAccept = (i: FeedbackItem) => !!i.draft && !i.caseId && i.status
 /** Dismiss is offered unless the item is dismissed or part of a version (proposed, live or reverted). */
 export const canDismiss = (i: FeedbackItem) => !["dismissed", "proposed", "live", "reverted"].includes(i.status);
 
-/** Save to their memory: a user's preference, on a chat agent that has memory. */
+/** Save to their memory: a user's preference, on a chat agent that has memory. Owner-only (it
+ *  writes into a live agent's memory of a real caller), so a collaborator never sees it. */
 export const SAVED_NOTE = "Saved to their memory.";
 
 export function canSavePreference(i: FeedbackItem, hasMemory: boolean, template: string): boolean {
@@ -113,6 +123,8 @@ export interface FeedbackListProps {
   onRelabel: (i: FeedbackItem, label: FeedbackLabel) => void;
   onSort: (i: FeedbackItem) => void;
   onSavePreference: (i: FeedbackItem) => void;
+  /** the reader is a collaborator (who-did-what reads from their side) */
+  collaborator?: boolean;
 }
 
 function Chip({ children }: { children: React.ReactNode }) {
@@ -164,7 +176,7 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
   return (
     <li className="flex flex-col gap-3 p-4" data-testid="feedback-item">
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
-        <span className="font-medium text-text">{whoText(i)}</span>
+        <span className="font-medium text-text">{whoText(i, p.collaborator)}</span>
         {rollback ? null : <Chip>{ratingText(i.rating)}</Chip>}
         <Chip>{LABEL_TEXT[i.label]}</Chip>
         <span>{relativeTime(i.createdAt)}</span>
@@ -229,7 +241,7 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
               {i.rating === "up" ? <span className="text-[13px] text-muted">{ratingText("up")} — check before adding.</span> : null}
             </>
           ) : null}
-          {canSavePreference(i, p.hasMemory, p.template) ? (
+          {!p.collaborator && canSavePreference(i, p.hasMemory, p.template) ? (
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => p.onSavePreference(i)}>
               Save to their memory
             </Button>
@@ -303,7 +315,17 @@ export function StatusChips({
 }
 
 /** Learning's feedback inbox: ratings from you and from your users, sorted for you to act on. */
-export function ProjectFeedback({ projectId, hasMemory, template }: { projectId: string; hasMemory: boolean; template: string }) {
+export function ProjectFeedback({
+  projectId,
+  hasMemory,
+  template,
+  collaborator = false,
+}: {
+  projectId: string;
+  hasMemory: boolean;
+  template: string;
+  collaborator?: boolean;
+}) {
   const [items, setItems] = useState<FeedbackItem[] | null>(null);
   const [counts, setCounts] = useState<FeedbackCounts | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -447,6 +469,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
           ) : (
             <>
               <FeedbackList
+                collaborator={collaborator}
                 items={items}
                 hasMemory={hasMemory}
                 template={template}

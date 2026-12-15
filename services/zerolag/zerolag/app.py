@@ -45,6 +45,10 @@ from zerolag.memory.routes import router as memory_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
+from zerolag.outside import a2a as outside_a2a
+from zerolag.outside import mcp as outside_mcp
+from zerolag.outside import routes as outside_routes
+from zerolag.outside.owner_routes import router as outside_owner_router
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
@@ -52,6 +56,7 @@ from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
+from zerolag.sharing.routes import router as sharing_router
 from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
@@ -100,7 +105,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         else None
     )
     try:
-        yield
+        async with app.state.outside_mcp.session_manager.run():  # employees' MCP surface
+            yield
     finally:
         sweeper.cancel()
         if warm is not None:
@@ -230,6 +236,8 @@ def create_app(
     app.state.agent_images = set()  # image tags built by this process
     preview.init_state(app)
     deploy.init_state(app)
+    outside_routes.init_state(app)
+    app.state.outside_mcp, _ = outside_mcp.build(app)
     browser_runs.init_state(app, settings)  # hidden without Browserbase keys
     app.state.assistant_model_caller = jobs.gateway_model_caller  # tests script the model
     # The tool gateway's client factory for internal calls (never honours env proxies) and
@@ -251,6 +259,7 @@ def create_app(
     app.include_router(models_router)
     app.include_router(capabilities_router)
     app.include_router(projects_router)
+    app.include_router(sharing_router)
     app.include_router(builds_router)
     app.include_router(preview.router)
     app.include_router(deploy.router)
@@ -265,11 +274,15 @@ def create_app(
     app.include_router(browser_router)
     app.include_router(assistant_router)
     app.include_router(employees_router)
+    app.include_router(outside_owner_router)
     app.include_router(memory_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
     app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
+    app.router.routes.append(outside_mcp.route(app.state.outside_mcp))  # before REST's catch-all
+    app.router.routes.extend(outside_a2a.build(app))  # the same
+    app.include_router(outside_routes.router)  # public, outside /api: an employee key applies
 
     return app

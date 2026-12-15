@@ -216,3 +216,35 @@ async def test_a_build_failed_agent_with_a_waiting_change_can_approve_it(app, up
         assert b.status == "ready"
     assert await _status(app, pid) == "ready"
     await c.aclose()
+
+
+async def test_a_collaborator_approves_a_change_but_only_the_owner_deploys_it(app, upstream_mock):
+    from test_sharing_routes import _join
+
+    from zerolag.versions.models import AgentChange
+
+    up, c, owner, pid = await _built_agent(app, upstream_mock)
+    helper, _hid = await _join(app, c, pid)
+    await _add_draft(app, pid, owner)
+    up.builder.extend(
+        [_msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()])]
+    )
+    r = await helper.post(f"/api/projects/{pid}/approve", json={})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "ready" and body["access"]["role"] == "collaborator"
+    assert body["change"]["phase"] == "building" and body["hasReadyBuild"] is True
+    await settle()
+    async with app.state.sessionmaker() as s:
+        actors = (
+            await s.scalars(
+                select(AgentChange.actor).where(
+                    AgentChange.project_id == pid, AgentChange.version_number == 2
+                )
+            )
+        ).all()
+    assert actors and set(actors) == {"collaborator"}
+    r = await helper.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 403
+    await helper.aclose()
+    await c.aclose()

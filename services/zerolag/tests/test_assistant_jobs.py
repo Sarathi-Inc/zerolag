@@ -11,7 +11,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -741,3 +741,271 @@ async def test_stop_expires_an_approval_its_step_never_recorded(running, tools):
     async with app.state.sessionmaker() as db:
         assert (await db.get(Approval, orphan.id)).status == "expired"
         assert (await db.get(Approval, unrelated.id)).status == "pending"
+
+
+# --- outside jobs: their caps and the observer ---------------------------------------------
+
+
+@pytest.fixture
+def heard() -> Iterator[list[tuple[str, dict]]]:
+    """Registers an observer that records (job id, event); removed after the test."""
+    events: list[tuple[str, dict]] = []
+
+    async def observe(job_id: str, event: dict) -> None:
+        events.append((job_id, event))
+
+    jobs.register_observer(observe)
+    yield events
+    jobs._OBSERVERS.remove(observe)
+
+
+async def _hire(app, owner: str) -> str:
+    """An active AI employee of `owner`: its project id."""
+    from test_employees import _employee
+
+    return (await _employee(app, owner)).project_id
+
+
+async def _outside_thread(app, owner: str, agent_id: str) -> str:
+    async with app.state.sessionmaker() as db:
+        thread = AssistantThread(owner_id=owner, agent_id=agent_id, outside=True)
+        db.add(thread)
+        await db.commit()
+        return thread.id
+
+
+async def _fill_outside(app, owner: str, agent_id: str, status: str, n: int) -> None:
+    """`n` outside job rows in `status` (no workflow: they only take up slots)."""
+    thread = await _outside_thread(app, owner, agent_id)
+    async with app.state.sessionmaker() as db:
+        for _ in range(n):
+            db.add(
+                AssistantJob(
+                    thread_id=thread,
+                    owner_id=owner,
+                    agent_id=agent_id,
+                    kind=KIND,
+                    model="m",
+                    status=status,
+                    outside=True,
+                    max_steps=1,
+                    max_usd=Decimal(1),
+                    max_seconds=1,
+                    input_json=jobs.seal([], app.state.settings),
+                )
+            )
+        await db.commit()
+
+
+async def _start_outside(app, owner: str, agent_id: str) -> str:
+    thread = await _outside_thread(app, owner, agent_id)
+    return await _start(app, owner, thread, agent_id=agent_id, outside=True)
+
+
+async def _routine_thread(app, agent_id: str) -> str:
+    async with app.state.sessionmaker() as db:
+        return await db.scalar(
+            select(AssistantThread.id).where(
+                AssistantThread.agent_id == agent_id, AssistantThread.routine_id.is_not(None)
+            )
+        )
+
+
+async def test_outside_jobs_hold_at_most_two_running_slots(running, tools):
+    app = running
+    _script(app, [{"type": "text", "text": "ok"}])
+    owner, thread = await _owner(app)
+    agent = await _hire(app, owner)
+    await _fill_outside(app, owner, agent, "running", 2)
+    with pytest.raises(jobs.JobRefused) as refused:
+        await _start_outside(app, owner, agent)
+    assert str(refused.value) == jobs.OUTSIDE_BUSY
+    assert jobs.MAX_OUTSIDE_RUNNING == 2
+    job_id = await _start(app, owner, thread)  # the owner's own chat still starts
+    assert (await _ended(app, job_id)).status == "done"
+    assert (await _job(app, job_id)).outside is False
+
+
+async def test_waiting_outside_jobs_dont_block_the_owner(running, tools):
+    app = running
+    _script(app, [{"type": "text", "text": "ok"}])
+    owner, thread = await _owner(app)
+    agent = await _hire(app, owner)
+    await _fill_outside(app, owner, agent, "waiting", 10)
+    with pytest.raises(jobs.JobRefused) as refused:
+        await _start_outside(app, owner, agent)
+    assert str(refused.value) == jobs.OUTSIDE_WAITING_FULL
+    assert jobs.MAX_OUTSIDE_WAITING_PER_AGENT == 10
+    chat = await _start(app, owner, thread)
+    routine = await _start(app, owner, await _routine_thread(app, agent), agent_id=agent)
+    for job_id in (chat, routine):
+        assert (await _ended(app, job_id)).status == "done"
+    # The owner's own 20 waiting jobs still count toward their own cap, as before.
+    async with app.state.sessionmaker() as db:
+        identity = await ensure_identity(db, owner)
+    await _fill_owner_waiting(app, owner, thread, identity.agent_id, 20)
+    with pytest.raises(jobs.JobRefused) as refused:
+        await _start(app, owner, thread)
+    assert str(refused.value) == jobs.TOO_MANY_WAITING
+
+
+async def _fill_owner_waiting(app, owner: str, thread: str, agent_id: str, n: int) -> None:
+    async with app.state.sessionmaker() as db:
+        for _ in range(n):
+            db.add(
+                AssistantJob(
+                    thread_id=thread,
+                    owner_id=owner,
+                    agent_id=agent_id,
+                    kind=KIND,
+                    model="m",
+                    status="waiting",
+                    max_steps=1,
+                    max_usd=Decimal(1),
+                    max_seconds=1,
+                    input_json=jobs.seal([], app.state.settings),
+                )
+            )
+        await db.commit()
+
+
+async def test_twenty_waiting_outside_jobs_across_employees_fill_the_account_cap(running, tools):
+    app = running
+    _script(app, [{"type": "text", "text": "ok"}])
+    owner, thread = await _owner(app)
+    agents = [await _hire(app, owner) for _ in range(3)]
+    await _fill_outside(app, owner, agents[0], "waiting", 9)
+    await _fill_outside(app, owner, agents[1], "waiting", 9)
+    job_id = await _start_outside(app, owner, agents[2])  # 18 waiting: still room
+    assert (await _ended(app, job_id)).status == "done"
+    assert (await _job(app, job_id)).outside is True
+    await _fill_outside(app, owner, agents[2], "waiting", 2)  # 20 across three employees
+    assert jobs.MAX_OUTSIDE_WAITING == 20
+    for agent in agents:
+        with pytest.raises(jobs.JobRefused) as refused:
+            await _start_outside(app, owner, agent)
+        assert str(refused.value) == jobs.OUTSIDE_WAITING_FULL
+    job_id = await _start(app, owner, thread)  # the owner's chat is not affected
+    assert (await _ended(app, job_id)).status == "done"
+
+
+async def test_an_outside_job_on_a_paused_employee_is_refused(running, tools):
+    from zerolag.employees.models import Employee
+
+    app = running
+    _script(app, [{"type": "text", "text": "ok"}])
+    owner, thread = await _owner(app)
+    agent = await _hire(app, owner)
+    outside_thread = await _outside_thread(app, owner, agent)
+    # The flag must match the thread's, both ways.
+    with pytest.raises(LookupError):
+        await _start(app, owner, outside_thread, agent_id=agent)
+    async with app.state.sessionmaker() as db:
+        chat = await db.scalar(
+            select(AssistantThread.id).where(
+                AssistantThread.agent_id == agent,
+                AssistantThread.routine_id.is_(None),
+                AssistantThread.outside.is_(False),
+            )
+        )
+    with pytest.raises(LookupError):
+        await _start(app, owner, chat, agent_id=agent, outside=True)
+    with pytest.raises(LookupError):
+        await _start(app, owner, thread, outside=True)  # Delegate's thread
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(Employee).where(Employee.project_id == agent).values(status="paused")
+        )
+        await db.commit()
+    with pytest.raises(jobs.JobRefused) as refused:
+        await _start(app, owner, outside_thread, agent_id=agent, outside=True)
+    assert str(refused.value) == "This AI employee is paused."
+
+
+async def _heard_until(heard, job_id: str, status: str) -> list[dict]:
+    loop = asyncio.get_running_loop()
+    end = loop.time() + 15
+    while True:
+        events = [e for j, e in heard if j == job_id]
+        if {"kind": "status", "status": status} in events:
+            return events
+        assert loop.time() < end, events
+        await asyncio.sleep(0.05)
+
+
+async def test_the_observer_hears_running_tool_waiting_and_end(running, tools, heard):
+    app = running
+
+    async def broken(job_id: str, event: dict) -> None:
+        raise RuntimeError("an observer bug")
+
+    jobs.register_observer(broken)  # never breaks the job, nor the observers after it
+    try:
+        _script(
+            app,
+            [use("note", {"text": "hi"})],
+            [use("wait_for", {"ref": "obs", "polls": 1})],
+            [use("final_answer", {"text": "All done."})],
+        )
+        owner, _thread = await _owner(app)
+        agent = await _hire(app, owner)
+        job_id = await _start_outside(app, owner, agent)
+        assert (await _ended(app, job_id)).status == "done"
+        events = await _heard_until(heard, job_id, "done")
+    finally:
+        jobs._OBSERVERS.remove(broken)
+    assert events == [
+        {"kind": "status", "status": "running"},
+        {"kind": "tool_call", "name": "note", "seq": 1},
+        {"kind": "tool_call", "name": "wait_for", "seq": 3},
+        {"kind": "status", "status": "waiting"},
+        {"kind": "status", "status": "running"},
+        {"kind": "tool_call", "name": "final_answer", "seq": 5},
+        {"kind": "status", "status": "done"},
+    ]
+    # A step run again after a restart cut it off past its commit tells them again (a
+    # duplicate, never a miss), and changes nothing.
+    heard.clear()
+    assert await jobs.tool_call(job_id, 1) == "next"
+    await jobs._end(app, job_id, "error", "late")
+    assert [e for _j, e in heard] == [
+        {"kind": "tool_call", "name": "note", "seq": 1},
+        {"kind": "status", "status": "done"},
+    ]
+    assert ((await _job(app, job_id)).status, tools.ran().count("note")) == ("done", 1)
+
+
+async def test_the_observer_hears_a_stopped_outside_job(running, tools, heard):
+    app = running
+    _script(app, [use("wait_for", {"ref": "never"})], loop_last=True)
+    tools.waiting["never"] = 10**9
+    owner, _thread = await _owner(app)
+    agent = await _hire(app, owner)
+    job_id = await _start_outside(app, owner, agent)
+    await _until(app, job_id, "waiting")
+    async with app.state.sessionmaker() as db:
+        assert await jobs.request_stop(db, owner, job_id)
+        await db.commit()
+    assert (await _ended(app, job_id)).status == "stopped"
+    events = await _heard_until(heard, job_id, "stopped")
+    assert events[-1] == {"kind": "status", "status": "stopped"}
+
+
+async def test_the_observer_never_hears_ordinary_jobs(running, tools, heard):
+    app = running
+    _script(
+        app,
+        [use("note", {"text": "hi"})],
+        [use("wait_for", {"ref": "plain", "polls": 1})],
+        [use("final_answer", {"text": "All done."})],
+    )
+    owner, thread = await _owner(app)
+    agent = await _hire(app, owner)
+    ids = [
+        await _start(app, owner, thread),
+        await _start(app, owner, await _routine_thread(app, agent), agent_id=agent),
+    ]
+    for job_id in ids:
+        assert (await _ended(app, job_id)).status == "done"
+    await asyncio.sleep(0.2)
+    assert heard == []

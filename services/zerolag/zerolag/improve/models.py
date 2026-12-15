@@ -19,9 +19,11 @@ from zerolag.db import Base
 from zerolag.ids import new_id
 
 IMPROVEMENT_STATUSES = ("running", "review", "failed", "approved", "discarded")
-# What started it: the owner, or (Level 8) new fixes, the weekly check, drift or a clean-up.
-IMPROVEMENT_TRIGGERS = ("owner", "fixes", "weekly", "drift", "tidy")
+# What started it: the owner (or a collaborator on a shared agent), or (Level 8) new fixes, the weekly check, drift or a clean-up.
+IMPROVEMENT_TRIGGERS = ("owner", "fixes", "weekly", "drift", "tidy", "collaborator")
 RELEASERS = ("owner", "agent")
+# Triggers of an improvement a person started: it waits for the owner, never releases itself.
+PEOPLE = ("owner", "collaborator")
 
 
 def _now() -> datetime:

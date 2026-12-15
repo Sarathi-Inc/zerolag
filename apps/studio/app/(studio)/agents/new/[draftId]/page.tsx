@@ -359,7 +359,9 @@ function DraftView({
     };
   }, [deployAccepted, initial.id]);
 
-  const card = deployState ? deployCard(deployState, wasDeployed) : changeCard(draft.change);
+  // Deploying is owner-only: a collaborator's card never offers Deploy or Redeploy.
+  const canDeploy = (draft.access?.role ?? "owner") === "owner";
+  const card = deployState ? deployCard(deployState, wasDeployed) : changeCard(draft.change, canDeploy);
 
   const retryFlight = useRef(false);
   /** Try again (or a first build of a plan approved before builds existed). */

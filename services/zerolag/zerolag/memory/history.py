@@ -2,8 +2,8 @@
 employees can find something said in an earlier conversation.
 
 Only each message's embedding is stored (`HistoryEntry`); the text stays in the sealed message and
-is read back at search time. Private threads are never indexed, and are filtered again at query
-time in case a thread became private after it was indexed.
+is read back at search time. Private threads and outside tasks' threads are never indexed, and are
+filtered again at query time in case a thread became private after it was indexed.
 """
 
 import logging
@@ -67,6 +67,7 @@ async def index_batch(app: FastAPI, *, limit: int, owner_id: str | None = None) 
                     HistoryEntry.id.is_(None),
                     AssistantMessage.kind.in_(KINDS),
                     AssistantThread.private.is_(False),
+                    AssistantThread.outside.is_(False),
                     User.memory_enabled.is_(True),
                 )
                 .where(*([] if owner_id is None else [AssistantThread.owner_id == owner_id]))
@@ -143,6 +144,7 @@ async def search(
                 HistoryEntry.owner_id == owner_id,
                 HistoryEntry.embedding.is_not(None),
                 AssistantThread.private.is_(False),
+                AssistantThread.outside.is_(False),
                 HistoryEntry.thread_id != exclude_thread_id,
             )
             .order_by(HistoryEntry.embedding.cosine_distance(vector))

@@ -3,6 +3,7 @@ import {
   BUILT_CHANGE_PLACEHOLDER,
   canChat,
   changeCard,
+  OWNER_DEPLOYS,
   deployCard,
   deployEnd,
   warningSentence,
@@ -56,6 +57,16 @@ describe("changeCard", () => {
     const text = "The change built, but your saved tests weren't checked.";
     expect(changeCard(change({ checked: false }))).toMatchObject({ tone: "ok", text, action: "redeploy" });
     expect(changeCard(change({ checked: false, deployed: false }))).toMatchObject({ text, action: "deploy" });
+  });
+  it("a collaborator can't deploy: no Deploy or Redeploy, and the owner is named", () => {
+    for (const deployed of [true, false]) {
+      expect(changeCard(change({ deployed }), false)).toMatchObject({
+        tone: "ok",
+        action: null,
+        lines: [OWNER_DEPLOYS],
+      });
+    }
+    expect(changeCard(change({ phase: "unstable", warnings: ["core"] }), false)).toMatchObject({ action: "fix" });
   });
   it("checking is progress", () => {
     expect(changeCard(change({ phase: "checking" }))).toEqual({

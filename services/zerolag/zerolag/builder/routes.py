@@ -19,8 +19,9 @@ from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.roster import roster, week_start
-from zerolag.builder.tools import latest_version
+from zerolag.builder.tools import NO_SHARED_EMPLOYEE, latest_version
 from zerolag.employees.identity import activate
+from zerolag.employees.models import Employee
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
     BuildConflict,
@@ -34,8 +35,11 @@ from zerolag.generate.models import Build
 from zerolag.http import require_json
 from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
+from zerolag.proxy.limits import for_collaborator, is_limit_refusal
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import Agent, AgentAccess, actor_of
+from zerolag.sharing.models import ProjectCollaborator
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
 
@@ -44,11 +48,15 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
 CurrentUser = Annotated[User, Depends(current_user)]
 Days = Annotated[int, Query(ge=1, le=90)]
-# CSRF guard, declared after `Scope` on each write route so login is checked first.
+# CSRF guard, declared after `Scope` on each write route so login is checked first. On an
+# `Agent` route: `_user: CurrentUser, _json: Json, access: Agent`, so login, then content
+# type, then the project lookup (a non-JSON write is 415, not 404).
 Json = Annotated[None, Depends(require_json)]
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 UNTITLED = "New agent"
+# The usage summary's account-wide figures, hidden from a collaborator.
+ACCOUNT_FIGURES = ("accountSpentUsd", "capUsd", "agentSpentUsd", "agentCapUsd")
 APPROVED_MESSAGE = "This plan is already approved."
 NO_TIER_MESSAGE = "That model size isn't available right now."
 NO_PLAN_MESSAGE = "There's no plan to approve yet."
@@ -96,28 +104,46 @@ async def _knowledge_missing(
     return await missing_names(db, owner_id, names)
 
 
-async def _draft(db: AsyncSession, project: Project, settings: Any) -> dict[str, Any]:
+def _hide_owner_limit(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The builder chat as a collaborator sees it: the owner's spending refusals (from the
+    owner's own turns) never show the owner's amount or admin contact."""
+    return [
+        {**m, "text": for_collaborator(m.get("text"))}
+        if m.get("role") == "assistant" and is_limit_refusal(m.get("text"))
+        else m
+        for m in messages
+    ]
+
+
+async def _draft(
+    db: AsyncSession, project: Project, settings: Any, collaborator: bool = False
+) -> dict[str, Any]:
+    """The project in the Studio's `Draft` shape; `collaborator`: as one of the agent's
+    collaborators sees it (the owner's spending refusals hidden)."""
     latest = await latest_version(db, project.id)
     await db.refresh(project)  # onupdate columns are expired by a flush
+    build = await build_summary(db, project.id)
+    change = await change_view(db, project, settings)
+    if collaborator and build is not None:
+        build["error"] = for_collaborator(build["error"])
+    if collaborator and change is not None:
+        change["error"] = for_collaborator(change["error"])
     return {
         "id": project.id,
         "prompt": project.prompt,
         "title": project.title,
         "status": project.status,
-        "messages": project.messages,
+        "messages": _hide_owner_limit(project.messages) if collaborator else project.messages,
         "prd": latest.data if latest else None,
         "knowledgeMissing": await _knowledge_missing(
             db, project.owner_id, latest.data if latest else None
         ),
         "createdAt": _iso(project.created_at),
         "updatedAt": _iso(project.updated_at),
-        "build": await build_summary(db, project.id),
-        "change": await change_view(db, project, settings),
+        "build": build,
+        "change": change,
         "hasReadyBuild": await has_ready_build(db, project.id),
     }
-
-
-draft = _draft  # for the build routes
 
 
 def _start_from(text: str):
@@ -133,9 +159,24 @@ def _start_from(text: str):
     return start
 
 
-async def _turn(request: Request, scope: OwnerScope, project: Project, text: str) -> None:
+async def _turn(
+    request: Request,
+    scope: OwnerScope,
+    project: Project,
+    text: str,
+    author_email: str | None = None,
+) -> None:
+    """`author_email`: a collaborator's turn (their email is kept on their message)."""
     try:
-        await run_turn(request.app, scope.db, project, text, _start_from(text))
+        await run_turn(
+            request.app,
+            scope.db,
+            project,
+            text,
+            _start_from(text),
+            collaborator=author_email is not None,
+            author_email=author_email,
+        )
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await _retitle(scope.db, project)
@@ -158,12 +199,48 @@ async def create_project(
 @router.get("")
 async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     projects = await scope.list(Project, order_by=Project.updated_at.desc())
+    return await _rows(scope.db, user, projects)
+
+
+@router.get("/shared")
+async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
+    """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
+    each with its owner's email. An AI employee, or an agent whose owner is disabled, is left
+    out (`sharing.access`)."""
+    db = scope.db
+    found = (
+        await db.execute(
+            select(Project, User.email)
+            .join(ProjectCollaborator, ProjectCollaborator.project_id == Project.id)
+            .join(User, User.id == Project.owner_id)
+            .where(
+                ProjectCollaborator.user_id == user.id,
+                Project.kind == "agent",
+                User.disabled_at.is_(None),
+                ~select(Employee.project_id).where(Employee.project_id == Project.id).exists(),
+            )
+            .order_by(Project.updated_at.desc())
+        )
+    ).all()
+    owners = {p.id: email for p, email in found}
+    rows: list[dict[str, Any]] = []
+    for owner_id in dict.fromkeys(p.owner_id for p, _ in found):
+        mine = [p for p, _ in found if p.owner_id == owner_id]
+        rows += await _rows(db, user, mine, owner_id)
+    order = {p.id: i for i, (p, _) in enumerate(found)}
+    rows.sort(key=lambda r: order[r["id"]])
+    return [{**r, "ownerEmail": owners[r["id"]]} for r in rows]
+
+
+async def _rows(
+    db: AsyncSession, user: User, projects: list[Project], owner_id: str | None = None
+) -> list[dict[str, Any]]:
+    """The Agents list's rows; `owner_id` is the projects' owner (the signed-in person's own
+    by default)."""
     ids = [p.id for p in projects]
-    deployed = await _deployments(scope.db, ids)
+    deployed = await _deployments(db, ids)
     # The Agents list's numbers (job line, version, saved tests, this week, needs you).
-    extra = await roster(
-        scope.db, scope.owner_id, ids, week_start(user.timezone, datetime.now(UTC))
-    )
+    extra = await roster(db, owner_id or user.id, ids, week_start(user.timezone, datetime.now(UTC)))
     return [
         {
             "id": p.id,
@@ -190,25 +267,42 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
     return {project_id: status for project_id, status in rows}
 
 
+async def agent_view(
+    access: AgentAccess, settings: Any, project: Project | None = None
+) -> dict[str, Any]:
+    """The draft as the signed-in person sees it, with what they may do on it (`access`)."""
+    out = await _draft(
+        access.scope.db, project or access.project, settings, access.role == "collaborator"
+    )
+    out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
+    return out
+
+
 @router.get("/{project_id}")
-async def get_project(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
-    return await _draft(scope.db, await scope.get(Project, project_id), request.app.state.settings)
+async def get_project(access: Agent, request: Request) -> dict[str, Any]:
+    """The project, with what the signed-in person may do on it (`access`)."""
+    return await agent_view(access, request.app.state.settings)
 
 
 @router.get("/{project_id}/usage")
-async def project_usage(
-    project_id: str, request: Request, scope: Scope, user: CurrentUser, days: Days = 30
-) -> dict[str, Any]:
-    await scope.get(Project, project_id)
-    return await usage_summary(
-        scope.db, user, request.app.state.catalog, request.app.state.settings, days, project_id
+async def project_usage(access: Agent, request: Request, days: Days = 30) -> dict[str, Any]:
+    # The owner's usage (a collaborator's turns are spent on the owner's account).
+    out = await usage_summary(
+        access.scope.db,
+        access.owner,
+        request.app.state.catalog,
+        request.app.state.settings,
+        days,
+        access.project.id,
     )
+    if access.role == "collaborator":  # this agent's figures only, never the account's
+        out["today"].update(dict.fromkeys(ACCOUNT_FIGURES))
+    return out
 
 
 @router.get("/{project_id}/versions")
-async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
-    await scope.get(Project, project_id)
-    db = scope.db
+async def list_versions(access: Agent) -> list[dict[str, Any]]:
+    db, project_id = access.scope.db, access.project.id
     versions = (
         await db.scalars(
             select(PrdVersion)
@@ -253,23 +347,24 @@ async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
 
 @router.post("/{project_id}/messages")
 async def send_message(
-    project_id: str, request: Request, scope: Scope, _json: Json, body: MessageBody
+    _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
-    project = await scope.get(Project, project_id)
-    await _turn(request, scope, project, body.text)
-    return await _draft(scope.db, project, request.app.state.settings)
+    project = access.project
+    author = access.user.email if access.role == "collaborator" else None
+    await _turn(request, access.scope, project, body.text, author)
+    return await agent_view(access, request.app.state.settings, project)
 
 
 @router.post("/{project_id}/approve")
 async def approve_project(
-    project_id: str,
-    request: Request,
-    scope: Scope,
+    _user: CurrentUser,
     _json: Json,
+    access: Agent,
+    request: Request,
     body: ApproveBody | None = None,
 ) -> dict[str, Any]:
-    db = scope.db
-    project = await scope.get(Project, project_id)
+    db = access.scope.db
+    project = access.project
     # Lock the project row: a second approve waits here, then sees the new status.
     await db.refresh(project, with_for_update=True)
     if turn_running(project.id):  # a running turn could still submit a new version
@@ -287,10 +382,23 @@ async def approve_project(
             latest = await _override_tier(request, db, project, latest, override)
         latest.approved_at = datetime.now(UTC)
         try:
-            await start_build(request.app, db, project, latest.version, keep_status=True)
+            await start_build(
+                request.app,
+                db,
+                project,
+                latest.version,
+                actor=actor_of(access),
+                keep_status=True,
+            )
         except BuildConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return await _draft(db, project, request.app.state.settings)
+        return await agent_view(access, request.app.state.settings, project)
+    if (
+        access.role == "collaborator"
+        and latest is not None
+        and latest.data.get("template") == EMPLOYEE
+    ):  # an AI employee can't be shared yet: only its owner may activate one
+        raise HTTPException(status_code=403, detail=NO_SHARED_EMPLOYEE)
     if (
         project.status == "ready"
         and latest is not None
@@ -319,7 +427,7 @@ async def approve_project(
             from zerolag.autonomy import pools  # pools run agents, which import this module
 
             pools.after_plan_version(request.app, project.id, project.owner_id)
-        return await _draft(db, project, request.app.state.settings)
+        return await agent_view(access, request.app.state.settings, project)
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:
@@ -327,10 +435,10 @@ async def approve_project(
     latest.approved_at = datetime.now(UTC)
     await _retitle(db, project)
     try:  # sets `building`, commits, then runs the build in the background
-        await start_build(request.app, db, project, latest.version)
+        await start_build(request.app, db, project, latest.version, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await _draft(db, project, request.app.state.settings)
+    return await agent_view(access, request.app.state.settings, project)
 
 
 async def _override_tier(

@@ -382,3 +382,24 @@ async def test_the_draft_payload_says_if_it_has_a_ready_build(app):
         await _build(s, p, o)
         await s.commit()
         assert (await _draft(s, p, app.state.settings))["hasReadyBuild"] is True
+
+
+async def test_a_collaborator_sees_no_owner_spending_refusal_in_a_failed_change(app):
+    from zerolag.builder.routes import _draft
+    from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE
+
+    refusal = (
+        "Deployed agents have used their share of today's limit ($0.50). It renews at 00:00 "
+        "UTC on 16 Dec (in 3 h 12 m). To raise it, contact admin@example.com."
+    )
+
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, n=1)
+        b = await _build(s, p, o, status="build_failed", n=2)
+        b.error = f"The model call failed (429): {refusal}"
+        await s.commit()
+        owner = (await _draft(s, p, app.state.settings))["change"]
+        assert owner["error"] == b.error
+        helper = (await _draft(s, p, app.state.settings, collaborator=True))["change"]
+        assert helper["error"] == f"The model call failed (429): {OWNER_LIMIT_MESSAGE}"

@@ -108,7 +108,10 @@ async def test_owner_scoping_on_every_route(kapp) -> None:
             assert r.json()["detail"] in (
                 "That isn't in your knowledge.",
                 "That document isn't in your knowledge.",
+                "Not found",  # another person's agent, as on every agent route
             )
+            if f"/agents/{agent_a}" in url:
+                assert r.json()["detail"] == "Not found"
         r = await b.post(f"{base}/bases/{kb}/documents", files=[("files", ("a.txt", b"x"))])
         assert r.status_code == 404
         r = await b.post(f"{base}/agents/{agent_a}/documents", files=[("files", ("a.txt", b"x"))])

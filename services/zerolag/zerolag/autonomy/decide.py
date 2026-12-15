@@ -3,12 +3,13 @@
 When an improvement the agent started reaches review (`after_review`), an agent at Automatic
 (mode Earned, improving by itself allowed) releases it when it passed the release gate and
 nothing on the always-ask list applies (`ask_reason`): the change learned from callers'
-feedback, its rules are about actions that reach outside or about approvals, the scorer
+feedback, a collaborator shaped it (their feedback or saved tests), its rules are about
+actions that reach outside or about approvals, the scorer
 disagrees with the owner's own ratings (the owner is also told the scorer needs a look), or it
 changes too many rules. Otherwise it waits for the owner with a "needs you" notice naming why
 (and `ask_reason` set: a proposal of the agent's in review without one is undecided, and the
 loop decides it on its next tick).
-An improvement the owner started always waits for the owner (they are watching it).
+An improvement the owner or a collaborator started always waits for the owner.
 
 Automatic release goes through the owner's Approve code (`improve.release`), which locks the
 agent and refuses when the proposal is no longer in review or the agent changed since: the
@@ -36,9 +37,9 @@ from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.rules import rule_items
 from zerolag.improve import gate
 from zerolag.improve import release as release_mod
-from zerolag.improve.models import Improvement
+from zerolag.improve.models import PEOPLE, Improvement
 from zerolag.improve.start import Refused
-from zerolag.versions.models import AgentVersion
+from zerolag.versions.models import AgentChange, AgentVersion, SavedCase
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +63,10 @@ _OUTSIDE = re.compile(
 )
 
 FROM_CALLERS = "It learned from your users' feedback, not yours."
+FROM_COLLABORATORS = (
+    "A collaborator shaped this change (their feedback, saved tests or version), not you. "
+    "Editing or removing a collaborator's saved test makes it yours."
+)
 OUTSIDE = "Its rules are about actions that reach outside or about approvals."
 SCORER = "The scorer disagrees with your own ratings."
 TOO_BIG = "It changes too many rules."
@@ -130,6 +135,52 @@ def _reaches_outside(text: str, apps: list[str]) -> bool:
     return bool(_OUTSIDE.search(text)) or "approv" in low or any(a in low for a in apps)
 
 
+async def _collaborators_in(db: AsyncSession, row: Improvement, ids: list[str]) -> bool:
+    """A collaborator shaped what it learned or how it is judged: their feedback behind it,
+    a saved case of theirs (added, edited or accepted by them), its base version made by
+    them (a plan they approved or a rebuild), or a saved case they changed or removed since
+    the last version that wasn't theirs."""
+    if ids and await db.scalar(
+        select(FeedbackItem.id)
+        .where(FeedbackItem.id.in_(ids), FeedbackItem.source == "collaborator")
+        .limit(1)
+    ):
+        return True
+    if await db.scalar(
+        select(SavedCase.id)
+        .where(SavedCase.project_id == row.project_id, SavedCase.source == "collaborator")
+        .limit(1)
+    ):
+        return True
+    made = select(AgentChange.actor, AgentChange.created_at).where(
+        AgentChange.project_id == row.project_id, AgentChange.kind == "version"
+    )
+    base = await db.get(AgentVersion, row.base_version_id)
+    if base is not None:
+        by = await db.scalar(
+            made.with_only_columns(AgentChange.actor)
+            .where(AgentChange.version_number == base.number)
+            .order_by(AgentChange.created_at.desc())
+            .limit(1)
+        )
+        if by == "collaborator":
+            return True
+    since = await db.scalar(
+        made.with_only_columns(AgentChange.created_at)
+        .where(AgentChange.actor != "collaborator")
+        .order_by(AgentChange.created_at.desc())
+        .limit(1)
+    )
+    changed = select(AgentChange.id).where(
+        AgentChange.project_id == row.project_id,
+        AgentChange.actor == "collaborator",
+        AgentChange.kind.in_(("case_added", "case_edited", "case_removed")),
+    )
+    if since is not None:
+        changed = changed.where(AgentChange.created_at >= since)
+    return await db.scalar(changed.limit(1)) is not None
+
+
 async def ask_reason(db: AsyncSession, row: Improvement, card: dict[str, Any] | None) -> str | None:
     """Why this proposal must ask even at Automatic (the always-ask list), or None. Removing
     a rule nobody needed (`tidy`) always asks, and so does any release while a plan change waits
@@ -147,6 +198,8 @@ async def ask_reason(db: AsyncSession, row: Improvement, card: dict[str, Any] | 
         )
         if caller is not None:
             return FROM_CALLERS
+    if await _collaborators_in(db, row, ids):
+        return FROM_COLLABORATORS
     old_items, new_items = rule_items(row.old_rules or ""), rule_items(row.new_rules or "")
     # added or edited text, and text removed or edited away (dropping an approval rule asks too)
     changed = [t for t in new_items if t not in set(old_items)]
@@ -190,7 +243,7 @@ async def undecided(db: AsyncSession, project_id: str) -> str | None:
         .where(
             Improvement.project_id == project_id,
             Improvement.status == "review",
-            Improvement.trigger != "owner",
+            Improvement.trigger.not_in(PEOPLE),
             Improvement.ask_reason.is_(None),
         )
         .limit(1)
@@ -247,7 +300,7 @@ async def _after_review(app: Any, improvement_id: str) -> None:
         if (
             row is None
             or row.status != "review"
-            or row.trigger == "owner"
+            or row.trigger in PEOPLE  # started by a person: it waits for the owner
             or row.ask_reason is not None  # already decided
         ):
             await db.commit()
