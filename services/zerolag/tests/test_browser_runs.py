@@ -822,6 +822,48 @@ async def test_delegate_over_a_personal_token_never_uses_an_allowed_login(app, w
     await owner.aclose()
 
 
+async def test_two_outside_delegate_tasks_never_share_a_login_card(app, world):
+    owner, agent, _, _, _profile = await _agent_owner(app)
+    one, _, job_one = await _delegate_token(app, agent, "assistant_outside")
+    two, _, job_two = await _delegate_token(app, agent, "assistant_outside")
+    a = await _start(app, one, profile="Shop login")
+    b = await _start(app, two, profile="Shop login")
+    assert a["status"] == b["status"] == "approval_required"
+    assert a["approval_id"] != b["approval_id"]  # one card each
+    await _asked_in_job(app, job_one, a["approval_id"])
+    await _asked_in_job(app, job_two, b["approval_id"])
+    await owner.post(f"/api/approvals/{a['approval_id']}/decision", json={"approve": True})
+    assert (await _start(app, one, profile="Shop login"))["ok"] is True
+    still = await _start(app, two, profile="Shop login")
+    assert still == {**still, "status": "approval_required", "approval_id": b["approval_id"]}
+    await owner.aclose()
+
+
+async def test_a_chat_login_card_never_takes_an_outside_request(app, world):
+    from zerolag.connections.models import StandingPermission
+
+    owner, agent, _, _, _profile = await _agent_owner(app)
+    chat, _, _ = await _delegate_token(app, agent, "assistant")
+    plain, _, job = await _delegate_token(app, agent, "assistant_outside")
+    asked_chat = await _start(app, chat, profile="Shop login")  # pending first
+    out = await _start(app, plain, profile="Shop login")
+    assert out["status"] == "approval_required"
+    assert out["approval_id"] != asked_chat["approval_id"]
+    # even if the chat card were on this job's steps, it never counts for it
+    await _asked_in_job(app, job, asked_chat["approval_id"])
+    await owner.post(f"/api/approvals/{asked_chat['approval_id']}/decision", json={"approve": True})
+    assert (await _start(app, chat, profile="Shop login"))["ok"] is True
+    assert (await _start(app, plain, profile="Shop login"))["approval_id"] == out["approval_id"]
+    # and the chat token's next request doesn't join the outside card
+    other_chat, _, _ = await _delegate_token(app, agent, "assistant")
+    async with app.state.sessionmaker() as s:
+        await s.execute(StandingPermission.__table__.delete())
+        await s.commit()
+    again = await _start(app, other_chat, profile="Shop login")
+    assert again["status"] == "approval_required" and again["approval_id"] != out["approval_id"]
+    await owner.aclose()
+
+
 async def test_a_dev_token_uses_saved_logins_without_asking(app, world):
     owner = await _owner(app)
     await owner.post("/api/browser/profiles", json={"name": "Shop login"})

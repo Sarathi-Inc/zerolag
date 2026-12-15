@@ -457,7 +457,11 @@ async def _may_use_login(
 
 
 async def _approved_in_job(db: Any, token: ModelToken, profile: BrowserProfile, settings) -> bool:
-    """True if the job this token runs asked to use this saved login and the owner approved."""
+    """True if the job this token runs asked to use this saved login and the owner approved.
+    The card must have been raised by a Delegate outside token: such cards are never shared
+    (`approvals.create`), so one on this job's steps is this job's own, made by its current
+    token or an earlier one (a job's token is reissued every 50 minutes and only the current
+    one is recorded). A chat job's card never counts."""
     job_id = await db.scalar(select(AssistantJob.id).where(AssistantJob.token_id == token.id))
     if job_id is None:
         return False
@@ -469,6 +473,12 @@ async def _approved_in_job(db: Any, token: ModelToken, profile: BrowserProfile, 
                 select(AssistantStep.approval_id).where(AssistantStep.job_id == job_id)
             ),
             Approval.owner_id == token.owner_id,
+            Approval.token_id.in_(
+                select(ModelToken.id).where(
+                    ModelToken.owner_id == token.owner_id,
+                    ModelToken.purpose == OUTSIDE_DELEGATE,
+                )
+            ),
             Approval.status.in_(("approved", "partly_approved", "done")),
             ApprovalItem.app == approvals.BROWSER_APP,
             ApprovalItem.action == approvals.USE_LOGIN,
