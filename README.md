@@ -345,6 +345,30 @@ that never went live lose their files and image after 7 days. The loop's own eva
 `cd services/zerolag && uv run python -m zerolag.evals.loop` (real model calls; see
 `services/zerolag/evals/BASELINE.md`).
 
+### Sharing an agent
+
+An owner can share a chat or io agent with up to 10 collaborators. Open the agent, click
+**Share**, then **Create invite link** and send the link. The link works once, expires in
+7 days and can be cancelled. A signed-in Zerolag user who opens it joins as a collaborator,
+and the agent appears under "Shared with me". A collaborator can **Leave**; the owner can
+remove anyone.
+
+- **Collaborators can** chat with the builder (each message shows who wrote it), approve the
+  plan and build, use Test, saved tests, the versions list, Activity, the feedback inbox and
+  improvements (start, retry, discard), and search the agent's attached knowledge.
+- **Only the owner can** deploy or undeploy, download the package, see the webhook secret,
+  set autonomy, revert a version, approve an improvement, add or remove knowledge or apps
+  (a collaborator's builder turn can't add knowledge, apps or browser tools), and share.
+- **The owner pays** for everything on that agent. Collaborators never see the owner's
+  account-wide spend, limit or contact.
+- **The owner stays in control.** Anything a collaborator changes (a version they built, a
+  saved test, feedback they accepted) always asks the owner before an automatic release.
+- AI employees can't be shared yet.
+
+Known trade-offs: the Test tab's memory and previews are shared between the owner and
+collaborators (it is one agent), and collaborators' test sessions count toward the owner's
+preview limit. A collaborator's thumbs-down doesn't feed drift or rollback signals.
+
 ### Usage and costs
 
 The **Usage** page (and `GET /api/usage?days=30`, 1–90 days) shows what your account spent, in
