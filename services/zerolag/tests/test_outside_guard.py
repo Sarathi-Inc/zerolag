@@ -35,7 +35,7 @@ from test_outside_routes import (
 from zerolag.employees.models import Employee
 from zerolag.outside import keys
 from zerolag.outside import routes as outside_routes
-from zerolag.outside.guard import CALLER, KeyGuard, caller
+from zerolag.outside.guard import CALLER, KeyGuard, caller, caller_from_scope
 
 TOO_LARGE = "The request body is larger than 1 MB."
 SLOW_BODY = "The request body took too long to arrive."
@@ -293,6 +293,7 @@ async def test_the_replay_hands_on_a_disconnect_and_parses_the_slug_from_the_pat
 
     async def inner(scope, receive, send) -> None:
         seen.append({"caller": caller().key.id})
+        seen.append({"from_scope": caller_from_scope(scope).key.id})
         seen.append(await receive())
         seen.append(await receive())
         await send({"type": "http.response.start", "status": 204, "headers": []})
@@ -317,6 +318,7 @@ async def test_the_replay_hands_on_a_disconnect_and_parses_the_slug_from_the_pat
     await KeyGuard(inner)(scope, receive, send)
     assert seen == [
         {"caller": key.id},
+        {"from_scope": key.id},
         {"type": "http.request", "body": b"abcd", "more_body": False},
         {"type": "http.disconnect"},
     ]
@@ -349,3 +351,60 @@ async def test_a_slow_body_is_refused_with_rests_status(app, outside_employee_ke
     assert sent[0]["status"] == 408
     assert json.loads(sent[1]["body"]) == {"detail": SLOW_BODY}
     assert calls == []
+
+
+async def test_caller_from_scope_creates_the_state_and_keeps_what_is_there(
+    app, outside_employee_key
+):
+    employee, key, plaintext = outside_employee_key
+    found = []
+
+    async def inner(scope, receive, send) -> None:
+        found.append(caller_from_scope(scope))
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict) -> None:
+        pass
+
+    for state in (None, {"lifespan": "kept"}):
+        scope = _scope(app, employee.slug)
+        scope["headers"] = [(b"authorization", f"Bearer {plaintext}".encode())]
+        if state is not None:
+            scope["state"] = state
+        await KeyGuard(inner)(scope, receive, send)
+        assert found[-1].key.id == key.id and found[-1].slug == employee.slug
+        assert scope["state"]["outside_caller"] is found[-1]
+        if state is not None:
+            assert scope["state"]["lifespan"] == "kept"
+    with pytest.raises(LookupError):
+        caller_from_scope({"type": "http"})
+    with pytest.raises(LookupError):
+        caller_from_scope({"type": "http", "state": {}})
+
+
+async def test_the_guard_is_default_deny_for_other_scope_types():
+    reached: list[str] = []
+
+    async def inner(scope, receive, send) -> None:
+        reached.append(scope["type"])
+
+    sent: list[dict] = []
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    async def receive() -> dict:
+        return {"type": "websocket.connect"}
+
+    guard = KeyGuard(inner)
+    await guard({"type": "lifespan", "asgi": {"version": "3.0"}}, receive, send)
+    assert reached == ["lifespan"]  # passed through
+    await guard({"type": "websocket", "path": "/employees/x/mcp", "headers": []}, receive, send)
+    assert reached == ["lifespan"] and sent == [{"type": "websocket.close", "code": 1008}]
+    with pytest.raises(RuntimeError):
+        await guard({"type": "something-else"}, receive, send)
+    assert reached == ["lifespan"]
