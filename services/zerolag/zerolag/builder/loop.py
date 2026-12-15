@@ -159,6 +159,42 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict
     return block
 
 
+# Builder tools whose results list the owner's whole account (all company knowledge, all
+# connected apps). On a collaborator's turn the model never sees an earlier turn's copy.
+_OWNER_LISTS = frozenset({"list_knowledge", "list_connections"})
+LISTED_FOR_OWNER = "Listed earlier for the owner."
+
+
+def _without_owner_lists(transcript: list[dict[str, Any]], upto: int) -> list[dict[str, Any]]:
+    """A copy of `transcript` in which the results of list_knowledge / list_connections calls
+    in its first `upto` messages read LISTED_FOR_OWNER. The stored transcript is unchanged."""
+    ids = {
+        b.get("id")
+        for m in transcript[:upto]
+        if m.get("role") == "assistant" and isinstance(m.get("content"), list)
+        for b in m["content"]
+        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in _OWNER_LISTS
+    }
+    if not ids:
+        return transcript
+    out = []
+    for i, m in enumerate(transcript):
+        if i < upto and m.get("role") == "user" and isinstance(m.get("content"), list):
+            m = {
+                **m,
+                "content": [
+                    {**b, "content": LISTED_FOR_OWNER}
+                    if isinstance(b, dict)
+                    and b.get("type") == "tool_result"
+                    and b.get("tool_use_id") in ids
+                    else b
+                    for b in m["content"]
+                ],
+            }
+        out.append(m)
+    return out
+
+
 def _request_extras(app: FastAPI, model_name: str) -> dict[str, Any]:
     model = resolve_model_name(app.state.catalog, model_name)
     if model is not None and model.provider == "anthropic":
@@ -202,6 +238,7 @@ async def _run(
     """Unexpected exceptions propagate to `run_turn`, which handles them."""
     project.messages = _mark_answer(list(project.messages), user_text)
     _say(project, user_message)
+    earlier = len(project.transcript)  # messages from before this turn
     project.transcript = _with_user_text(list(project.transcript), user_text)
     if on_message is not None:
         on_message(project)
@@ -226,7 +263,11 @@ async def _run(
                     max_tokens=MAX_TOKENS,
                     system=system,
                     tools=TOOLS,
-                    messages=project.transcript,
+                    messages=(
+                        _without_owner_lists(project.transcript, earlier)
+                        if collaborator
+                        else project.transcript
+                    ),
                     **extras,
                 )
                 blocks: list[dict[str, Any]] = []

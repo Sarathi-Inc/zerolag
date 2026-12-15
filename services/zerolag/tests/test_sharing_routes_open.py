@@ -331,6 +331,38 @@ async def test_collaborator_can_keep_the_plans_knowledge(kdb, app):
     assert not (await _tool(kdb, "submit_prd", more, collaborator=False, app=app)).is_error
 
 
+async def test_collaborator_turn_hides_the_owners_earlier_lists(app, kdb, upstream_mock):
+    """Lists the builder made on an owner's turn (all company knowledge, all connected apps)
+    are not sent to the model on a collaborator's turn; the stored transcript keeps them."""
+    script = Script(
+        upstream_mock,
+        _msg([tool("list_knowledge", {}), tool("list_connections", {})]),
+        _msg([{"type": "text", "text": "Listed."}], "end_turn"),
+        _msg([tool("list_knowledge", {})]),
+        _msg([{"type": "text", "text": "Done."}], "end_turn"),
+    )
+    owner, oid, helper, _hid, pid = await _shared(app)
+    async with app.state.sessionmaker() as s:
+        s.add(KnowledgeBase(id=new_id("kb"), account_id=oid, name="Secret ledger", level="company"))
+        s.add(Connection(owner_id=oid, provider="composio", app="hubspot", status="active"))
+        await s.commit()
+    r = await owner.post(f"/api/projects/{pid}/messages", json={"text": "What do I have?"})
+    assert r.status_code == 200, r.text
+    assert "Secret ledger" in json.dumps(script.bodies[1])  # the owner's own turn
+    assert "hubspot" in json.dumps(script.bodies[1])
+    r = await helper.post(f"/api/projects/{pid}/messages", json={"text": "And now?"})
+    assert r.status_code == 200, r.text
+    seen = json.dumps(script.bodies[2:])
+    assert "Secret ledger" not in seen and "hubspot" not in seen
+    assert "Listed earlier for the owner." in seen
+    # the collaborator's own list in this turn reaches the model as it is
+    last = script.bodies[3]["messages"][-1]["content"]
+    assert [b["content"] for b in last] != ["Listed earlier for the owner."]
+    async with app.state.sessionmaker() as s:
+        stored = json.dumps((await s.get(Project, pid)).transcript)
+    assert "Secret ledger" in stored and "hubspot" in stored
+
+
 # --- the remaining agent routes: learning, knowledge, deploy and autonomy -------------------
 
 NEW_CASE = {
