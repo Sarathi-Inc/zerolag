@@ -71,6 +71,7 @@ async def _state(request: Request, db: Db, owner: User, project_id: str) -> dict
             {
                 "id": t.id,
                 "status": t.status,
+                "thread_id": t.thread_id,
                 "created_at": _iso(t.created_at),
                 "title": " ".join(str(text or "").split()[:6]),
             }

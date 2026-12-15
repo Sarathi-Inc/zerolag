@@ -212,6 +212,11 @@ export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "
   return `/agents/${projectId}?${q.toString()}`;
 }
 
+/** Where an outside task's thread is shown: read-only in the employee's chat view. */
+export const outsideHref = (projectId: string, threadId: string) =>
+  `/agents/${projectId}?${new URLSearchParams({ thread: threadId, outside: "1" }).toString()}`;
+export const OUTSIDE_THREAD_NOTE = "This thread shows a task from outside. Ask in the chat instead.";
+
 /** The composer is shown only on the chat thread: a routine's thread is read-only. */
 export const canMessage = (threadId: string | null | undefined, chatThreadId: string | null | undefined) =>
   !!threadId && threadId === chatThreadId;
@@ -260,3 +265,69 @@ export const isActiveEmployeePlan = (d: { status: string; prd: { template: strin
 
 export const EMPLOYEE_CHANGE_PLACEHOLDER = "Describe what should change…";
 export const EMPLOYEE_ACTIVE_NOTE = "This AI employee is working on its approved plan. Describe a change to plan a new version.";
+
+// --- Outside access: other software hands the employee tasks with a key ---------------------
+
+export interface OutsideKey {
+  id: string;
+  name: string;
+  created_at: string | null;
+  last_used_at: string | null;
+}
+export interface OutsideTask {
+  id: string;
+  status: string;
+  /** null while the task is queued */
+  thread_id: string | null;
+  created_at: string | null;
+  /** the first words of the task */
+  title: string;
+}
+export interface OutsideAccess {
+  enabled: boolean;
+  slug: string | null;
+  base_url: string | null;
+  keys: OutsideKey[];
+  has_webhook_secret: boolean;
+  recent_tasks: OutsideTask[];
+  /** only in the answer to the first Turn on */
+  webhook_secret?: string;
+}
+
+const O = (id: string) => `${E}/${id}/outside`;
+export const getOutsideAccess = (id: string) => api<OutsideAccess>(O(id));
+export const enableOutsideAccess = (id: string) => api<OutsideAccess>(`${O(id)}/enable`, { method: "POST" });
+export const disableOutsideAccess = (id: string) => api<{ enabled: boolean }>(`${O(id)}/disable`, { method: "POST" });
+export const createOutsideKey = (id: string, name: string) =>
+  api<{ key: OutsideKey; plaintext: string }>(`${O(id)}/keys`, { method: "POST", body: { name } });
+export const revokeOutsideKey = (id: string, keyId: string) =>
+  api<void>(`${O(id)}/keys/${encodeURIComponent(keyId)}`, { method: "DELETE" });
+export const rotateWebhookSecret = (id: string) =>
+  api<{ webhook_secret: string }>(`${O(id)}/webhook-secret`, { method: "POST" }).then((r) => r.webhook_secret);
+
+export const OUTSIDE_OFF_NOTE =
+  "Let your own software and agents hand this AI employee tasks. Actions still wait for your approval.";
+export const SHOWN_ONCE = "Copy it now: it won't be shown again.";
+export const TURN_OFF_CONFIRM =
+  "Turn off outside access? Keys stop working and software can't hand this AI employee new tasks. Your keys are kept.";
+export const OUTSIDE_STATUS: Record<string, string> = {
+  queued: "Waiting to start",
+  running: "Working",
+  waiting: "Waiting for your OK",
+  succeeded: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  stopped: "Stopped",
+  expired: "Expired",
+};
+export const outsideStatus = (s: string) => OUTSIDE_STATUS[s] ?? s;
+
+/** The call that hands the employee a task, with `$KEY` standing for one of its keys. */
+export function outsideSnippet(baseUrl: string): string {
+  return [
+    `curl -X POST ${baseUrl}/v1/tasks \\`,
+    `  -H "Authorization: Bearer $KEY" \\`,
+    `  -H "Content-Type: application/json" \\`,
+    `  -d '{"input": "What needs my attention today?"}'`,
+  ].join("\n");
+}

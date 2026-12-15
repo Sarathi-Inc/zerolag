@@ -19,6 +19,7 @@ import {
 } from "@/lib/assistant";
 import {
   CHAT_EMPTY,
+  OUTSIDE_THREAD_NOTE,
   ROUTINE_THREAD_NOTE,
   canMessage,
   dividerName,
@@ -130,10 +131,18 @@ export function EmployeeMessages({ messages, highlight, rate }: { messages: Msg[
 }
 
 /** Below a routine's thread: no composer (only the chat takes messages), but Stop for a running run. */
-export function RoutineThreadFooter({ job, onStop }: { job: Job | null; onStop: () => void }) {
+export function RoutineThreadFooter({
+  job,
+  onStop,
+  note = ROUTINE_THREAD_NOTE,
+}: {
+  job: Job | null;
+  onStop: () => void;
+  note?: string;
+}) {
   return (
     <div className="flex items-center justify-between gap-3 rounded-card border border-border bg-surface px-4 py-3">
-      <p className="text-[14px] text-muted">{ROUTINE_THREAD_NOTE}</p>
+      <p className="text-[14px] text-muted">{note}</p>
       {isActiveJob(job) ? (
         <Button type="button" variant="secondary" onClick={onStop}>
           <Square aria-hidden="true" /> Stop
@@ -152,11 +161,14 @@ export function EmployeeChat({
   employee,
   thread,
   at,
+  outside = false,
 }: {
   projectId: string;
   employee: EmployeeSummary;
   thread: string | null;
   at: string | null;
+  /** the thread is an outside task's (not in the side list): open it as named */
+  outside?: boolean;
 }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   // A new conversation replaces the chat thread until the employee list next loads.
@@ -165,7 +177,7 @@ export function EmployeeChat({
   const chatThreadId = freshChat ?? employee.chat_thread_id;
   const entries = threadEntries(chatThreadId, routines ?? []);
   // A run's link names its thread; once the routines are known, an unknown one opens the chat.
-  const known = !thread || routines === null || entries.some((e) => e.id === thread);
+  const known = !thread || outside || routines === null || entries.some((e) => e.id === thread);
   const current = thread && known ? thread : chatThreadId;
   const isChat = canMessage(current, chatThreadId);
 
@@ -200,7 +212,7 @@ export function EmployeeChat({
           </div>
         ) : null}
         {current ? (
-          <ThreadView key={current} projectId={projectId} threadId={current} isChat={isChat} at={at} />
+          <ThreadView key={current} projectId={projectId} threadId={current} isChat={isChat} at={at} outside={outside} />
         ) : (
           <p className="text-[15px] text-muted">{CHAT_EMPTY}</p>
         )}
@@ -243,7 +255,19 @@ export function EmployeeChat({
   );
 }
 
-function ThreadView({ projectId, threadId, isChat, at }: { projectId: string; threadId: string; isChat: boolean; at: string | null }) {
+function ThreadView({
+  projectId,
+  threadId,
+  isChat,
+  at,
+  outside,
+}: {
+  projectId: string;
+  threadId: string;
+  isChat: boolean;
+  at: string | null;
+  outside: boolean;
+}) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -371,7 +395,7 @@ function ThreadView({ projectId, threadId, isChat, at }: { projectId: string; th
             onStop={() => void stop()}
           />
         ) : (
-          <RoutineThreadFooter job={job} onStop={() => void stop()} />
+          <RoutineThreadFooter job={job} onStop={() => void stop()} note={outside ? OUTSIDE_THREAD_NOTE : undefined} />
         )}
       </div>
     </section>

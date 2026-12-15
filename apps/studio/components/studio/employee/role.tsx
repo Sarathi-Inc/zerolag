@@ -11,6 +11,7 @@ import { listConnections, statusChip, type Connection } from "@/lib/connections"
 import { pauseEmployee, resumeEmployee, type EmployeeSummary } from "@/lib/employees";
 import { useEmployee, useProject, useRefreshAgent } from "@/components/studio/agent-context";
 import { changeLabel } from "@/components/studio/employee/employee-header";
+import { OutsideAccessSection } from "@/components/studio/employee/outside-access";
 import { Routines } from "@/components/studio/employee/routines";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Button } from "@/components/ui/button";
@@ -171,6 +172,9 @@ export function RoleView(p: RoleViewProps) {
       </Block>
       <Block id="role-routines-h" title="Routines" wide note="Each run shows in Work.">
         {p.routines}
+      </Block>
+      <Block id="role-outside-h" title="Outside access" wide>
+        <OutsideAccessSection projectId={p.projectId} />
       </Block>
       <Block
         id="role-apps-h"

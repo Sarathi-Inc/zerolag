@@ -12,7 +12,7 @@ function EmployeeOverview() {
   const project = useProject()!;
   const employee = useEmployee()!;
   const params = useSearchParams();
-  return <EmployeeChat projectId={project.draft.id} employee={employee} thread={params.get("thread")} at={params.get("at")} />;
+  return <EmployeeChat projectId={project.draft.id} employee={employee} thread={params.get("thread")} at={params.get("at")} outside={params.get("outside") === "1"} />;
 }
 
 /** Another agent has no view of its own here: it opens on its landing tab (Try, or the tab used

@@ -243,3 +243,33 @@ async def test_the_owner_id_helper_is_scoped(app):
     async with app.state.sessionmaker() as db:
         with pytest.raises(OutsideRefused):
             await keys.enable(db, owner, "nope")
+
+
+async def test_recent_tasks_carry_their_thread_id(app, employee):
+    from zerolag.assistant.models import AssistantThread
+    from zerolag.outside.models import EmployeeTask
+
+    c, emp = employee
+    await c.post(_url(emp, "/enable"))
+    async with app.state.sessionmaker() as db:
+        key, _ = await keys.create_key(db, emp.owner_id, emp.project_id, "Zapier")
+        thread = AssistantThread(
+            owner_id=emp.owner_id, agent_id=emp.project_id, title="From outside: x", outside=True
+        )
+        db.add(thread)
+        await db.flush()
+        for t in (thread.id, None):
+            db.add(
+                EmployeeTask(
+                    employee_id=emp.id,
+                    owner_id=emp.owner_id,
+                    key_id=key.id,
+                    thread_id=t,
+                    input_json=jobs.seal({"input": "hello there"}, app.state.settings),
+                    limits_json={},
+                )
+            )
+        await db.commit()
+        thread_id = thread.id
+    got = (await c.get(_url(emp))).json()["recent_tasks"]
+    assert sorted(t["thread_id"] or "" for t in got) == sorted(["", thread_id])
