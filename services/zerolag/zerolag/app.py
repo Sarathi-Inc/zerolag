@@ -54,6 +54,7 @@ from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
+from zerolag.sharing.routes import router as sharing_router
 from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
@@ -254,6 +255,7 @@ def create_app(
     app.include_router(models_router)
     app.include_router(capabilities_router)
     app.include_router(projects_router)
+    app.include_router(sharing_router)
     app.include_router(builds_router)
     app.include_router(preview.router)
     app.include_router(deploy.router)

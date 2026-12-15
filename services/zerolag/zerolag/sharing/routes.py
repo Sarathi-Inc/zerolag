@@ -1,0 +1,126 @@
+"""/api/projects/{id}/sharing, invite links and collaborators; /api/invites/{token}."""
+
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import select
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.http import require_json
+from zerolag.sharing import service
+from zerolag.sharing.access import Agent, OwnerAgent, is_employee_project
+from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink
+
+router = APIRouter(tags=["sharing"], dependencies=[Depends(require_json)])
+
+CurrentUser = Annotated[User, Depends(current_user)]
+OWNER_ONLY = "Only the agent's owner can do that."
+INVALID = "This invite link isn't valid."
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+@router.post("/api/projects/{project_id}/invite-links", status_code=201)
+async def create_invite_link(access: OwnerAgent, db: Db, request: Request) -> dict:
+    pid = access.project.id
+    if await is_employee_project(db, pid):
+        raise HTTPException(status_code=400, detail=service.MESSAGES["employee"])
+    if await service.collaborator_count(db, pid) >= service.MAX_COLLABORATORS:
+        raise HTTPException(status_code=409, detail=service.MESSAGES["full"])
+    link, token = await service.create_link(db, pid, access.user.id)
+    return {
+        "id": link.id,
+        "url": service.link_url(request.app.state.settings, token),
+        "expiresAt": _iso(link.expires_at),
+    }
+
+
+@router.get("/api/projects/{project_id}/sharing")
+async def get_sharing(access: OwnerAgent, db: Db) -> dict:
+    pid = access.project.id
+    rows = (
+        await db.execute(
+            select(ProjectCollaborator, User.email)
+            .join(User, User.id == ProjectCollaborator.user_id)
+            .where(ProjectCollaborator.project_id == pid)
+            .order_by(ProjectCollaborator.created_at)
+        )
+    ).all()
+    links = (
+        await db.scalars(
+            select(ProjectInviteLink)
+            .where(
+                ProjectInviteLink.project_id == pid,
+                ProjectInviteLink.used_at.is_(None),
+                ProjectInviteLink.revoked_at.is_(None),
+                ProjectInviteLink.expires_at > datetime.now(UTC),
+            )
+            .order_by(ProjectInviteLink.created_at)
+        )
+    ).all()
+    return {
+        "collaborators": [
+            {"userId": c.user_id, "email": email, "addedAt": _iso(c.created_at)}
+            for c, email in rows
+        ],
+        "links": [
+            {"id": link.id, "createdAt": _iso(link.created_at), "expiresAt": _iso(link.expires_at)}
+            for link in links
+        ],
+    }
+
+
+@router.delete("/api/projects/{project_id}/invite-links/{link_id}", status_code=204)
+async def cancel_invite_link(link_id: str, access: OwnerAgent, db: Db) -> Response:
+    link = await db.scalar(
+        select(ProjectInviteLink).where(
+            ProjectInviteLink.id == link_id, ProjectInviteLink.project_id == access.project.id
+        )
+    )
+    if link is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if link.revoked_at is None:
+        link.revoked_at = datetime.now(UTC)
+    return Response(status_code=204)
+
+
+@router.delete("/api/projects/{project_id}/collaborators/{user_id}", status_code=204)
+async def remove_collaborator(user_id: str, access: Agent, db: Db) -> Response:
+    if access.role != "owner" and user_id != access.user.id:
+        raise HTTPException(status_code=403, detail=OWNER_ONLY)
+    row = await db.get(ProjectCollaborator, (access.project.id, user_id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    await db.delete(row)
+    return Response(status_code=204)
+
+
+@router.get("/api/invites/{token}")
+async def look_at_invite(token: str, user: CurrentUser, db: Db) -> dict:
+    link = await service.find_link(db, token)
+    judged = await service.judge(db, link, user) if link is not None else None
+    if judged is None:
+        raise HTTPException(status_code=404, detail=INVALID)
+    owner = await db.get(User, judged.project.owner_id)
+    return {
+        "state": judged.state,
+        "message": service.MESSAGES.get(judged.state),
+        "agentTitle": judged.project.title,
+        "ownerEmail": owner.email if owner is not None else None,
+        "projectId": judged.project.id,
+    }
+
+
+@router.post("/api/invites/{token}/accept")
+async def accept_invite(token: str, user: CurrentUser, db: Db) -> dict:
+    link = await service.find_link(db, token, lock=True)
+    judged = await service.accept(db, link, user) if link is not None else None
+    if judged is None:
+        raise HTTPException(status_code=404, detail=INVALID)
+    if judged.state != "ok":
+        raise HTTPException(status_code=409, detail=service.MESSAGES[judged.state])
+    return {"projectId": judged.project.id}

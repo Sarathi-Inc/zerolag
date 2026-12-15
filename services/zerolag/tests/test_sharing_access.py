@@ -89,3 +89,10 @@ async def test_owner_only_refuses_collaborator(db):
 async def test_is_employee_project_false_for_plain_agent(db):
     _, _, p = await _setup(db)
     assert await is_employee_project(db, p.id) is False
+
+
+async def test_collaborator_row_on_assistant_project_is_404(db):
+    _, helper, p = await _setup(db, kind="assistant")
+    with pytest.raises(HTTPException) as e:
+        await agent_access(p.id, db, helper)
+    assert e.value.status_code == 404

@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
@@ -59,7 +60,7 @@ Agent = Annotated[AgentAccess, Depends(agent_access)]
 OwnerAgent = Annotated[AgentAccess, Depends(owner_only_access)]
 
 
-async def is_employee_project(db, project_id: str) -> bool:
+async def is_employee_project(db: AsyncSession, project_id: str) -> bool:
     return (
         await db.scalar(select(Employee.project_id).where(Employee.project_id == project_id))
     ) is not None
