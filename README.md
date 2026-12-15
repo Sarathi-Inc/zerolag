@@ -347,7 +347,7 @@ that never went live lose their files and image after 7 days. The loop's own eva
 
 ### Sharing an agent
 
-An owner can share a chat or io agent with up to 10 collaborators. Open the agent, click
+An owner can share an agent (not an AI employee) with up to 10 collaborators. Open the agent, click
 **Share**, then **Create invite link** and send the link. The link works once, expires in
 7 days and can be cancelled. A signed-in Zerolag user who opens it joins as a collaborator,
 and the agent appears under "Shared with me". A collaborator can **Leave**; the owner can
@@ -357,10 +357,13 @@ remove anyone.
   plan and build, use Test, saved tests, the versions list, Activity, the feedback inbox and
   improvements (start, retry, discard), and search the agent's attached knowledge.
 - **Only the owner can** deploy or undeploy, download the package, see the webhook secret,
-  set autonomy, revert a version, approve an improvement, add or remove knowledge or apps
+  set autonomy, revert a version, approve an improvement, save a user's preference to a
+  deployed agent's memory, add or remove knowledge or apps
   (a collaborator's builder turn can't add knowledge, apps or browser tools), and share.
-- **The owner pays** for everything on that agent. Collaborators never see the owner's
-  account-wide spend, limit or contact.
+- **The owner pays** for everything on that agent: collaborators spend from the owner's daily limit
+  for now; a per-agent helper allowance comes in a later step. Collaborators aren't shown the
+  owner's account-wide spend, limit or contact, and the builder doesn't show them lists of the
+  owner's other knowledge or apps from the owner's earlier turns.
 - **The owner stays in control.** Anything a collaborator changes (a version they built, a
   saved test, feedback they accepted) always asks the owner before an automatic release.
 - AI employees can't be shared yet.

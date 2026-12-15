@@ -391,7 +391,6 @@ ALLOWED = [
     ("POST", "/api/projects/{pid}/feedback/{fid}/dismiss", {}),
     ("POST", "/api/projects/{pid}/feedback/{fid}/label", {"label": "preference"}),
     ("POST", "/api/projects/{pid}/feedback/{fid}/sort", {}),
-    ("POST", "/api/projects/{pid}/feedback/{fid}/save-preference", {}),
     # improvements (not approve)
     ("POST", "/api/projects/{pid}/improvements", {}),
     ("GET", "/api/projects/{pid}/improvements/latest", None),
@@ -405,6 +404,8 @@ ALLOWED = [
 OWNER_ONLY = [
     ("POST", "/api/projects/{pid}/changes/revert", {"version": 99}),
     ("POST", "/api/projects/{pid}/improvements/{iid}/approve", {}),
+    # writes into a live agent's memory of a real caller
+    ("POST", "/api/projects/{pid}/feedback/{fid}/save-preference", {}),
     # deploy
     ("POST", "/api/projects/{pid}/deploy", {}),
     ("POST", "/api/projects/{pid}/deployment/webhook-secret", {}),

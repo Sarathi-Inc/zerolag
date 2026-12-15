@@ -20,7 +20,7 @@ from zerolag.feedback import sorter, store, sync
 from zerolag.feedback.models import STATUSES, FeedbackItem
 from zerolag.runtime import activity
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import Agent, AgentAccess, actor_of
+from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of
 from zerolag.versions import cases as saved
 
 router = APIRouter(prefix="/api/projects", tags=["feedback"])
@@ -369,8 +369,9 @@ async def sort_feedback(
 
 @router.post("/{project_id}/feedback/{fid}/save-preference")
 async def save_preference(
-    fid: str, _user: CurrentUser, _json: Json, access: Agent, request: Request
+    fid: str, _user: CurrentUser, _json: Json, access: OwnerAgent, request: Request
 ) -> dict[str, Any]:
+    """Owner-only: it writes into a live deployed agent's memory of a real caller."""
     scope = access.scope
     project, plan = await _inbox_project(access)
     if plan.get("template") == "employee":

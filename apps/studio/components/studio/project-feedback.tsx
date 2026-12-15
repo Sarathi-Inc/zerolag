@@ -71,7 +71,8 @@ export const canAccept = (i: FeedbackItem) => !!i.draft && !i.caseId && i.status
 /** Dismiss is offered unless the item is dismissed or part of a version (proposed, live or reverted). */
 export const canDismiss = (i: FeedbackItem) => !["dismissed", "proposed", "live", "reverted"].includes(i.status);
 
-/** Save to their memory: a user's preference, on a chat agent that has memory. */
+/** Save to their memory: a user's preference, on a chat agent that has memory. Owner-only (it
+ *  writes into a live agent's memory of a real caller), so a collaborator never sees it. */
 export const SAVED_NOTE = "Saved to their memory.";
 
 export function canSavePreference(i: FeedbackItem, hasMemory: boolean, template: string): boolean {
@@ -240,7 +241,7 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
               {i.rating === "up" ? <span className="text-[13px] text-muted">{ratingText("up")} — check before adding.</span> : null}
             </>
           ) : null}
-          {canSavePreference(i, p.hasMemory, p.template) ? (
+          {!p.collaborator && canSavePreference(i, p.hasMemory, p.template) ? (
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => p.onSavePreference(i)}>
               Save to their memory
             </Button>

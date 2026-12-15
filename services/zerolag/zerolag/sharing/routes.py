@@ -1,4 +1,5 @@
-"""/api/projects/{id}/sharing, invite links and collaborators; /api/invites/{token}."""
+"""/api/projects/{id}/sharing, invite links and collaborators; POST /api/invites/preview and
+POST /api/invites/accept (the token travels in the body, never the URL)."""
 
 from datetime import UTC, datetime
 from typing import Annotated

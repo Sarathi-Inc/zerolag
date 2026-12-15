@@ -34,8 +34,8 @@ export type InviteState = "ok" | "expired" | "used" | "cancelled" | "own" | "emp
  *  link that expired, was used or was cancelled. */
 export interface InvitePreview {
   state: InviteState;
-  /** the plain sentence for every state but ok */
-  message: string;
+  /** the plain sentence for every state but ok (null when ok) */
+  message: string | null;
   agentTitle: string | null;
   ownerEmail: string | null;
   projectId: string | null;
