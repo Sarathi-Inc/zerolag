@@ -112,3 +112,20 @@ async def test_sequence_restarts_1_insert_build_files(_engine):
 async def test_sequence_restarts_2_ids_start_at_1(_engine):
     build = await _owner_project_build(_engine)
     assert await _add_build_file(_engine, build) == 1
+
+
+def test_side_databases_are_unique_per_test_database():
+    from conftest import side_db_name
+
+    a = side_db_name("zerolag_dbos_test", "zerolag_test_gw0")
+    b = side_db_name("zerolag_dbos_test", "zerolag_test_gw1")
+    assert a != b
+    assert a.startswith("zerolag_dbos_test_")
+    assert side_db_name("zerolag_dbos_test", "zerolag_test_gw0") == a  # stable
+
+
+def test_side_database_names_fit_postgres():
+    from conftest import side_db_name
+
+    longest = side_db_name("zerolag_dbos_test_memory_acceptance", "zerolag_test_0123456789ab_gw15")
+    assert len(longest) <= 63

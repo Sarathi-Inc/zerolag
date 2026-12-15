@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import side_db
 
 from zerolag.builder.loop import ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.config import Settings
@@ -17,6 +18,8 @@ from zerolag.evals.driver import (
 )
 from zerolag.evals.run import SetupError, model_refusal, report_line, run, select_cases
 from zerolag.models_catalog.catalog import Catalog
+
+RESET_DB = side_db("zerolag_eval_reset_test")  # starts with zerolag_eval, as check_eval_url needs
 
 CASE_FILE = Path(__file__).parents[1] / "evals" / "builder_cases.yaml"
 
@@ -201,7 +204,7 @@ async def test_prepare_database_resets_an_older_schema() -> None:
 
     from zerolag.evals.run import prepare_database
 
-    url = make_url(TEST_DB_URL).set(database="zerolag_eval_reset_test")
+    url = make_url(TEST_DB_URL).set(database=RESET_DB)
     raw = url.render_as_string(hide_password=False)
     admin = create_async_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
     try:
@@ -237,7 +240,5 @@ async def test_prepare_database_resets_an_older_schema() -> None:
             await engine.dispose()
     finally:
         async with admin.connect() as conn:
-            await conn.execute(
-                text('DROP DATABASE IF EXISTS "zerolag_eval_reset_test" WITH (FORCE)')
-            )
+            await conn.execute(text(f'DROP DATABASE IF EXISTS "{RESET_DB}" WITH (FORCE)'))
         await admin.dispose()

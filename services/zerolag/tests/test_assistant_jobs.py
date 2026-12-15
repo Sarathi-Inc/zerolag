@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from assistant_jobs_support import ECHO, KIND, NO_INPUT, FakeTools, ScriptedModel, use
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from pydantic import SecretStr
@@ -47,7 +47,7 @@ from zerolag.scoped import OwnerScope
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult, register
 
-DBOS_DB = "zerolag_dbos_test"
+DBOS_DB = side_db("zerolag_dbos_test")
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 WORKER = Path(__file__).resolve().parent / "fixtures" / "assistant_job_worker.py"
 FAST = {"poll_fast_s": 0.05, "poll_slow_s": 0.1, "poll_fast_for_s": 0.2}

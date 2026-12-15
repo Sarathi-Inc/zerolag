@@ -3,7 +3,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from sqlalchemy import CheckConstraint, MetaData, inspect, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
@@ -14,7 +14,7 @@ from zerolag_knowledge.models import Base as KnowledgeBaseModels
 from zerolag_ontology.versions import OntologyBase
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
-MIGRATE_DB = "zerolag_migrate_knowledge_test"
+MIGRATE_DB = side_db("zerolag_migrate_knowledge_test")
 
 
 def _urls() -> tuple[str, str]:

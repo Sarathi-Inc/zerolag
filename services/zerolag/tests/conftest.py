@@ -1,3 +1,4 @@
+import hashlib
 import os
 from collections.abc import AsyncIterator, Callable
 
@@ -39,6 +40,16 @@ TEST_DB_URL = worker_db_url(
     ),
     os.environ.get("PYTEST_XDIST_WORKER"),
 )
+
+
+def side_db_name(name: str, test_db: str) -> str:
+    """A side database (DBOS, migrations, eval reset) named for the test database it belongs
+    to, so test runs going at once (other work trees, other workers) never share one."""
+    return f"{name}_{hashlib.sha1(test_db.encode()).hexdigest()[:8]}"
+
+
+def side_db(name: str) -> str:
+    return side_db_name(name, make_url(TEST_DB_URL).database or "")
 
 
 async def ensure_database(url: str) -> None:
