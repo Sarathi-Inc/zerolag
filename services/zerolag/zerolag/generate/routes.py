@@ -1,14 +1,13 @@
 """/api/projects/{id}/build and /rebuild: the latest build's progress, and Try again.
 
-Owner-scoped through `OwnerScope`: another person's project is a 404.
+Through `Agent`: the owner or a collaborator; anyone else gets a 404.
 """
 
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 
-from zerolag.builder.models import Project
-from zerolag.builder.routes import Json, draft
+from zerolag.builder.routes import CurrentUser, Json, draft
 from zerolag.builder.tools import latest_version
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
@@ -22,28 +21,27 @@ from zerolag.generate.build import (
     plan_template_rebuild,
     start_build,
 )
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import Agent
 
 router = APIRouter(prefix="/api/projects", tags=["builds"])
 
 EMPLOYEE_NOT_REBUILDABLE = "An AI employee isn't built, so there's nothing to rebuild."
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
-
 
 @router.get("/{project_id}/build")
-async def get_build(project_id: str, scope: Scope) -> dict[str, Any]:
-    project = await scope.get(Project, project_id)
-    build = await latest_build(scope.db, project.id)
+async def get_build(access: Agent) -> dict[str, Any]:
+    db, project = access.scope.db, access.project
+    build = await latest_build(db, project.id)
     if build is None:
         raise HTTPException(status_code=404, detail="Not found")
-    return {**(await build_summary(scope.db, project.id) or {}), "round": build.round}
+    return {**(await build_summary(db, project.id) or {}), "round": build.round}
 
 
 @router.post("/{project_id}/rebuild")
-async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) -> dict[str, Any]:
-    db = scope.db
-    project = await scope.get(Project, project_id)
+async def rebuild(
+    _user: CurrentUser, _json: Json, access: Agent, request: Request
+) -> dict[str, Any]:
+    db, project = access.scope.db, access.project
     await db.refresh(project, with_for_update=True)  # a second rebuild waits, then sees building
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
@@ -61,12 +59,11 @@ async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) 
 
 @router.post("/{project_id}/rebuild-template")
 async def rebuild_template(
-    project_id: str, request: Request, scope: Scope, _json: Json
+    _user: CurrentUser, _json: Json, access: Agent, request: Request
 ) -> dict[str, Any]:
     """Re-render the current version's prompt and test cases on the current template. No
     builder model call."""
-    db = scope.db
-    project = await scope.get(Project, project_id)
+    db, project = access.scope.db, access.project
     await db.refresh(project, with_for_update=True)
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))

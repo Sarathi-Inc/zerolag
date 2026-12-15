@@ -37,7 +37,7 @@ from zerolag.proxy.tokens import hash_token
 from zerolag.runtime import agents, preview
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable, container_name
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import Agent
 
 log = logging.getLogger(__name__)
 
@@ -301,14 +301,13 @@ def _page(source: str | None, runs: list, cursor: str | None, error: str | None 
 
 router = APIRouter(prefix="/api/projects", tags=["activity"])
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 RunId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 
 
-async def _owned(project_id: str, scope: Scope) -> Project:
-    project = await scope.get(Project, project_id)
-    await scope.db.commit()  # hold no connection while the agent answers
-    return project
+async def _owned(access: Agent) -> Project:
+    """The owner or a collaborator (who acts as the owner); anyone else gets a 404."""
+    await access.scope.db.commit()  # hold no connection while the agent answers
+    return access.project
 
 
 Owned = Annotated[Project, Depends(_owned)]

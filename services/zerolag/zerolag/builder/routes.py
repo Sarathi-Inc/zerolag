@@ -35,6 +35,7 @@ from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import Agent
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
 
@@ -43,7 +44,9 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
 CurrentUser = Annotated[User, Depends(current_user)]
 Days = Annotated[int, Query(ge=1, le=90)]
-# CSRF guard, declared after `Scope` on each write route so login is checked first.
+# CSRF guard, declared after `Scope` on each write route so login is checked first. On an
+# `Agent` route: `_user: CurrentUser, _json: Json, access: Agent`, so login, then content
+# type, then the project lookup (a non-JSON write is 415, not 404).
 Json = Annotated[None, Depends(require_json)]
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
@@ -186,24 +189,26 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
 
 
 @router.get("/{project_id}")
-async def get_project(project_id: str, scope: Scope) -> dict[str, Any]:
-    return await _draft(scope.db, await scope.get(Project, project_id))
+async def get_project(access: Agent) -> dict[str, Any]:
+    return await _draft(access.scope.db, access.project)
 
 
 @router.get("/{project_id}/usage")
-async def project_usage(
-    project_id: str, request: Request, scope: Scope, user: CurrentUser, days: Days = 30
-) -> dict[str, Any]:
-    await scope.get(Project, project_id)
+async def project_usage(access: Agent, request: Request, days: Days = 30) -> dict[str, Any]:
+    # The owner's usage: a collaborator's turns are spent on the owner's account.
     return await usage_summary(
-        scope.db, user, request.app.state.catalog, request.app.state.settings, days, project_id
+        access.scope.db,
+        access.owner,
+        request.app.state.catalog,
+        request.app.state.settings,
+        days,
+        access.project.id,
     )
 
 
 @router.get("/{project_id}/versions")
-async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
-    await scope.get(Project, project_id)
-    db = scope.db
+async def list_versions(access: Agent) -> list[dict[str, Any]]:
+    db, project_id = access.scope.db, access.project.id
     versions = (
         await db.scalars(
             select(PrdVersion)
@@ -248,23 +253,23 @@ async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
 
 @router.post("/{project_id}/messages")
 async def send_message(
-    project_id: str, request: Request, scope: Scope, _json: Json, body: MessageBody
+    _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
-    project = await scope.get(Project, project_id)
-    await _turn(request, scope, project, body.text)
-    return await _draft(scope.db, project)
+    project = access.project
+    await _turn(request, access.scope, project, body.text)
+    return await _draft(access.scope.db, project)
 
 
 @router.post("/{project_id}/approve")
 async def approve_project(
-    project_id: str,
-    request: Request,
-    scope: Scope,
+    _user: CurrentUser,
     _json: Json,
+    access: Agent,
+    request: Request,
     body: ApproveBody | None = None,
 ) -> dict[str, Any]:
-    db = scope.db
-    project = await scope.get(Project, project_id)
+    db = access.scope.db
+    project = access.project
     # Lock the project row: a second approve waits here, then sees the new status.
     await db.refresh(project, with_for_update=True)
     if turn_running(project.id):  # a running turn could still submit a new version

@@ -49,7 +49,7 @@ from zerolag.runtime.target import (
     container_name,
     preview_volume_name,
 )
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import Agent
 
 log = logging.getLogger(__name__)
 
@@ -408,16 +408,15 @@ async def shutdown(app: FastAPI) -> None:
 
 router = APIRouter(prefix="/api/projects", tags=["preview"])
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 AgentId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 Text = Annotated[str, StringConstraints(min_length=1, max_length=INPUT_MAX)]
 
 
-async def _owned(project_id: str, scope: Scope) -> Project:
-    """Resolved before the body is validated, so another person's project is a 404 first."""
-    project = await scope.get(Project, project_id)
-    await scope.db.commit()  # hold no connection while the agent starts or answers
-    return project
+async def _owned(access: Agent) -> Project:
+    """The owner or a collaborator (who acts as the owner). Resolved before the body is
+    validated, so a stranger's project is a 404 first."""
+    await access.scope.db.commit()  # hold no connection while the agent starts or answers
+    return access.project
 
 
 Owned = Annotated[Project, Depends(_owned)]
