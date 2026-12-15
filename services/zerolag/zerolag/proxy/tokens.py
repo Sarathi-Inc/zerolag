@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     false,
@@ -90,11 +91,16 @@ class ModelToken(Base):
             "'employee','memory','judge','improver')",
             name="ck_model_tokens_purpose",
         ),
+        Index("ix_model_tokens_agent_id_actor_user_id", "agent_id", "actor_user_id"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("mtk"))
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     agent_id: Mapped[str | None] = mapped_column(String, default=None)
+    # The collaborator this token's spend is attributed to (None: the owner's own).
+    actor_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
     purpose: Mapped[Purpose] = mapped_column(String)
     name: Mapped[str] = mapped_column(String)
     token_hash: Mapped[str] = mapped_column(String, unique=True)
@@ -131,6 +137,7 @@ async def issue_token(
     max_tool_calls: int | None = None,
     long_running: bool = False,
     expires_at: datetime | None = None,
+    actor_user_id: str | None = None,
 ) -> tuple[str, ModelToken]:
     """Issue a token. All of one agent's tokens must carry the same long_running flag: the
     limit is read per token but the per-minute counts are per agent."""
@@ -149,6 +156,7 @@ async def issue_token(
         max_tool_calls=max_tool_calls,
         long_running=long_running,
         expires_at=expires_at,
+        actor_user_id=actor_user_id,
         name=name,
         token_hash=hash_token(plaintext),
         prefix=plaintext[:12],

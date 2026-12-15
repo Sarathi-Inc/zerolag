@@ -78,8 +78,16 @@ class AssistantThread(Base):
             unique=True,
             postgresql_where=text(
                 "agent_id IS NOT NULL AND routine_id IS NULL AND NOT outside "
-                "AND archived_at IS NULL"
+                "AND helper_user_id IS NULL AND archived_at IS NULL"
             ),
+        ),
+        # A collaborator's own conversation with an AI employee: one live thread each.
+        Index(
+            "uq_assistant_threads_helper_chat",
+            "agent_id",
+            "helper_user_id",
+            unique=True,
+            postgresql_where=text("helper_user_id IS NOT NULL AND archived_at IS NULL"),
         ),
         Index(
             "uq_assistant_threads_routine_id",
@@ -106,6 +114,10 @@ class AssistantThread(Base):
     outside: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A private thread has no memory block, no memory tools and no saves.
     private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # A collaborator's helper thread (owned by the owner's account): the collaborator.
+    helper_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), default=None
+    )
     # Set when the person starts a new conversation: kept for search, no longer shown.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -171,6 +183,10 @@ class AssistantJob(Base):
     read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Started for an outside caller's task (copied from its thread in `start_job`).
     outside: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The collaborator who started the job (None: the owner or no one).
+    actor_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
     # The job's current in-process model token (never shown; revoked when the job ends).
     token_id: Mapped[str | None] = mapped_column(String, default=None)
     input_json: Mapped[str] = mapped_column(Text)  # Fernet ciphertext: the first messages
