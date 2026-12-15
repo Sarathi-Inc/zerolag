@@ -1,6 +1,6 @@
 """Outside access: the one intake every surface (REST, MCP, A2A) starts tasks through."""
 
-# ruff: noqa: F811
+# ruff: noqa: F401, F811
 
 import pytest
 from test_outside_routes import (
