@@ -41,6 +41,7 @@ export const disableUser = (u: Pick<AdminUser, "id">, update: typeof updateUser 
 export function UsersTable({
   users,
   isFounder,
+  meId,
   onToggleAdmin,
   onEditLimits,
   onDisable,
@@ -48,6 +49,8 @@ export function UsersTable({
 }: {
   users: AdminUser[];
   isFounder: boolean;
+  /** the signed-in user's id: their own row offers no Admin switch or Disable */
+  meId?: string;
   onToggleAdmin: (u: AdminUser, admin: boolean) => void;
   onEditLimits: (u: AdminUser) => void;
   onDisable: (u: AdminUser) => void;
@@ -70,6 +73,8 @@ export function UsersTable({
           <div className="flex flex-wrap items-center gap-2">
             {u.is_founding_admin ? (
               <span className="text-[13px] font-medium text-text">Founder</span>
+            ) : u.id === meId ? (
+              <span className="text-[13px] font-medium text-text">You</span>
             ) : (
               <label className="flex items-center gap-2 text-[13px] text-text">
                 <Switch checked={u.is_admin} onCheckedChange={(v) => onToggleAdmin(u, v)} aria-label={`Admin: ${u.email}`} />
@@ -81,7 +86,7 @@ export function UsersTable({
                 Edit limits
               </Button>
             ) : null}
-            {u.is_founding_admin ? null : u.disabled ? (
+            {u.is_founding_admin || u.id === meId ? null : u.disabled ? (
               <Button variant="secondary" size="sm" onClick={() => onEnable(u)}>
                 Enable
               </Button>
@@ -171,10 +176,12 @@ function LimitsForm({ user, onClose, onSaved }: { user: AdminUser; onClose: () =
 export function UsersSection({
   users,
   isFounder,
+  meId,
   onChange,
 }: {
   users: AdminUser[];
   isFounder: boolean;
+  meId?: string;
   onChange: (next: AdminUser[]) => void;
 }) {
   const [editing, setEditing] = useState<AdminUser | null>(null);
@@ -198,6 +205,7 @@ export function UsersSection({
       <UsersTable
         users={users}
         isFounder={isFounder}
+        meId={meId}
         onToggleAdmin={(u, admin) => void patch(u, { is_admin: admin })}
         onEditLimits={setEditing}
         onDisable={setDisabling}

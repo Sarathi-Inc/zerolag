@@ -89,7 +89,7 @@ export default function Page() {
             }
           >
             {users ? (
-              <UsersSection users={users} isFounder={!!me.is_founding_admin} onChange={setUsers} />
+              <UsersSection users={users} isFounder={!!me.is_founding_admin} meId={me.id} onChange={setUsers} />
             ) : (
               <Skeleton className="h-40 rounded-card" />
             )}

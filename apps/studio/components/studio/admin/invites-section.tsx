@@ -35,6 +35,7 @@ export function InvitesTable({ invites, onRemove }: { invites: AdminInvite[]; on
 export function InvitesSection({ invites, onChange }: { invites: AdminInvite[]; onChange: (next: AdminInvite[]) => void }) {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
@@ -56,11 +57,12 @@ export function InvitesSection({ invites, onChange }: { invites: AdminInvite[]; 
   }
 
   async function remove(i: AdminInvite) {
+    setRemoveError(null);
     try {
       await removeInvite(i.email);
       onChange(invites.filter((x) => x.email !== i.email));
     } catch (err) {
-      setError(errorMessage(err, "Couldn't remove the invite — try again."));
+      setRemoveError(errorMessage(err, "Couldn't remove the invite — try again."));
     }
   }
 
@@ -87,6 +89,11 @@ export function InvitesSection({ invites, onChange }: { invites: AdminInvite[]; 
       {error ? (
         <div className="mt-2">
           <FieldError id="invite-error">{error}</FieldError>
+        </div>
+      ) : null}
+      {removeError ? (
+        <div className="mt-2">
+          <FieldError>{removeError}</FieldError>
         </div>
       ) : null}
       <div className="mt-3">

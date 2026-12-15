@@ -107,6 +107,15 @@ describe("Users", () => {
     expect(html).toContain("Enable");
   });
 
+  it("offers no Admin switch or Disable on your own row", () => {
+    const html = renderToStaticMarkup(
+      createElement(UsersTable, { users: [user({ is_admin: true })], isFounder: false, meId: "usr_1", ...props }),
+    );
+    expect(html).toContain("You");
+    expect(html).not.toContain("Disable");
+    expect(html).not.toContain("switch");
+  });
+
   it("asks before disabling and then calls updateUser({disabled: true})", async () => {
     expect(disableQuestion(user())).toContain("ana@example.com");
     const update = vi.fn(async () => user({ disabled: true }));
