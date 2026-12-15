@@ -41,6 +41,7 @@ from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.models import Build
 from zerolag.improve.models import Improvement
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.runtime import activity, deploy
 from zerolag.runtime.models import AgentRuntime
 from zerolag.versions import revert
@@ -450,7 +451,8 @@ async def _agent_run_text(app: Any, src: Any, run_id: str) -> dict[str, Any]:
     )
     if run is None or run["id"] != run_id or activity._leaks(src, run):
         return {}
-    return {"input": run["input"], "output": run["output"] or run["error"]}
+    error = None if is_limit_refusal(run["error"]) else run["error"]  # not the agent's fault
+    return {"input": run["input"], "output": run["output"] or error}
 
 
 async def _job_text(app: Any, project_id: str, owner_id: str, job_id: str) -> dict[str, Any]:
@@ -474,7 +476,8 @@ async def _job_text(app: Any, project_id: str, owner_id: str, job_id: str) -> di
         first = []
     users = [m for m in first if isinstance(m, dict) and m.get("role") == "user"]
     request = employee_feedback._text(users[-1].get("content")) if users else ""
-    return {"input": request or None, "output": job.error}
+    error = None if is_limit_refusal(job.error) else job.error  # not the agent's fault
+    return {"input": request or None, "output": error}
 
 
 async def _bad_contents(

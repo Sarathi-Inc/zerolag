@@ -15,9 +15,11 @@ from typing import Any
 
 from sqlalchemy import delete, select
 
+from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.autonomy import collect, notices
 from zerolag.autonomy.models import AgentAutonomy, AgentRun, ReleaseWatch
+from zerolag.builder.models import Project
 from zerolag.versions import rebuild_check, runs
 from zerolag.versions.models import AgentVersion
 
@@ -126,15 +128,30 @@ async def _tidy(app: Any, now: datetime) -> None:
 async def _projects(app: Any) -> tuple[set[str], set[str]]:
     """(agents to watch, agents with only a pending rebuild check)."""
     async with app.state.sessionmaker() as db:
+        active = (
+            select(Project.id)
+            .join(User, User.id == Project.owner_id)
+            .where(User.disabled_at.is_(None))
+        )  # a disabled account's agents are left alone
         on = set(
-            await db.scalars(select(AgentAutonomy.project_id).where(AgentAutonomy.mode != "off"))
+            await db.scalars(
+                select(AgentAutonomy.project_id).where(
+                    AgentAutonomy.mode != "off", AgentAutonomy.project_id.in_(active)
+                )
+            )
         )
         watched = set(
-            await db.scalars(select(ReleaseWatch.project_id).where(ReleaseWatch.stage != "closed"))
+            await db.scalars(
+                select(ReleaseWatch.project_id).where(
+                    ReleaseWatch.stage != "closed", ReleaseWatch.project_id.in_(active)
+                )
+            )
         )
         pending = set(
             await db.scalars(
-                select(AgentVersion.project_id).where(AgentVersion.check_status == "pending")
+                select(AgentVersion.project_id).where(
+                    AgentVersion.check_status == "pending", AgentVersion.project_id.in_(active)
+                )
             )
         )
         await db.commit()
