@@ -349,3 +349,137 @@ async def test_authenticate_and_commit_records_last_used(app):
     with pytest.raises(OutsideRefused) as e:
         await tokens.authenticate_and_commit(app, "zlp_nope")
     assert e.value.status == 401
+
+
+async def _asked(app, token) -> EmployeeTask:
+    Script(app, [ASK], [FINAL])
+    task = await intake.start(app, None, token, {"input": "Book the usual report."}, None)
+    return await _until(app, task.id, "succeeded")
+
+
+async def _queued_reply(app, asked: EmployeeTask, created_at: datetime) -> str:
+    """A reply row on `asked`'s thread, queued since `created_at` (never started)."""
+    async with app.state.sessionmaker() as db:
+        row = EmployeeTask(
+            owner_id=asked.owner_id,
+            token_id=asked.token_id,
+            thread_id=asked.thread_id,
+            status="queued",
+            input_json=ot.jobs.seal({"input": "March.", "data": None}, app.state.settings),
+            limits_json=asked.limits_json,
+            created_at=created_at,
+        )
+        db.add(row)
+        await db.commit()
+        return row.id
+
+
+def test_the_expiry_query_is_correlated_to_each_task():
+    from sqlalchemy.dialects import postgresql
+
+    sql = str(ot.stale_queued(datetime.now(UTC)).compile(dialect=postgresql.dialect()))
+    assert "employee_tasks AS employee_tasks_1, employee_tasks" not in sql
+    assert "employee_tasks_1.id != employee_tasks.id" in sql
+
+
+async def test_a_stale_reply_expires_though_its_thread_has_the_answered_job(running_app):
+    app = running_app
+    owner, _ = await _owner(app)
+    token = await _token(app, owner, delegate=True)
+    asked = await _asked(app, token)
+    old = datetime.now(UTC) - timedelta(hours=ot.QUEUE_HOURS + 1)
+    stale = await _queued_reply(app, asked, old)
+    async with app.state.sessionmaker() as db:
+        found = (await db.scalars(ot.stale_queued(datetime.now(UTC)))).all()
+    assert [t.id for t in found] == [stale]  # the answered task's job isn't the reply's
+    await ot.drain(app, datetime.now(UTC))
+    assert (await _task(app, stale)).status == "expired"
+    # An expired reply never started: the question is still open, and can be answered.
+    again = await ot.reply(app, token, asked.id, "March, please.")
+    assert (await _until(app, again.id, "succeeded")).thread_id == asked.thread_id
+
+
+async def test_a_reply_that_ended_without_a_job_leaves_the_question_open(running_app):
+    app = running_app
+    owner, _ = await _owner(app)
+    token = await _token(app, owner, delegate=True)
+    asked = await _asked(app, token)
+    first = await _queued_reply(app, asked, datetime.now(UTC))
+    with pytest.raises(OutsideRefused) as e:  # a queued reply holds the question
+        await ot.reply(app, token, asked.id, "April.")
+    assert e.value.status == 409
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(EmployeeTask).where(EmployeeTask.id == first).values(status="failed")
+        )
+        await db.commit()
+    again = await ot.reply(app, token, asked.id, "March, please.")
+    assert (await _until(app, again.id, "succeeded")).status == "succeeded"
+
+
+async def test_key_tasks_never_get_a_question(running_app):
+    app = running_app
+    employee, key = await _outside(app)
+    async with app.state.sessionmaker() as db:
+        thread = AssistantThread(
+            owner_id=employee.owner_id, agent_id=employee.project_id, outside=True
+        )
+        db.add(thread)
+        await db.flush()
+        job = AssistantJob(
+            thread_id=thread.id,
+            owner_id=employee.owner_id,
+            agent_id=employee.project_id,
+            kind=employee_spec.KIND,
+            model="m",
+            status="done",
+            outside=True,
+            max_steps=1,
+            max_usd=1,
+            max_seconds=60,
+            input_json=ot.jobs.seal([], app.state.settings),
+        )
+        db.add(job)
+        await db.flush()
+        await ot.jobs.post_message(
+            db, app.state.settings, thread.id, "question", {"text": "Which?"}, job_id=job.id
+        )
+        task = EmployeeTask(
+            employee_id=employee.id,
+            owner_id=employee.owner_id,
+            key_id=key.id,
+            thread_id=thread.id,
+            status="running",
+            input_json=ot.jobs.seal({"input": "x"}, app.state.settings),
+            limits_json={},
+        )
+        db.add(task)
+        await db.flush()
+        assert await ot._sync(db, app, task, job)
+        await db.commit()
+    done = await _task(app, task.id)
+    assert done.status == "succeeded" and done.question_json is None
+    assert (await ot.view(app, done))["question"] is None
+
+
+async def test_two_concurrent_replies_make_one_task(running_app):
+    import asyncio
+
+    app = running_app
+    owner, _ = await _owner(app)
+    token = await _token(app, owner, delegate=True)
+    asked = await _asked(app, token)
+    got = await asyncio.gather(
+        ot.reply(app, token, asked.id, "March."),
+        ot.reply(app, token, asked.id, "April."),
+        return_exceptions=True,
+    )
+    made = [g for g in got if isinstance(g, EmployeeTask)]
+    refused = [g for g in got if isinstance(g, OutsideRefused)]
+    assert len(made) == 1 and len(refused) == 1, got
+    assert (refused[0].status, refused[0].sentence) == (409, NOT_WAITING)
+    async with app.state.sessionmaker() as db:
+        on_thread = (
+            await db.scalars(select(EmployeeTask).where(EmployeeTask.thread_id == asked.thread_id))
+        ).all()
+    assert len(on_thread) == 2

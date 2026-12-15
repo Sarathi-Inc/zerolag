@@ -32,6 +32,9 @@ TaskStatus = Literal[
 TaskEventKind = Literal["status", "tool_call", "cost"]
 WebhookEvent = Literal["waiting", "ended"]
 
+# How an outside task's key or token is named on approval cards, Work runs and Delegate history.
+FROM_OUTSIDE = "From outside · "
+
 
 def _now() -> datetime:
     return datetime.now(UTC)

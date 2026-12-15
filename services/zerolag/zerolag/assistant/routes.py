@@ -29,7 +29,7 @@ from zerolag.assistant.models import (
     message_text,
 )
 from zerolag.http import require_json
-from zerolag.outside.models import EmployeeTask, PersonalToken
+from zerolag.outside.models import FROM_OUTSIDE, EmployeeTask, PersonalToken
 
 MSG_SESSION_ONLY = "Only you can use Delegate."
 MSG_NOT_FOUND = "That wasn't found."
@@ -40,7 +40,6 @@ MSG_ARCHIVED = "This conversation was closed. Reload to continue in the new one.
 JOB_KIND = "assistant"
 EMPLOYEE_JOB_KIND = "employee"  # a thread with an agent id is an AI employee's
 CONTEXT_CAP = 20_000
-FROM_OUTSIDE = "From outside · "
 TITLE_MAX = 60
 
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
@@ -309,7 +308,9 @@ async def list_threads(
                 "private": t.private,
                 "read_outside_data": t.read_outside_data,
                 "outside": t.outside,
-                "source": (sources.get(t.id) or "From outside") if t.outside else None,
+                "source": (sources.get(t.id) or FROM_OUTSIDE.removesuffix(" · "))
+                if t.outside
+                else None,
             }
         )
     return {"threads": threads, "total": total or 0, "page": page, "per": per}

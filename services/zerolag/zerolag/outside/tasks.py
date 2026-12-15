@@ -253,7 +253,7 @@ async def _sync(db: AsyncSession, app: Any, task: EmployeeTask, job: AssistantJo
     result, question = await _job_end(db, job, app.state.settings)
     error = job.error if job.status == "error" else None
     task.result_json = jobs.seal({"result": result, "error": error}, app.state.settings)
-    if question is not None and status == "succeeded":
+    if question is not None and status == "succeeded" and task.token_id is not None:
         task.question_json = jobs.seal({"text": question}, app.state.settings)
     await _set_status(db, task, status, job)
     return True
@@ -331,8 +331,10 @@ async def _task_of_job(db: AsyncSession, job_id: str, thread_id: str) -> Employe
 def _others_jobs(task_id: Any, thread_id: Any) -> Any:
     """The jobs of the other tasks on a thread (an answered question's task, after a reply)."""
     other = aliased(EmployeeTask)
-    return select(other.job_id).where(
-        other.thread_id == thread_id, other.id != task_id, other.job_id.is_not(None)
+    return (
+        select(other.job_id)
+        .where(other.thread_id == thread_id, other.id != task_id, other.job_id.is_not(None))
+        .correlate_except(other)  # the outer task, when given as columns (the expiry query)
     )
 
 
@@ -498,7 +500,8 @@ async def _by_idempotency(db: AsyncSession, caller: Caller, idem: str) -> Employ
 
 async def _waiting_for_reply(db: AsyncSession, caller: Caller, task_id: str) -> EmployeeTask:
     """The caller's task `task_id`, locked, when it ended asking a question nobody has answered
-    yet (no later task on its thread)."""
+    yet: no later task on its thread, except replies that ended without a job (failed,
+    cancelled or expired before starting), which leave the question open."""
     task = await db.scalar(
         select(EmployeeTask)
         .where(EmployeeTask.id == task_id, _caller_column(caller) == caller.id)
@@ -507,7 +510,13 @@ async def _waiting_for_reply(db: AsyncSession, caller: Caller, task_id: str) -> 
     if task is None:
         raise OutsideRefused(404, TASK_NOT_FOUND)
     answered = task.thread_id is not None and await db.scalar(
-        select(exists().where(EmployeeTask.thread_id == task.thread_id, EmployeeTask.id != task.id))
+        select(
+            exists().where(
+                EmployeeTask.thread_id == task.thread_id,
+                EmployeeTask.id != task.id,
+                ~(EmployeeTask.job_id.is_(None) & EmployeeTask.status.in_(ENDED)),
+            )
+        )
     )
     if task.status != "succeeded" or task.question_json is None or answered:
         raise OutsideRefused(409, NOT_WAITING)
@@ -818,6 +827,20 @@ async def _start_queued(app: Any, employee_id: str | None, owner_id: str) -> Non
 # --- the queue: expiry, reconciling, draining --------------------------------------------------
 
 
+def stale_queued(now: datetime) -> Any:
+    """Tasks queued over QUEUE_HOURS whose own job was never made (one that was, a start in
+    progress or cut off, is followed instead: its job says how it ended). On a reply's thread
+    the answered task's job is not the reply's."""
+    return select(EmployeeTask).where(
+        EmployeeTask.status == "queued",
+        EmployeeTask.created_at <= now - timedelta(hours=QUEUE_HOURS),
+        ~exists().where(
+            AssistantJob.thread_id == EmployeeTask.thread_id,
+            AssistantJob.id.not_in(_others_jobs(EmployeeTask.id, EmployeeTask.thread_id)),
+        ),
+    )
+
+
 async def drain(app: Any, now: datetime) -> None:
     """Reconcile open tasks with their jobs, expire tasks queued over QUEUE_HOURS (never one
     whose job was made), then start queued tasks, oldest first per employee (per owner for
@@ -844,24 +867,7 @@ async def drain(app: Any, now: datetime) -> None:
         except Exception:
             log.exception("could not reconcile an outside task")
     async with sm() as db:
-        stale = (
-            await db.scalars(
-                select(EmployeeTask)
-                .where(
-                    EmployeeTask.status == "queued",
-                    EmployeeTask.created_at <= now - timedelta(hours=QUEUE_HOURS),
-                    # One whose job was made (a start in progress, or cut off) is followed
-                    # instead: its job says how it ended.
-                    ~exists().where(
-                        AssistantJob.thread_id == EmployeeTask.thread_id,
-                        AssistantJob.id.not_in(
-                            _others_jobs(EmployeeTask.id, EmployeeTask.thread_id)
-                        ),
-                    ),
-                )
-                .with_for_update(skip_locked=True)
-            )
-        ).all()
+        stale = (await db.scalars(stale_queued(now).with_for_update(skip_locked=True))).all()
         for task in stale:
             task.result_json = jobs.seal({"result": None, "error": EXPIRED}, app.state.settings)
             await _set_status(db, task, "expired", None)

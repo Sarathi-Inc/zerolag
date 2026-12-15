@@ -23,11 +23,10 @@ from zerolag.employees import routines
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.names import employee_name
 from zerolag.http import require_json
-from zerolag.outside.models import EmployeeKey, EmployeeTask, PersonalToken
+from zerolag.outside.models import FROM_OUTSIDE, EmployeeKey, EmployeeTask, PersonalToken
 
 MSG_NOT_FOUND = "That wasn't found."
 RUNS_SHOWN = 20
-FROM_OUTSIDE = "From outside · "
 
 router = APIRouter(
     prefix="/api/employees",

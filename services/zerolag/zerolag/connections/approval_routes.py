@@ -32,7 +32,7 @@ from zerolag.connections.models import Approval, ApprovalItem, StandingPermissio
 from zerolag.connections.service import connection_for, provider_for
 from zerolag.http import require_json
 from zerolag.memory.store import propose_correction
-from zerolag.outside.models import EmployeeKey, EmployeeTask, PersonalToken
+from zerolag.outside.models import FROM_OUTSIDE, EmployeeKey, EmployeeTask, PersonalToken
 
 log = logging.getLogger(__name__)
 
@@ -104,9 +104,6 @@ async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approva
         )
     )
     return {i for i in rows.all() if i}
-
-
-FROM_OUTSIDE = "From outside · "
 
 
 async def _sources(db: AsyncSession, approvals_: list[Approval]) -> dict[str, str]:
