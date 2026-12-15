@@ -33,11 +33,10 @@ from sqlalchemy.exc import IntegrityError
 
 from zerolag.accounts.models import User
 from zerolag.builder.client import BASE_URL
-from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import Project
 from zerolag.employees.plan import never_employee
 from zerolag.generate.cases import MAX_OUTPUT_CHARS, Case, Judge, evaluate, owner_criteria
-from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.proxy.limits import limit_message
 from zerolag.proxy.metering import Usage, cost_usd
 from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag.runtime.models import AgentRuntime
@@ -748,16 +747,11 @@ async def _post(
 
 
 async def _cap_message(app: FastAPI, owner_id: str) -> str | None:
-    """The cap message when the daily cap is what refused the call; None for a provider
-    rate limit passed through (that is a plain case failure)."""
+    """The spending refusal (with the admin contact) when a limit is what refused the call;
+    None for a provider rate limit passed through (that is a plain case failure)."""
     async with app.state.sessionmaker() as s:
         user = await s.get(User, owner_id)
-        if user is None:
-            return None
-        cap = effective_cap(user, app.state.settings)
-        if await spent_today(s, owner_id, datetime.now(UTC)) >= cap:
-            return CAP_MESSAGE.format(cap=f"{cap:.2f}")
-    return None
+        return await limit_message(s, user, app.state.settings, datetime.now(UTC))
 
 
 async def _revoke(app: FastAPI, token_id: str) -> None:

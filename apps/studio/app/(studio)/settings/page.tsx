@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { CloudOff, Copy, Plus } from "lucide-react";
+import Link from "next/link";
+import { ChevronRight, CloudOff, Copy, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { createToken, listTokens, revokeToken, type ModelToken } from "@/lib/data";
@@ -209,7 +210,7 @@ function CreateTokenDialog({
 }
 
 export default function Page() {
-  const { id: userId, email } = useSession();
+  const { id: userId, email, is_admin } = useSession();
   const fullName = useStudio((s) => s.fullNames[userId]);
   const [tokens, setTokens] = useState<ModelToken[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -267,6 +268,19 @@ export default function Page() {
             </div>
           </dl>
         </Section>
+
+        {is_admin ? (
+          <Link
+            href="/settings/admin"
+            className="flex items-center justify-between rounded-card border border-border bg-surface p-5 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+          >
+            <span>
+              <span className="block text-xl font-semibold text-text">Admin</span>
+              <span className="mt-1 block text-[13px] text-muted">Invites, admins, spending limits and disabled accounts.</span>
+            </span>
+            <ChevronRight className="size-5 text-muted" aria-hidden="true" />
+          </Link>
+        ) : null}
 
         <Section id="timezone-h" title="Time zone" description="The one time zone for every agent: schedules and dates use it.">
           <TimezoneSetting />

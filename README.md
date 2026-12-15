@@ -90,13 +90,25 @@ The compose file pins `ZEROLAG_RUNTIME=docker`; `inprocess` is for e2e/dev only.
 > `DOCKER_GID=$(stat -c %g /var/run/docker.sock)` before `docker compose up`. Without the
 > socket, Test and Deploy answer "Zerolag can't start agents here".
 
+### Admins, invites and limits
+
+Founding admins (`ZEROLAG_ADMIN_EMAILS`, for example `you@example.com`) see **Settings, Admin** in the
+Studio. There they invite people, add or remove admins, set each account's daily and monthly spending
+limit, and disable or re-enable accounts, with no restart. `ZEROLAG_SIGNUP_EMAILS` only seeds the
+invite list once per address at startup; after that the Admin page is the source of truth.
+Only founding admins can change spending limits; other admins can invite, promote and disable.
+`ZEROLAG_DEFAULT_MONTHLY_CAP_USD` sets the default monthly limit (blank = none), and limit messages
+name `ZEROLAG_ADMIN_CONTACT_EMAIL` (blank = the first founding admin) as the person to ask.
+
 ### Deploy on Coolify
 
 `docker-compose.coolify.yml` is the hosted, invite-only stack: no host ports, no `.env` file,
 a generated Postgres password, secure cookies. Coolify must have these variables:
 
 - `SERVICE_PASSWORD_POSTGRES` (Coolify generates it)
-- `ZEROLAG_SIGNUP_EMAILS` (required: comma-separated emails allowed to sign up)
+- `ZEROLAG_ADMIN_EMAILS` (required: comma-separated founding admins; set it before deploying this version, or sign-up would be open)
+- `ZEROLAG_ADMIN_CONTACT_EMAIL` (optional; blank = the first founding admin), `ZEROLAG_DEFAULT_MONTHLY_CAP_USD` (optional; blank = no monthly limit)
+- `ZEROLAG_SIGNUP_EMAILS` (optional: seeds the invite list once per address at startup)
 - `DOCKER_GID` (required: the Docker socket's group id on the host)
 - `ZEROLAG_SECRET_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ZEROLAG_BUILDER_MODEL`,
   `TAVILY_API_KEY`, `ZEROLAG_DEFAULT_DAILY_CAP_USD`, `COMPOSIO_API_KEY`, `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `SEARXNG_SECRET`
@@ -107,7 +119,7 @@ The Studio can answer on several domains (Coolify's domain field takes a comma-s
 for example `https://zerolag.chittansh.com,https://zerolag.apps.chittansh.com`). Sign-in cookies
 belong to one domain, so set `ZEROLAG_STUDIO_BASE_URL` to the one people use.
 
-To invite someone, add their email to `ZEROLAG_SIGNUP_EMAILS` and restart the API.
+To invite someone, use Settings, Admin in the Studio (see "Admins, invites and limits"); no restart needed.
 Only the variables listed in docker-compose.coolify.yml reach the API; add a line there to pass another one.
 
 Calling a deployed agent (use your slug and key; every call except the A2A card needs the key):
@@ -354,8 +366,8 @@ Amounts show 2 decimals (4 under $0.01). A non-streamed gateway reply carries `x
 Deployed agents may spend at most their share of the cap: **60% by default** (`$12.00` of
 `$20`; set `ZEROLAG_AGENT_SHARE_OF_CAP`, where `1` restores one shared cap), so building keeps
 the rest. Builder, Test-tab and dev spend never counts toward the share. A deployed agent's call
-over its share is refused with "Today's spend limit for deployed agents ($12.00) is reached. It
-resets at 00:00 UTC." `GET /api/usage/today` adds `agent_spent_usd` and `agent_cap_usd`, and
+over its share is refused with "Deployed agents have used their share of today's limit ($12.00).
+It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)." `GET /api/usage/today` adds `agent_spent_usd` and `agent_cap_usd`, and
 `/api/usage` adds `agentSpentUsd` and `agentCapUsd` to today. Studio's Usage page shows
 "Deployed agents: $X of $Y today."
 
@@ -787,9 +799,9 @@ Limits (for most agents; long-running agents get more, see "Long-running agents"
 `A-Za-z0-9_-`; without it each call is its own run), 120 calls per minute (per agent for agent tokens, per token for dev and
 preview tokens), 20 seconds per call. `read_page` fetches at most 5 MB and returns at most 100 KB of text; `fetch_json`
 accepts at most 256 KB; at most 3 redirects are followed. Past a limit the gateway answers 429,
-and when the daily cap is reached it says "Daily spend limit of $X reached. It resets at
-00:00 UTC." (a deployed agent over its share gets "Today's spend limit for deployed agents
-($X) is reached. It resets at 00:00 UTC." instead).
+and when the daily cap is reached it says "You've reached your daily spending limit of $X. It
+renews at 00:00 UTC on 16 Dec (in 3 h 12 m)." (a deployed agent over its share gets "Deployed agents
+have used their share of today's limit ($X). It renews at ..." instead).
 
 Safety rules, in plain words:
 

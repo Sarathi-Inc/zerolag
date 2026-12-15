@@ -25,6 +25,7 @@ from zerolag.connections import approvals, crypto
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import StandingPermission
 from zerolag.http import require_json
+from zerolag.proxy.limits import studio_sentence
 from zerolag.tools.public_fetch import system_resolver
 
 MSG_SESSION_ONLY = "Only you can manage browser jobs."
@@ -74,7 +75,7 @@ async def _agent_names(db: Any, owner_id: str, rows: list[BrowserRun]) -> dict[s
     }
 
 
-def _summary(r: BrowserRun, names: dict[str, str]) -> dict[str, Any]:
+def _summary(r: BrowserRun, names: dict[str, str], settings: Any) -> dict[str, Any]:
     if r.agent_id is None:
         agent = DEV_TOKEN
     else:
@@ -88,7 +89,10 @@ def _summary(r: BrowserRun, names: dict[str, str]) -> dict[str, Any]:
         "message": runs.message(r.status)
         if r.status in ("needs_you", "waiting_approval")
         else None,
-        "error": r.error if r.status in ("error", "stopped") else None,
+        # a spending refusal is stored public (agents read it too); the Studio adds the contact
+        "error": studio_sentence(r.error, settings)
+        if r.error and r.status in ("error", "stopped")
+        else None,
         "steps": r.steps,
         "minutes": round(r.minutes or 0.0, 1),
         "created_at": r.created_at,
@@ -98,7 +102,7 @@ def _summary(r: BrowserRun, names: dict[str, str]) -> dict[str, Any]:
 
 async def _detail(request: Request, db: Any, owner: User, r: BrowserRun) -> dict[str, Any]:
     names = await _agent_names(db, owner.id, [r])
-    out = _summary(r, names)
+    out = _summary(r, names, request.app.state.settings)
     out["approval_id"] = r.approval_id if r.status == "waiting_approval" else None
     out["live_view_url"] = runs.live_view(request.app, r)
     out["result"] = (
@@ -123,7 +127,7 @@ async def browser_info(request: Request, owner: Owner) -> dict[str, bool]:
 
 
 @router.get("/runs")
-async def list_runs(db: Db, owner: Owner) -> list[dict[str, Any]]:
+async def list_runs(request: Request, db: Db, owner: Owner) -> list[dict[str, Any]]:
     rows = list(
         (
             await db.scalars(
@@ -135,7 +139,7 @@ async def list_runs(db: Db, owner: Owner) -> list[dict[str, Any]]:
         ).all()
     )
     names = await _agent_names(db, owner.id, rows)
-    return [_summary(r, names) for r in rows]
+    return [_summary(r, names, request.app.state.settings) for r in rows]
 
 
 @router.get("/runs/{run_id}")

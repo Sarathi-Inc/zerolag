@@ -473,7 +473,7 @@ async def test_cap_during_build_fails_with_cap_message(app, upstream_mock):
     assert up.builder_bodies == []  # the gateway refused before upstream
     b = (await c.get(f"/api/projects/{pid}/build")).json()
     assert b["status"] == "build_failed"
-    assert b["error"] == "You've reached today's spend limit of $0.00. It resets at 00:00 UTC."
+    assert b["error"].startswith("You've reached your daily spending limit of $0.00. It renews at ")
     assert b["stages"][0]["status"] == "failed"
     assert await _status(app, pid) == "build_failed"
     await c.aclose()
@@ -481,7 +481,9 @@ async def test_cap_during_build_fails_with_cap_message(app, upstream_mock):
 
 async def test_cap_during_case_runs_fails_with_cap_message(app, upstream_mock, monkeypatch):
     async def capped(*args, **kwargs):
-        raise CapReached("You've reached today's spend limit of $1.00. It resets at 00:00 UTC.")
+        raise CapReached(
+            "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
+        )
 
     monkeypatch.setattr(build_mod, "run_cases", capped)
     Upstream(
@@ -494,7 +496,10 @@ async def test_cap_during_case_runs_fails_with_cap_message(app, upstream_mock, m
     await settle()
     b = (await c.get(f"/api/projects/{pid}/build")).json()
     assert b["status"] == "build_failed"
-    assert b["error"] == "You've reached today's spend limit of $1.00. It resets at 00:00 UTC."
+    assert (
+        b["error"]
+        == "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
+    )
     await c.aclose()
 
 
@@ -714,7 +719,9 @@ async def test_starting_stage_completes_when_health_passes(app, upstream_mock, m
         app, owner_id, files, cases, on_case, on_started=None, project_id=None, tools=()
     ):
         await on_started()
-        raise CapReached("You've reached today's spend limit of $1.00. It resets at 00:00 UTC.")
+        raise CapReached(
+            "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
+        )
 
     monkeypatch.setattr(build_mod, "run_cases", started_then_capped)
     Upstream(

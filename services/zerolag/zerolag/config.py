@@ -1,7 +1,7 @@
 from decimal import Decimal
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     # Comma-separated emails allowed to sign up; empty = anyone (local use). The hosted stack requires it.
     signup_emails: str = ""
+    # Comma-separated emails of the founding admins: always admins, whatever the database says.
+    admin_emails: str = ""
+    # Blank = no monthly spending limit by default.
+    default_monthly_cap_usd: Decimal | None = None
+    # Where people write to ask for access; falls back to the first founding admin.
+    admin_contact_email: str = ""
     login_max_failures: int = 10
     login_window_minutes: int = 15
     builder_model: str = "anthropic/claude-sonnet-5-5"
@@ -139,13 +145,23 @@ class Settings(BaseSettings):
             url = url.set(database="zerolag_dbos")
         return url.set(drivername="postgresql").render_as_string(hide_password=False)
 
+    @field_validator("default_monthly_cap_usd", mode="before")
+    @classmethod
+    def _blank_is_none(cls, v: object) -> object:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
+
+    def founding_admins(self) -> set[str]:
+        return {e.strip().lower() for e in self.admin_emails.split(",") if e.strip()}
+
+    def contact_email(self) -> str | None:
+        if self.admin_contact_email.strip():
+            return self.admin_contact_email.strip()
+        for e in self.admin_emails.split(","):
+            if e.strip():
+                return e.strip().lower()
+        return None
+
     def agent_public_url(self, slug: str) -> str:
         return f"{self.public_base_url.rstrip('/')}/agents/{slug}"
-
-    def signup_allowed(self, email: str) -> bool:
-        """Open when the raw value is blank; otherwise only listed emails (a list that
-        parses to nothing lets nobody in)."""
-        if not self.signup_emails.strip():
-            return True
-        listed = {e.strip().lower() for e in self.signup_emails.split(",") if e.strip()}
-        return email.strip().lower() in listed

@@ -4,6 +4,7 @@ import httpx
 import pytest_asyncio
 from sqlalchemy import select, update
 
+from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.models import LoginSession, User
 from zerolag.app import create_app
 
@@ -154,8 +155,9 @@ ALLOWLIST = " Bob@Example.com, ,carol@example.com "
 @pytest_asyncio.fixture
 async def invite_client(app, settings, upstream_mock, fake_target):
     """A second app on the same database whose sign-up is limited to ALLOWLIST."""
+    limited_settings = settings.model_copy(update={"signup_emails": ALLOWLIST})
     limited = create_app(
-        settings.model_copy(update={"signup_emails": ALLOWLIST}),
+        limited_settings,
         upstream=upstream_mock.client,
         target=fake_target,
         agent_http=fake_target.client(),
@@ -168,7 +170,10 @@ async def invite_client(app, settings, upstream_mock, fake_target):
     await limited.state.engine.dispose()
 
 
-async def test_signup_allowlist_lets_listed_email_in(invite_client):
+async def test_signup_allowlist_lets_listed_email_in(invite_client, app, settings):
+    async with app.state.sessionmaker() as s:  # the app's startup seeds the allowlist
+        await seed_invites(s, settings.model_copy(update={"signup_emails": ALLOWLIST}))
+        await s.commit()
     r = await _signup(invite_client, "bob@example.com")
     assert r.status_code == 201
 
@@ -193,16 +198,3 @@ async def test_login_not_gated_by_allowlist(client, invite_client):
         "/api/auth/login", json={"email": "alice@example.com", "password": PW}
     )
     assert r.status_code == 200
-
-
-def test_settings_signup_allowed(settings):
-    assert settings.signup_allowed("x@y.com")
-    limited = settings.model_copy(update={"signup_emails": ALLOWLIST})
-    assert limited.signup_allowed("BOB@example.com ")
-    assert not limited.signup_allowed("")
-    assert not limited.signup_allowed("alice@example.com")
-    for junk in (",", " , "):
-        closed = settings.model_copy(update={"signup_emails": junk})
-        assert not closed.signup_allowed("x@y.com")
-    blank = settings.model_copy(update={"signup_emails": "   "})
-    assert blank.signup_allowed("x@y.com")

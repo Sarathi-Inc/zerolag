@@ -89,7 +89,7 @@ async def test_score_reply_unreachable_is_none(app, fake_small_model):
 
 async def test_score_reply_cap_is_raised(app, fake_small_model):
     fake_small_model.error = jobs.ModelError(
-        "You've reached today's spend limit of $5.00. It resets at 00:00 UTC."
+        "You've reached your daily spending limit of $5.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
     )
     with pytest.raises(CapReached):
         await score_reply(app, await _oid(app), "job", "hi", "hello")

@@ -6,6 +6,10 @@ export interface Me {
   daily_cap_usd: string | number;
   /** the account's IANA time zone (AI employees' schedules); null until set */
   timezone?: string | null;
+  is_admin?: boolean;
+  is_founding_admin?: boolean;
+  /** the monthly spending limit; null means no monthly limit */
+  monthly_cap_usd?: string | null;
 }
 
 export const AUTH_ERRORS = {
@@ -18,7 +22,8 @@ export const AUTH_ERRORS = {
 export function authMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return AUTH_ERRORS.duplicate;
-    if (err.status === 403) return AUTH_ERRORS.inviteOnly;
+    // the API's own sentence: "Sign-up is by invitation only." or "This account is disabled. Contact …"
+    if (err.status === 403) return err.fromApi && err.detail ? err.detail : AUTH_ERRORS.inviteOnly;
     if (err.status === 401) return AUTH_ERRORS.badCredentials;
   }
   return errorMessage(err, "Couldn't reach Zerolag. Try again.");

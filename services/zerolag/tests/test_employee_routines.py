@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import Script, use
 from test_employees import _employee, _messages, _owner, _plan, _routines, _until
 
+from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantThread
 from zerolag.config import Settings
@@ -377,6 +378,23 @@ async def test_a_paused_employee_runs_nothing(running, mailbox):
     assert rows["new_mail"].cursor_json is None and mailbox.fetches() == []
 
 
+async def test_a_disabled_owners_routines_run_nothing(running, mailbox):
+    app = running
+    owner_id, employee = await _setup(app, WEEKLY, NEW_MAIL)
+    weekly = await _routine(app, employee, "weekly")
+    await _set(app, weekly.id, next_run_at=MONDAY_8_IST)
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(User).where(User.id == owner_id).values(disabled_at=datetime.now(UTC))
+        )
+        await db.commit()
+    await routines.tick(app, MONDAY_8_IST + timedelta(seconds=5))
+    assert await _jobs_on(app, await _thread_of(app, weekly.id)) == []
+    rows = await _routines(app, employee)
+    assert rows["weekly"].next_run_at == MONDAY_8_IST and rows["weekly"].last_outcome is None
+    assert rows["new_mail"].cursor_json is None and mailbox.fetches() == []
+
+
 async def test_a_concurrency_refusal_retries_at_the_next_tick(running, mailbox):
     app = running
     owner, employee = await _setup(app, WEEKLY)
@@ -683,7 +701,7 @@ async def test_a_provider_error_backs_off_with_a_plain_sentence(running, mailbox
 async def test_a_used_up_spend_limit_is_named_not_blamed_on_gmail(running, mailbox, monkeypatch):
     """Final review M3: the agents' share (or the daily cap) refusing the poll is shown as
     itself; the cursor stays put and the check backs off as for any failure."""
-    from zerolag.proxy.limits import agent_cap_sentence
+    from zerolag.proxy.limits import Refusal
     from zerolag.tools import routes as tool_routes
 
     app = running
@@ -692,10 +710,13 @@ async def test_a_used_up_spend_limit_is_named_not_blamed_on_gmail(running, mailb
     t0 = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
     cursor = {"after": int(t0.timestamp()), "seen": []}
     await _set(app, routine.id, cursor_json=cursor)
-    sentence = agent_cap_sentence(Decimal("2.00"))
+    sentence = (
+        "Deployed agents have used their share of today's limit ($2.00). "
+        "It renews at 00:00 UTC on 9 Dec (in 15 h 0 m)."
+    )
 
     async def used_up(*a, **k):
-        return sentence
+        return Refusal("agent_share_limit", sentence, None)
 
     monkeypatch.setattr(tool_routes, "spend_refusal", used_up)
     await routines.tick(app, t0)

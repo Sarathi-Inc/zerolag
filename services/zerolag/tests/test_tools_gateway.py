@@ -22,7 +22,7 @@ from zerolag.tools.public_fetch import default_client_factory
 from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult
 from zerolag.tools.search import TAVILY_URL
 
-CAP_SENTENCE = "Daily spend limit of ${:.2f} reached. It resets at 00:00 UTC."
+CAP_SENTENCE = "You've reached your daily spending limit of ${:.2f}. It renews at "
 RUN_SENTENCE = "This run has used its 10 tool calls."
 MINUTE_SENTENCE = "This agent is making too many tool calls — slow down."
 TAVILY_KEY = "tvly-SECRET-never-shown"
@@ -474,7 +474,8 @@ async def test_7_cap_reached_by_model_spend_alone_refuses_tools(app):
     async with _client(app) as c:
         r = await _call(c, plaintext)
     assert r.status_code == 429
-    assert r.json()["error"] == CAP_SENTENCE.format(1)
+    assert r.json()["error"].startswith(CAP_SENTENCE.format(1))
+    assert r.json()["code"] == "daily_limit"
     [ev] = await _events(app)
     assert (ev.status, ev.cost_usd) == ("refused", Decimal(0))
 
@@ -487,10 +488,10 @@ async def test_tool_gateway_refuses_agent_over_share(app):
     async with _client(app) as c:
         r = await _call(c, plaintext)
     assert r.status_code == 429
-    assert (
-        r.json()["error"]
-        == "Today's spend limit for deployed agents ($0.60) is reached. It resets at 00:00 UTC."
+    assert r.json()["error"].startswith(
+        "Deployed agents have used their share of today's limit ($0.60). It renews at 00:00 UTC on "
     )
+    assert r.json()["code"] == "agent_share_limit"
     [ev] = await _events(app)
     assert (ev.status, ev.cost_usd) == ("refused", Decimal(0))
 
@@ -506,10 +507,10 @@ async def test_7_tool_spend_counts_toward_the_cap_for_tools_and_models(app):
         assert j["ok"] is True and j["provider"] == "tavily" and j["cost_usd"] == 0.008
         # 0.005 model + 0.008 tool >= 0.01: both gateways now refuse.
         r = await _call(c, plaintext)
-        assert r.status_code == 429 and r.json()["error"] == CAP_SENTENCE.format(0.01)
+        assert r.status_code == 429 and r.json()["error"].startswith(CAP_SENTENCE.format(0.01))
         r = await c.post("/gateway/v1/messages", json=_body(), headers=_auth(plaintext))
         assert r.status_code == 429
-        assert r.json()["error"]["message"] == CAP_SENTENCE.format(0.01)
+        assert r.json()["error"]["message"].startswith(CAP_SENTENCE.format(0.01))
     async with app.state.sessionmaker() as s:
         assert await spent_today(s, tok.owner_id, datetime.now(UTC)) == Decimal("0.013000")
     paid = [e for e in await _events(app) if e.status == "ok"]
@@ -530,7 +531,7 @@ async def test_check_order_5_before_6_before_7(app):
         await s.commit()
     async with _client(app) as c:
         r = await _call(c, plaintext, run_id="r")
-        assert r.status_code == 429 and r.json()["error"] == CAP_SENTENCE.format(1)
+        assert r.status_code == 429 and r.json()["error"].startswith(CAP_SENTENCE.format(1))
 
 
 async def test_check_order_4_before_5(app):

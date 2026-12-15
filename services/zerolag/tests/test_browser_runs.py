@@ -277,9 +277,56 @@ async def test_the_daily_cap_stops_the_run_before_the_next_step(app, world):
 
     world.model = Model(("extract", {"what": "x"}), ("done", {"answer": "no"}), on_call=spend)
     run = await _ended(app, (await _start(app, plain))["run_id"])
-    assert (run.status, run.error) == ("error", "Today's limit is reached.")
+    assert run.status == "error"
+    assert run.error.startswith("You've reached your daily spending limit of $1.00. It renews at ")
     assert len(world.model.seen) == 1  # no second model call
     assert run.session_id in world.provider.closed
+
+
+async def test_a_limit_stop_shows_the_contact_only_in_the_studio(app, world, monkeypatch):
+    """The stored sentence is public: an agent's browser_status never carries the admin's
+    email; the Studio's browser routes add it."""
+    settings = app.state.settings.model_copy(update={"admin_emails": EMAIL})
+    monkeypatch.setattr(app.state, "settings", settings)
+    owner = await _owner(app)  # the founding admin, so sign-up is open to it
+    plain, tok = await _token(app, "agent", email=EMAIL, tools=TOOLS, agent_id="agt_1")
+    async with app.state.sessionmaker() as s:
+        user = await s.get(User, tok.owner_id)
+        user.daily_cap_usd = Decimal("1.00")
+        await s.commit()
+
+    async def spend(n):
+        if n == 1:
+            async with app.state.sessionmaker() as s:
+                s.add(
+                    ToolEvent(
+                        owner_id=tok.owner_id,
+                        token_id=tok.id,
+                        tool="web_search",
+                        status="ok",
+                        cost_usd=Decimal(5),
+                        latency_ms=0,
+                    )
+                )
+                await s.commit()
+
+    world.model = Model(("extract", {"what": "x"}), ("done", {"answer": "no"}), on_call=spend)
+    run_id = (await _start(app, plain))["run_id"]
+    run = await _ended(app, run_id)
+    public = "You've reached your daily spending limit of $1.00. It renews at "
+    assert run.status == "error" and run.error.startswith(public)
+    assert EMAIL not in run.error
+    async with app.state.sessionmaker() as s:  # raised, so the tool gateway lets it ask
+        user = await s.get(User, tok.owner_id)
+        user.daily_cap_usd = Decimal(100)
+        await s.commit()
+    status = await _status(app, plain, run_id)
+    assert status["error"] == run.error and EMAIL not in json.dumps(status)
+    detail = (await owner.get(f"/api/browser/runs/{run_id}")).json()
+    assert detail["error"] == f"{run.error} To raise it, contact {EMAIL}."
+    (listed,) = (await owner.get("/api/browser/runs")).json()
+    assert listed["error"] == detail["error"]
+    await owner.aclose()
 
 
 async def test_heartbeat_and_metering_while_running(app, world, monkeypatch):

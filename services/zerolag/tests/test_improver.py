@@ -152,7 +152,9 @@ async def test_retry_shows_previous_rules_and_regressions(app):
 
 
 async def test_cap_refusal_raises_cap_reached(app):
-    err = ModelError("You've reached today's spend limit of $1.00. It resets at 00:00 UTC.")
+    err = ModelError(
+        "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
+    )
     with pytest.raises(CapReached):
         await _propose(app, Judge(error=err))
 

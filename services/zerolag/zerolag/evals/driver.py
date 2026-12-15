@@ -11,17 +11,17 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 
-from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, GAVE_UP_MESSAGE
+from zerolag.builder.loop import ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.builder.prd import PrdView
 from zerolag.connections.models import Connection
 from zerolag.evals.cases import EvalCase
 from zerolag.evals.scoring import Outcome
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.metering import UsageEvent
 
 DECLINE_MARKER = "I can't build that yet."
 # The builder's fixed failure sentences: the cap one carries the amount, so match its start.
 _FAILURES = (GAVE_UP_MESSAGE, ERROR_MESSAGE)
-_CAP_PREFIX = CAP_MESSAGE.split("${cap}")[0]
 DEV_DATABASE = "zerolag"
 PASSWORD = "correct horse battery"
 BUILD_POLL_S = 2
@@ -84,7 +84,7 @@ def check_eval_url(url: str) -> None:
 def builder_failure(project: dict) -> str | None:
     """The builder's own failure sentence (gave up, error, daily cap), if that's its last text."""
     last = last_assistant_text(project).strip()
-    if last in _FAILURES or last.startswith(_CAP_PREFIX):
+    if last in _FAILURES or is_limit_refusal(last):
         return last
     return None
 

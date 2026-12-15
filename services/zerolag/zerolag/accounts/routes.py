@@ -7,10 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 from zerolag.accounts import service
+from zerolag.accounts.admin import disabled_sentence, is_admin, is_founding_admin
 from zerolag.accounts.deps import COOKIE, Db, current_user
 from zerolag.accounts.models import User
 from zerolag.http import require_json
 from zerolag.memory import store
+from zerolag.proxy.limits import monthly_cap
 
 router = APIRouter(prefix="/api/auth")
 
@@ -66,6 +68,8 @@ async def login(body: Credentials, request: Request, response: Response, db: Db)
         raise HTTPException(401, "Email or password is incorrect") from None
     except service.TooManyAttempts:
         raise HTTPException(429, "Too many attempts. Try again in a few minutes.") from None
+    except service.AccountDisabled:
+        raise HTTPException(403, disabled_sentence(settings)) from None
     user = await service.user_for_token(db, token)
     _set_cookie(request, response, token)
     return {"id": user.id, "email": user.email}
@@ -88,10 +92,15 @@ def _me(request: Request, user: User) -> dict:
     cap = user.daily_cap_usd
     if cap is None:
         cap = request.app.state.settings.default_daily_cap_usd
+    settings = request.app.state.settings
+    monthly = monthly_cap(user, settings)
     return {
         "id": user.id,
         "email": user.email,
+        "is_admin": is_admin(user, settings),
+        "is_founding_admin": is_founding_admin(user, settings),
         "daily_cap_usd": f"{cap:.2f}",
+        "monthly_cap_usd": None if monthly is None else f"{monthly:.2f}",
         "timezone": user.timezone,
         "memory_enabled": user.memory_enabled,
         "memory_sensitive": user.memory_sensitive,

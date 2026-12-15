@@ -34,6 +34,7 @@ from zerolag.builder.models import Project
 from zerolag.connections.models import Approval
 from zerolag.employees.models import Employee
 from zerolag.feedback.models import FeedbackItem
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.metering import Usage, cost_usd
 from zerolag.runtime import activity
 from zerolag.versions import cases as saved
@@ -224,7 +225,8 @@ async def _collect_agent(app: Any, project_id: str, owner_id: str, mark: str | N
                     "run_id": run["id"],
                     "version_number": await history.version_at(db, project_id, at),
                     "created_at": at,
-                    "failed": run["status"] != "succeeded",
+                    "failed": run["status"] != "succeeded"
+                    and not is_limit_refusal(run.get("error")),
                     "tool_errors": sum(1 for c in run["toolCalls"] if c["ok"] is False),
                     "refused": 0,
                     "cost_usd": _run_cost(app, run),
@@ -281,7 +283,7 @@ async def _collect_employee(app: Any, project_id: str, owner_id: str, mark: str 
                     "version_number": job.version_number
                     or await history.version_at(db, project_id, started),
                     "created_at": started,
-                    "failed": job.status == "error",
+                    "failed": job.status == "error" and not is_limit_refusal(job.error),
                     "tool_errors": unknown or 0,
                     "refused": refused or 0,
                     "cost_usd": float(job.spent_usd or Decimal(0)),

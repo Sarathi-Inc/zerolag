@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.assistant.runtime import seal, unseal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback.models import STATUS_TEXT, FeedbackItem
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.runtime import activity, agents
 from zerolag.runtime.target import RuntimeUnavailable
 from zerolag.versions import cases as saved
@@ -198,12 +199,20 @@ def is_pending(item: FeedbackItem) -> bool:
     return item.source == "caller" and (item.pushed_status or "received") != item.status
 
 
+def outgoing_note(note: str | None) -> str | None:
+    """A note as it may leave Zerolag for the agent (and its callers): cut to NOTE_MAX, and
+    never a spending refusal, which can carry the admin's contact."""
+    if not note or is_limit_refusal(note):
+        return None
+    return note[:NOTE_MAX] or None
+
+
 def _pushed_note(item: FeedbackItem) -> str | None:
     """The note sent with a status: the version text ("Live in v6") for a status that has a
-    version, otherwise the item's own note."""
+    version, otherwise the item's own note (never a spending refusal)."""
     if item.status in VERSIONED_TEXT and item.version_number is not None:
         return status_text(item)
-    return item.status_note
+    return outgoing_note(item.status_note)
 
 
 _push_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
@@ -236,7 +245,7 @@ async def push_item(app: Any, src: Any, item_id: str) -> bool:
                 pass
             fid, status, note = item.agent_feedback_id, item.status, _pushed_note(item)
             await db.commit()
-        body = {"status": status, "note": (note or "")[:NOTE_MAX] or None}
+        body = {"status": status, "note": outgoing_note(note)}
         try:
             r = await agents.call_agent(
                 app, src.container, src.key, "PUT", f"/v1/feedback/{fid}/status", body

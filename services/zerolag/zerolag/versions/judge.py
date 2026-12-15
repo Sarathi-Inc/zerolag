@@ -13,10 +13,10 @@ from typing import Any
 from sqlalchemy import func, update
 
 from zerolag.assistant import runtime as jobs
-from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.generate.runner import CapReached, _cap_message
 from zerolag.memory.upkeep import small_model
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.tokens import ModelToken, issue_token
 
 log = logging.getLogger(__name__)
@@ -140,7 +140,7 @@ async def ask_small_model(
     except TimeoutError:
         return None
     except jobs.ModelError as e:
-        if e.sentence.startswith(CAP_MESSAGE.split("{")[0]):
+        if is_limit_refusal(e.sentence):
             raise CapReached(e.sentence) from None
         if (message := await _cap_message(app, owner_id)) is not None:
             raise CapReached(message) from None

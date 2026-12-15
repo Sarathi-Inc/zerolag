@@ -34,7 +34,6 @@ Each run is an `employee` job on the routine's own thread, opened by "Routine: <
 import json
 import logging
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -42,6 +41,7 @@ from croniter import croniter
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.identity import AgentIdentity
 from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
@@ -51,7 +51,7 @@ from zerolag.employees.identity import routine_title
 from zerolag.employees.models import Employee, EmployeeRoutine, EmployeeScanPage
 from zerolag.employees.spec import KIND, routine_limits, routine_messages
 from zerolag.employees.tools import FETCH_EMAILS, GMAIL, _when
-from zerolag.proxy.limits import agent_cap_sentence, cap_sentence
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.tokens import ModelToken, issue_token
 
 log = logging.getLogger(__name__)
@@ -93,8 +93,6 @@ _CONNECTION = {
     "Finish connecting that app.",
 }
 _NOT_ALLOWED = "This agent isn't allowed to use that app."
-# The gateway's spend refusals, up to the amount: passed through as they are.
-_SPEND_LIMITS = tuple(f(Decimal(0)).partition("$")[0] for f in (cap_sentence, agent_cap_sentence))
 
 
 def started(count: int | None = None) -> str:
@@ -154,7 +152,12 @@ async def _due(app: Any, now: datetime) -> list[tuple[str, datetime | None]]:
         base = (
             select(EmployeeRoutine.id, EmployeeRoutine.next_run_at)
             .join(Employee, Employee.id == EmployeeRoutine.employee_id)
-            .where(Employee.status == "active", EmployeeRoutine.enabled.is_(True))
+            .join(User, User.id == Employee.owner_id)
+            .where(
+                Employee.status == "active",
+                EmployeeRoutine.enabled.is_(True),
+                User.disabled_at.is_(None),  # a disabled account's routines wait, unchanged
+            )
         )
         due = list(
             (
@@ -170,7 +173,9 @@ async def _due(app: Any, now: datetime) -> list[tuple[str, datetime | None]]:
             await db.execute(
                 select(EmployeeRoutine, Employee.owner_id)
                 .join(Employee, Employee.id == EmployeeRoutine.employee_id)
+                .join(User, User.id == Employee.owner_id)
                 .where(
+                    User.disabled_at.is_(None),
                     Employee.status == "active",
                     EmployeeRoutine.enabled.is_(True),
                     EmployeeRoutine.kind == "new_mail",
@@ -525,8 +530,8 @@ def _plain(error: Any) -> str:
         return GMAIL_NOT_CONNECTED
     if error == _NOT_ALLOWED:
         return GMAIL_NOT_ALLOWED
-    if isinstance(error, str) and error.startswith(_SPEND_LIMITS):
-        return error  # the daily cap or the agents' share: the real cause, not Gmail
+    if is_limit_refusal(error):
+        return error  # a spending refusal (limit, agents' share, disabled): the real cause
     return GMAIL_FAILED
 
 

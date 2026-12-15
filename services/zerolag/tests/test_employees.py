@@ -754,10 +754,13 @@ async def test_employee_spend_counts_toward_the_agents_share(app):
         )
         await db.commit()
         assert await limits.agent_spent_today(db, owner, now) == share
-        sentence = limits.agent_cap_sentence(share)
         # the share is used up: employees and deployed agents stop, the Assistant doesn't
-        assert await limits.spend_refusal(db, employee, user, settings, now) == sentence
-        assert await limits.spend_refusal(db, agent, user, settings, now) == sentence
+        for token in (employee, agent):
+            refusal = await limits.spend_refusal(db, token, user, settings, now)
+            assert refusal is not None and refusal.code == "agent_share_limit"
+            assert refusal.sentence.startswith(
+                f"Deployed agents have used their share of today's limit (${share:.2f})."
+            )
         assert await limits.spend_refusal(db, assistant, user, settings, now) is None
 
 

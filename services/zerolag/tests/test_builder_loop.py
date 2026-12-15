@@ -11,7 +11,6 @@ from sqlalchemy import select
 from zerolag.accounts.models import User
 from zerolag.builder.capabilities import capabilities, capability_text
 from zerolag.builder.loop import (
-    CAP_MESSAGE,
     ERROR_MESSAGE,
     GAVE_UP_MESSAGE,
     PLAN_MESSAGE,
@@ -299,12 +298,12 @@ async def test_daily_cap_message(app, upstream_mock):
     script = Script(upstream_mock)
     p = await _turn(app, pid, "An FAQ bot")
     assert script.bodies == []  # the gateway refused it before upstream
-    expected = "You've reached today's spend limit of $1.00. It resets at 00:00 UTC."
-    assert CAP_MESSAGE.format(cap="1.00") == expected
-    assert [m["text"] for m in p.messages] == ["An FAQ bot", expected]
+    prefix = "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on "
+    assert p.messages[0]["text"] == "An FAQ bot"
+    assert p.messages[-1]["text"].startswith(prefix) and len(p.messages) == 2
     assert p.status == "conversing"
     stored = await _fresh(app, pid)
-    assert [m["text"] for m in stored.messages] == ["An FAQ bot", expected]
+    assert stored.messages[-1]["text"] == p.messages[-1]["text"]
 
 
 async def test_upstream_429_is_not_the_cap_message(app, upstream_mock):

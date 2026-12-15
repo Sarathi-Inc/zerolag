@@ -33,14 +33,21 @@ services:
       # on several domains in Coolify; this one is where people should sign in.
       ZEROLAG_STUDIO_BASE_URL: ${ZEROLAG_STUDIO_BASE_URL:-https://zerolag.apps.chittansh.com}
       ZEROLAG_COOKIE_SECURE: "true"
-      # Only these emails can sign up. Empty would open sign-up, so it must be set.
-      ZEROLAG_SIGNUP_EMAILS: ${ZEROLAG_SIGNUP_EMAILS:?set the comma-separated emails allowed to sign up}
+      # Seeds the invite list once per address at startup. After that the Admin page
+      # (Settings, Admin) is the source of truth for invites.
+      ZEROLAG_SIGNUP_EMAILS: ${ZEROLAG_SIGNUP_EMAILS:-}
+      # Founding admins. Required: with no admin, invite list and sign-up would be open.
+      # Blank contact email = the first founding admin.
+      ZEROLAG_ADMIN_EMAILS: ${ZEROLAG_ADMIN_EMAILS:?set at least one founding admin email}
+      ZEROLAG_ADMIN_CONTACT_EMAIL: ${ZEROLAG_ADMIN_CONTACT_EMAIL:-}
       ZEROLAG_SECRET_KEY: ${ZEROLAG_SECRET_KEY:?set a Fernet key}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ZEROLAG_BUILDER_MODEL: ${ZEROLAG_BUILDER_MODEL:-anthropic/claude-sonnet-5-5}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       ZEROLAG_DEFAULT_DAILY_CAP_USD: ${ZEROLAG_DEFAULT_DAILY_CAP_USD:-20.00}
+      # Blank = no monthly spending limit.
+      ZEROLAG_DEFAULT_MONTHLY_CAP_USD: ${ZEROLAG_DEFAULT_MONTHLY_CAP_USD:-}
       COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
       BROWSERBASE_API_KEY: ${BROWSERBASE_API_KEY:-}
       BROWSERBASE_PROJECT_ID: ${BROWSERBASE_PROJECT_ID:-}
@@ -54,7 +61,7 @@ services:
       ZEROLAG_KNOWLEDGE_WARM_MODELS: "true"
     # The Docker socket is root-equivalent on the host: whoever controls the API can start
     # any container. It is mounted on the user's own Coolify host by decision of 2026-12-11,
-    # on condition that sign-up stays invite-only (ZEROLAG_SIGNUP_EMAILS).
+    # on condition that sign-up stays invite-only (ZEROLAG_ADMIN_EMAILS is required).
     # The API runs as a non-root user, so it joins the socket's group.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

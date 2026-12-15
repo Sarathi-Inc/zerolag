@@ -21,3 +21,11 @@ async def current_user(request: Request, db: Db) -> User:
     if user is None:
         raise HTTPException(status_code=401, detail="Not logged in")
     return user
+
+
+async def require_admin(request: Request, user: Annotated[User, Depends(current_user)]) -> User:
+    from zerolag.accounts.admin import is_admin
+
+    if not is_admin(user, request.app.state.settings):
+        raise HTTPException(status_code=403, detail="Only admins can do that.")
+    return user

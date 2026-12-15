@@ -33,7 +33,10 @@ def _conftest():
 _c = _conftest()
 FakeModel, FakeGateway, tool_use, wants = _c.FakeModel, _c.FakeGateway, _c.tool_use, _c.wants
 TERMINAL = ("succeeded", "failed", "cancelled", "stopped", "interrupted")
-CAP = "Today's spend limit for deployed agents ($12.00) is reached. It resets at 00:00 UTC."
+CAP = (
+    "Deployed agents have used their share of today's limit ($12.00). "
+    "It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
+)
 
 
 class Agent:

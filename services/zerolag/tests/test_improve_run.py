@@ -329,7 +329,7 @@ async def test_failed_candidate_build_fails_plainly(app, monkeypatch):
 
 
 async def test_cap_reached_fails_with_the_cap_sentence(app, monkeypatch):
-    cap = "You've reached today's spend limit of $1.00. It resets at 00:00 UTC."
+    cap = "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
     fr = FakeRuns({"a": True, "b": False, "c": True})
     judge = Judge(error=ModelError(cap))
     _c, oid, pid, v2, _fb, _j = await _setup(app, monkeypatch, fr, judge=judge)

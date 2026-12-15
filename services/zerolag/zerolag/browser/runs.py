@@ -262,6 +262,8 @@ def gateway_model_caller(
                 body = exc.body if isinstance(exc.body, dict) else {}
                 error = body.get("error") if isinstance(body.get("error"), dict) else body
                 sentence = error.get("message") if isinstance(error, dict) else None
+                # the public sentence: browser_status returns it to agents too; the Studio's
+                # browser routes add the contact
                 raise ModelError(sentence if isinstance(sentence, str) else CAP) from None
             raise ModelError() from None
         except anthropic.APIError:
@@ -684,8 +686,9 @@ async def _execute_login(
                     if token is None or user is None:
                         final = ("error", FAILED)
                         return
-                    if await spend_refusal(db, token, user, settings, _now()):
-                        final = ("error", CAP)
+                    refusal = await spend_refusal(db, token, user, settings, _now())
+                    if refusal is not None:
+                        final = ("error", refusal.sentence)  # public: see call()
                         return
         final = ("error", loop.OUT_OF_TIME)
     except asyncio.CancelledError:
@@ -802,8 +805,9 @@ async def _execute(app: FastAPI, run: _RunInfo, plaintext: str, handle: RunHandl
                 user = await db.get(User, run.owner_id)
                 if token is None or user is None:
                     return FAILED
-                if await spend_refusal(db, token, user, settings, _now()):
-                    return CAP
+                refusal = await spend_refusal(db, token, user, settings, _now())
+                if refusal is not None:
+                    return refusal.sentence  # public: see call()
             return None
 
         async def call_model(model: str, system: str, messages: list[dict], tools: list[dict]):

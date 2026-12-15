@@ -21,13 +21,13 @@ from typing import Any
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
-from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.employees import spec
 from zerolag.employees.cases import EmployeeCase
 from zerolag.employees.plan import EmployeePlan
 from zerolag.employees.prompt import system_prompt
 from zerolag.generate.cases import Judge, evaluate, owner_criteria
 from zerolag.generate.runner import CapReached, ScoreFn, _cap_message, _revoke_shielded
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.tokens import issue_token
 from zerolag.versions.judge import judge_check
 
@@ -40,7 +40,6 @@ CASE_TIMEOUT_S = 180
 TOKEN_NAME = "AI employee test run"
 TOO_MANY_TURNS = f"The AI employee didn't finish within {MAX_TURNS} steps."
 TOO_SLOW = "The AI employee didn't finish in time."
-_CAP_START = CAP_MESSAGE.split("{")[0]
 
 # (app, token plaintext) -> the model call. A seam: tests swap in a scripted model.
 model_caller: Callable[[Any, str], jobs.ModelCall] = jobs.gateway_model_caller
@@ -223,7 +222,7 @@ def _capped(app: Any, owner_id: str, call: jobs.ModelCall) -> jobs.ModelCall:
         try:
             return await call(*args, **kwargs)
         except jobs.ModelError as e:
-            if e.sentence.startswith(_CAP_START):
+            if is_limit_refusal(e.sentence):
                 raise CapReached(e.sentence) from None
             if (message := await _cap_message(app, owner_id)) is not None:
                 raise CapReached(message) from None

@@ -216,7 +216,7 @@ test("the daily cap during a turn is a plain message", async ({ page }) => {
   await emptyConversation(page);
   await send(page, "MOCK_CAP");
   // under the cap, a provider 429 reads as the generic error; either way, no crash
-  await expect(conversation(page).getByText(/spend limit|Something went wrong on my side/)).toBeVisible();
+  await expect(conversation(page).getByText(/spending limit|Something went wrong on my side/)).toBeVisible();
   await expect(chatBox(page)).toBeEnabled();
 });
 

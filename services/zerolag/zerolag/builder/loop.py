@@ -29,10 +29,9 @@ from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
 from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, is_employee, ui_message
 from zerolag.models_catalog.routing import resolve_model_name
-from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.proxy.limits import limit_message
 
 __all__ = [
-    "CAP_MESSAGE",
     "ERROR_MESSAGE",
     "GAVE_UP_MESSAGE",
     "PLAN_MESSAGE",
@@ -45,7 +44,6 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-CAP_MESSAGE = "You've reached today's spend limit of ${cap}. It resets at 00:00 UTC."
 ERROR_MESSAGE = "Something went wrong on my side — try again."
 GAVE_UP_MESSAGE = "I couldn't put the plan together — try rephrasing what you need."
 MAX_CALLS = 6
@@ -265,13 +263,12 @@ async def _run(
 
 
 async def _cap_message(app: FastAPI, db: AsyncSession, owner_id: str) -> str:
-    """The cap message when the daily cap is what refused the call; otherwise (a provider
-    rate limit passed through) the generic error. Never raises."""
+    """The spending refusal (with the admin contact) when a limit is what refused the call;
+    otherwise (a provider rate limit passed through) the generic error. Never raises."""
     try:
         user = await db.get(User, owner_id)
-        cap = effective_cap(user, app.state.settings) if user else None
-        if cap is not None and await spent_today(db, owner_id, datetime.now(UTC)) >= cap:
-            return CAP_MESSAGE.format(cap=f"{cap:.2f}")
+        if message := await limit_message(db, user, app.state.settings, datetime.now(UTC)):
+            return message
     except Exception:
         log.exception("could not check the daily cap for %s", owner_id)
     return ERROR_MESSAGE

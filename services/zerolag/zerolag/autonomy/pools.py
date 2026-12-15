@@ -17,7 +17,6 @@ from functools import partial
 from typing import Any
 
 from zerolag.assistant import runtime as jobs
-from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import replay
@@ -31,6 +30,7 @@ from zerolag.generate.runner import (
     run_cases,
 )
 from zerolag.improve.gate import READY_CORE, READY_HIDDEN
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.tokens import issue_token
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
@@ -200,7 +200,7 @@ async def write_pool_cases(
     except TimeoutError:
         raise PoolsFailed(WRITER_UNREACHED) from None
     except jobs.ModelError as e:
-        if e.sentence.startswith(CAP_MESSAGE.split("{")[0]):
+        if is_limit_refusal(e.sentence):
             raise CapReached(e.sentence) from None
         if (message := await _cap_message(app, owner_id)) is not None:
             raise CapReached(message) from None

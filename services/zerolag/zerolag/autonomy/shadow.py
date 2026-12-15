@@ -44,6 +44,7 @@ from zerolag.employees.spec import KIND
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.runner import CapReached, _cap_message
 from zerolag.improve import store as improve_store
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.versions import revert, runs
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import AgentVersion
@@ -309,7 +310,7 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
 
 
 async def _bad(db: AsyncSession, job: AssistantJob) -> bool:
-    if job.status == "error":
+    if job.status == "error" and not is_limit_refusal(job.error):
         return True
     down = await db.scalar(
         select(func.count())
