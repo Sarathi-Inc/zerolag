@@ -377,3 +377,43 @@ async def test_an_approved_knowledge_item_still_only_reaches_the_plans_bases(kru
         ).all()
     assert (item.status, item.error) == ("error", et.NOT_ITS_BASE)
     assert await _ingest_jobs(app) == 0
+
+
+async def test_only_the_knowledge_write_action_takes_the_knowledge_path(krunning):
+    """Another action under the `knowledge` slug is an ordinary item: the agent may not use
+    that app, so it fails and nothing is written."""
+    app = krunning
+    owner, _ = await _owner(app)
+    employee = await _employee(app, owner, KB_PLAN)
+    async with app.state.sessionmaker() as db:
+        approval = await svc.create(
+            db,
+            owner_id=owner,
+            agent_id=employee.project_id,
+            token_id=None,
+            summary="Something else",
+            items=[svc.ItemIn(svc.KNOWLEDGE_APP, "KNOWLEDGE_OTHER", "write", WRITE, "x")],
+            settings=app.state.settings,
+        )
+        await db.commit()
+    await _decide(app, owner, approval.id, approve=True)
+    await run_approved(app, approval.id)
+    async with app.state.sessionmaker() as db:
+        (item,) = (
+            await db.scalars(select(ApprovalItem).where(ApprovalItem.approval_id == approval.id))
+        ).all()
+    assert (item.status, item.error) == ("error", "This agent isn't allowed to use that app.")
+    assert await _ingest_jobs(app) == 0
+
+
+async def test_a_job_that_isnt_found_counts_as_outside(krunning):
+    """Fail closed: without its job row, a knowledge write asks first."""
+    app = krunning
+    owner, _ = await _owner(app)
+    employee = await _employee(app, owner, KB_PLAN)
+    ctx = jobs.JobContext(
+        app, "asj_none", owner, employee.chat_thread_id, employee.project_id, employee_spec.KIND
+    )
+    out = await et.knowledge_write(ctx, dict(WRITE))
+    assert out.result["result"]["status"] == "approval_required"
+    assert await _ingest_jobs(app) == 0

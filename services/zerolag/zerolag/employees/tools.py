@@ -519,10 +519,10 @@ async def _base_refusal(app: Any, owner_id: str, agent_id: str, base: str) -> st
 
 
 async def _outside(ctx: jobs.JobContext) -> bool:
+    """Whether the job is an outside task's. Fails closed: a job that isn't found counts."""
     async with ctx.app.state.sessionmaker() as db:
-        return bool(
-            await db.scalar(select(AssistantJob.outside).where(AssistantJob.id == ctx.job_id))
-        )
+        outside = await db.scalar(select(AssistantJob.outside).where(AssistantJob.id == ctx.job_id))
+    return outside is not False
 
 
 async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:

@@ -63,6 +63,9 @@ MSG_BAD_RISK = "That action's risk level isn't recognised."
 MSG_NO_KEY = "Approvals need ZEROLAG_SECRET_KEY set."
 MSG_BROWSER_NO_EDIT = "Browser steps can't be edited — approve or reject them as they are."
 MSG_BROWSER_NO_STANDING = "Browser steps can't be always allowed; each one needs your approval."
+MSG_KNOWLEDGE_NO_STANDING = (
+    "Knowledge saves from outside Zerolag can't be always allowed; each one needs your approval."
+)
 
 BROWSER_APP = "browser"
 # Zerolag's own knowledge (an outside task's knowledge write): not a Composio app; the
@@ -141,6 +144,15 @@ def item_screenshot(item: ApprovalItem, settings: Settings | None = None) -> byt
 
 def is_browser(item: ApprovalItem | ItemIn) -> bool:
     return item.app == BROWSER_APP
+
+
+def is_knowledge(item: ApprovalItem | ItemIn) -> bool:
+    """An outside task's knowledge write: run by the executor itself, never by an app."""
+    return item.app == KNOWLEDGE_APP and item.action == KNOWLEDGE_WRITE_ACTION
+
+
+# App slugs that are Zerolag's own: the tool gateway never runs or proposes them as apps.
+RESERVED_APPS = (BROWSER_APP, KNOWLEDGE_APP)
 
 
 def is_login_request(item: ApprovalItem | ItemIn) -> bool:
@@ -472,6 +484,8 @@ async def grant_standing(db: AsyncSession, owner_id: str, item_id: str) -> None:
         return
     if is_browser(item):
         raise ApprovalError(MSG_BROWSER_NO_STANDING)
+    if item.app == KNOWLEDGE_APP:
+        raise ApprovalError(MSG_KNOWLEDGE_NO_STANDING)
     if item.risk not in STANDING_RISKS:
         raise ApprovalError(MSG_NO_STANDING)
     if agent_id is None:

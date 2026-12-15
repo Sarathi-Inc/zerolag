@@ -413,6 +413,28 @@ async def test_standing_permission_needs_an_agent(sm, cfg):
             await svc.grant_standing(s, OWNER, item_id)
 
 
+async def test_knowledge_saves_cant_be_always_allowed(sm, cfg):
+    knowledge = ItemIn(
+        svc.KNOWLEDGE_APP,
+        svc.KNOWLEDGE_WRITE_ACTION,
+        "write",
+        {"base": "Clients", "title": "Acme", "text": "x"},
+        'Save "Acme" to Clients',
+    )
+    (item_id,) = await _items(sm, cfg, [knowledge])
+    async with sm() as s:
+        with pytest.raises(ApprovalError) as exc:
+            await svc.grant_standing(s, OWNER, item_id)
+    assert str(exc.value) == (
+        "Knowledge saves from outside Zerolag can't be always allowed; each one needs your "
+        "approval."
+    )
+    async with sm() as s:
+        assert not await svc.allowed_by_standing(
+            s, OWNER, AGENT, svc.KNOWLEDGE_APP, svc.KNOWLEDGE_WRITE_ACTION, "write"
+        )
+
+
 async def test_forget_agent(sm, cfg):
     (send_id,) = await _items(sm, cfg, [_send()])
     other = await _create(sm, cfg, [_send("x@y.co")], agent="agt_2")

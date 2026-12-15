@@ -113,7 +113,7 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
         item = await db.get(ApprovalItem, item_id)
         assert item is not None
         app_slug, action, risk = item.app, item.action, item.risk
-        knowledge = app_slug == approvals.KNOWLEDGE_APP
+        knowledge = approvals.is_knowledge(item)
         # The agent's app permission, as of now (dev tokens have no agent: unchanged).
         allowed = knowledge or (
             who.agent_id is None
