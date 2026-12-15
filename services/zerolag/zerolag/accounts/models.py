@@ -30,9 +30,23 @@ class User(Base):
     self_improvement_paused: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
     )
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    monthly_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
     # When memory upkeep last ran for this person.
     memory_upkept_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Invite(Base):
+    __tablename__ = "invites"
+
+    email: Mapped[str] = mapped_column(String, primary_key=True)
+    invited_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class LoginSession(Base):

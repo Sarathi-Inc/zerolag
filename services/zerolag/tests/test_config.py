@@ -42,3 +42,20 @@ def test_connection_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings(_env_file=None)
     assert s.composio_api_key.get_secret_value() == "ck"
     assert s.zerolag_secret_key.get_secret_value() == "sk"
+
+
+def test_founding_admins_are_normalised() -> None:
+    s = Settings(_env_file=None, admin_emails=" Aankit@Sarathi.ai , ,b@x.io")
+    assert s.founding_admins() == {"aankit@sarathi.ai", "b@x.io"}
+
+
+def test_contact_email_falls_back_to_first_founding_admin() -> None:
+    assert Settings(_env_file=None, admin_emails="a@x.io,b@x.io").contact_email() == "a@x.io"
+    s = Settings(_env_file=None, admin_emails="a@x.io", admin_contact_email="c@x.io")
+    assert s.contact_email() == "c@x.io"
+    assert Settings(_env_file=None).contact_email() is None
+
+
+def test_blank_monthly_default_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ZEROLAG_DEFAULT_MONTHLY_CAP_USD", "")
+    assert Settings(_env_file=None).default_monthly_cap_usd is None
