@@ -347,26 +347,43 @@ that never went live lose their files and image after 7 days. The loop's own eva
 
 ### Sharing an agent
 
-An owner can share an agent (not an AI employee) with up to 10 collaborators. Open the agent, click
+An owner can share an agent or an AI employee with up to 10 collaborators. Open the agent, click
 **Share**, then **Create invite link** and send the link. The link works once, expires in
 7 days and can be cancelled. A signed-in Zerolag user who opens it joins as a collaborator,
 and the agent appears under "Shared with me". A collaborator can **Leave**; the owner can
 remove anyone.
 
 - **Collaborators can** chat with the builder (each message shows who wrote it), approve the
-  plan and build, use Test, saved tests, the versions list, Activity, the feedback inbox and
+  plan and build (an AI employee's plan only the owner approves), use Test, saved tests, the versions list, Activity, the feedback inbox and
   improvements (start, retry, discard), and search the agent's attached knowledge.
 - **Only the owner can** deploy or undeploy, download the package, see the webhook secret,
   set autonomy, revert a version, approve an improvement, save a user's preference to a
   deployed agent's memory, add or remove knowledge or apps
   (a collaborator's builder turn can't add knowledge, apps or browser tools), and share.
 - **The owner pays** for everything on that agent: collaborators spend from the owner's daily limit
-  for now; a per-agent helper allowance comes in a later step. Collaborators aren't shown the
+  up to the helper allowance (below). Collaborators aren't shown the
   owner's account-wide spend, limit or contact, and the builder doesn't show them lists of the
   owner's other knowledge or apps from the owner's earlier turns.
 - **The owner stays in control.** Anything a collaborator changes (a version they built, a
-  saved test, feedback they accepted) always asks the owner before an automatic release.
-- AI employees can't be shared yet.
+  saved test, feedback they accepted) always asks the owner before an automatic release, and a
+  collaborator's change to an AI employee waits for the owner to approve it.
+
+**Sharing an AI employee (helper mode).** Collaborators test it in their own conversation
+(you can read it). The employee doesn't remember them there and saves nothing to memory.
+Anything in your apps, even reading, waits for your approval; the card says which collaborator
+was testing, and "Always allow" there only applies to your own runs. People ranking,
+attachment reading and Drive file reading aren't offered. Collaborators can change the
+employee's instructions and tools, but not add apps, knowledge or routines, and their change
+never goes live by itself: it waits for you (the agent shows "needs you") until you approve it.
+They see only their own feedback and saved tests made by collaborators (yours are hidden; they
+see pass or fail only). The employee's learned rules are part of the plan they see, and those
+rules may paraphrase your feedback. While the employee is paused, their new messages are
+refused (a test already running finishes). Their tests don't show on your Home, count as
+self-improvement evidence or use up your agents' share of the daily limit.
+
+**Helper allowance.** Collaborators may cause up to **$5/day per shared agent** by default. Set
+it in the Share dialog (0 to 1000; blank means the default). It counts the builder chat, tests,
+builds and test conversations collaborators cause; previews and improvements aren't counted.
 
 Known trade-offs: the Test tab's memory and previews are shared between the owner and
 collaborators (it is one agent), and collaborators' test sessions count toward the owner's

@@ -26,7 +26,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
-from zerolag.builder.client import builder_client
+from zerolag.builder.client import builder_client, helper_refusal
 from zerolag.builder.loop import ERROR_MESSAGE, _request_extras, _tool_result
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
@@ -286,12 +286,14 @@ async def start_build(
     actor: str = "owner",
     *,
     keep_status: bool = False,
+    actor_user_id: str | None = None,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
     `slots`, the build re-renders them on the current template and makes no builder
     model call. `actor`: who started it ("collaborator" for one of the agent's
-    collaborators), recorded on the version it makes. With `keep_status` (a change to a
+    collaborators), recorded on the version it makes; `actor_user_id`: that collaborator,
+    whose build's spend counts toward the agent's helper allowance. With `keep_status` (a change to a
     built agent) the project keeps its status, so the live version stays usable while the
     change builds."""
     plan = await db.scalar(
@@ -320,7 +322,7 @@ async def start_build(
         _running.discard(project.id)
         raise
     args = (app, project.id, build.id) if slots is None else (app, project.id, build.id, slots)
-    task = asyncio.create_task(run_build(*args, actor=actor))
+    task = asyncio.create_task(run_build(*args, actor=actor, actor_user_id=actor_user_id))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return build
@@ -439,6 +441,8 @@ class _State:
     last_failure: str | None = None  # the message if the build ends on the last report
     documents: bool | None = None  # whether the agent has ready documents (checked once)
     learned_rules: str = ""  # the live version's learned rules, kept by a plan build
+    # The collaborator who started the build: its spend counts toward the helper allowance.
+    actor_user_id: str | None = None
 
     def set(self, index: int, status: str) -> None:
         self.stages = copy.deepcopy(self.stages)
@@ -465,6 +469,7 @@ async def run_build(
     slots: dict[str, str] | None = None,
     candidate: bool = False,
     actor: str = "owner",
+    actor_user_id: str | None = None,
 ) -> None:
     """The background build. Never raises (except cancellation, after recording it). A
     candidate stores its files and outcome only: no version, no project status. `actor` is
@@ -474,6 +479,7 @@ async def run_build(
     deadline: asyncio.Timeout | None = None
     try:
         state = await _load(app, project_id, build_id)
+        state.actor_user_id = actor_user_id
         async with asyncio.timeout(build_timeout(state.prd.template)) as deadline:
             if slots is None:
                 await _generate(app, state)
@@ -725,7 +731,12 @@ async def _generate(app: FastAPI, state: _State) -> None:
         async with (
             app.state.sessionmaker() as db,
             builder_client(
-                app, db, state.owner_id, long_running=state.prd.template == "task"
+                app,
+                db,
+                state.owner_id,
+                long_running=state.prd.template == "task",
+                agent_id=state.project_id if state.actor_user_id is not None else None,
+                actor_user_id=state.actor_user_id,
             ) as client,
         ):
             for _ in range(MAX_CALLS):
@@ -772,8 +783,8 @@ async def _generate(app: FastAPI, state: _State) -> None:
                     )
                 else:  # an empty reply: ask again without an empty assistant turn
                     messages[-1] = _with_nudge(messages[-1])
-    except anthropic.RateLimitError:
-        raise _Stop(await _cap_or_error(app, state.owner_id)) from None
+    except anthropic.RateLimitError as exc:
+        raise _Stop(helper_refusal(exc) or await _cap_or_error(app, state.owner_id)) from None
     except anthropic.APIError:
         log.warning("build model call failed for build %s", state.build_id, exc_info=True)
         raise _Stop(ERROR_MESSAGE) from None
@@ -929,6 +940,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
             on_started,
             project_id=state.project_id,
             tools=list(state.prd.tools),
+            actor_user_id=state.actor_user_id,
         )
     except StartFailed as e:
         state.set(START, "failed")

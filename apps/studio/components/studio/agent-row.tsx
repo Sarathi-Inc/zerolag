@@ -270,11 +270,12 @@ export function SharedRosterRow({ project }: { project: SharedProject }) {
         href={`/agents/${project.id}`}
         className="flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-surface-muted/60 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset min-[900px]:px-5"
       >
-        <Avatar name={project.title} tone="deployed" />
+        <Avatar name={project.title} tone={project.isEmployee ? "employee" : "deployed"} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[14.5px] font-semibold text-text">{project.title}</span>
           <span className="block truncate text-[12.5px] text-ink-3">{`Shared by ${project.ownerEmail}`}</span>
         </span>
+        {project.isEmployee ? <EmployeeBadge /> : null}
         <ProjectStatusChip status={project.status} />
         <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
       </Link>

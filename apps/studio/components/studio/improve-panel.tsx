@@ -16,7 +16,7 @@ import {
   type Improvement,
   type LatestImprovement,
 } from "@/lib/data";
-import { inputPreview } from "@/components/studio/saved-tests";
+import { HIDDEN_CASE, inputPreview } from "@/components/studio/saved-tests";
 import { whoText } from "@/components/studio/project-feedback";
 import { Scorecard, warningsOf } from "@/components/studio/scorecard";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -222,8 +222,8 @@ function Results({ imp }: { imp: Improvement }) {
           {imp.results.map((r) => (
             <tr key={r.caseId} className={r.regression ? "bg-danger/10 text-danger" : "text-text"}>
               <td className="px-3 py-2">
-                <p>{inputPreview(r) || "(empty input)"}</p>
-                {r.failures.map((f, i) => (
+                <p>{r.hidden ? HIDDEN_CASE : inputPreview(r) || "(empty input)"}</p>
+                {(r.failures ?? []).map((f, i) => (
                   <p key={i} className={r.regression ? "text-danger" : "text-muted"}>
                     {f}
                   </p>

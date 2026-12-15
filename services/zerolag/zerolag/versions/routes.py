@@ -18,10 +18,10 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
 from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
-from zerolag.proxy.limits import for_collaborator
+from zerolag.proxy.limits import for_collaborator, json_for_collaborator
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of
+from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of, employee_helper
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
 from zerolag.versions import revert as reverting
@@ -186,7 +186,15 @@ async def list_cases(access: Agent, request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
     rows = await saved.list_rows(scope.db, project.id)
     try:
-        return {"cases": [_case_json(r, settings) for r in rows]}
+        if not await employee_helper(access):
+            return {"cases": [_case_json(r, settings) for r in rows]}
+        # Helper mode: the owner's cases may hold their conversations' data; only the
+        # collaborators' own are shown, and how many others there are.
+        shown = [r for r in rows if r.source == "collaborator"]
+        return {
+            "cases": [_case_json(r, settings) for r in shown],
+            "hiddenCount": len(rows) - len(shown),
+        }
     except ConnectionsError as e:
         raise _plain(e) from None
 
@@ -223,10 +231,12 @@ async def add_case(
         raise _plain(e) from None
 
 
-async def _saved_case(scope: OwnerScope, project: Project, case_id: str) -> SavedCase:
-    row = await scope.get(SavedCase, case_id)
+async def _saved_case(access: AgentAccess, project: Project, case_id: str) -> SavedCase:
+    row = await access.scope.get(SavedCase, case_id)
     if row.project_id != project.id:
         raise HTTPException(status_code=404, detail="Not found")
+    if row.source != "collaborator" and await employee_helper(access):
+        raise HTTPException(status_code=404, detail="Not found")  # helper mode: not theirs
     return row
 
 
@@ -242,7 +252,7 @@ async def edit_case(
     scope = access.scope
     db, settings = scope.db, request.app.state.settings
     project, plan = await _saved_project(access)
-    row = await _saved_case(scope, project, case_id)
+    row = await _saved_case(access, project, case_id)
     case = _checked(body, plan)
     await db.refresh(project, with_for_update=True)
     digest = saved.case_hash(case)
@@ -278,7 +288,7 @@ async def remove_case(case_id: str, access: Agent) -> Response:
     scope = access.scope
     db = scope.db
     project, _plan = await _saved_project(access)
-    row = await _saved_case(scope, project, case_id)
+    row = await _saved_case(access, project, case_id)
     await db.delete(row)
     await store.record_change(
         db,
@@ -342,13 +352,20 @@ async def start_run(
     except BaseException:
         runs.release(project.id)
         raise
-    runs.start(app, run.id, project.id, project.owner_id, build_id)
+    actor = access.user.id if access.role == "collaborator" else None  # counts as theirs
+    runs.start(app, run.id, project.id, project.owner_id, build_id, actor)
     return {"id": run.id}
 
 
 async def _run_json(
-    scope: OwnerScope, request: Request, run: CaseRun, collaborator: bool = False
+    scope: OwnerScope,
+    request: Request,
+    run: CaseRun,
+    collaborator: bool = False,
+    helper: bool = False,
 ) -> dict[str, Any]:
+    """`helper`: shown to a collaborator on an AI employee, who sees only pass or fail for
+    the cases they can't see (the owner's)."""
     if runs.end_if_interrupted(run):  # cut off by a restart: no run here owns it
         await scope.db.commit()
     results: list[Any] = []
@@ -358,6 +375,12 @@ async def _run_json(
             results = unseal(run.results_json, request.app.state.settings)
         except (ConnectionsError, ValueError):
             error = saved.UNREADABLE
+    if helper and isinstance(results, list):
+        results = saved.hide_results(
+            results, await saved.collaborator_case_ids(scope.db, run.project_id)
+        )
+    if collaborator:
+        results = json_for_collaborator(results)
     return {
         "id": run.id,
         "version": run.version_number,
@@ -381,7 +404,9 @@ async def get_latest_run(access: Agent, request: Request) -> dict[str, Any]:
     )
     if run is None:
         raise HTTPException(status_code=404, detail="No test runs yet for this agent.")
-    return await _run_json(scope, request, run, access.role == "collaborator")
+    return await _run_json(
+        scope, request, run, access.role == "collaborator", await employee_helper(access)
+    )
 
 
 @router.get("/{project_id}/cases/runs/{run_id}")
@@ -390,4 +415,6 @@ async def get_run(run_id: str, access: Agent, request: Request) -> dict[str, Any
     run = await scope.get(CaseRun, run_id)
     if run.project_id != project.id:
         raise HTTPException(status_code=404, detail="Not found")
-    return await _run_json(scope, request, run, access.role == "collaborator")
+    return await _run_json(
+        scope, request, run, access.role == "collaborator", await employee_helper(access)
+    )

@@ -18,9 +18,16 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import feedback as employee_feedback
 from zerolag.feedback import sorter, store, sync
 from zerolag.feedback.models import STATUSES, FeedbackItem
+from zerolag.proxy.limits import json_for_collaborator
 from zerolag.runtime import activity
-from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of
+from zerolag.sharing.access import (
+    Agent,
+    AgentAccess,
+    OwnerAgent,
+    actor_of,
+    employee_helper,
+    helper_job_ids,
+)
 from zerolag.versions import cases as saved
 
 router = APIRouter(prefix="/api/projects", tags=["feedback"])
@@ -52,6 +59,11 @@ async def rate_run(
     ):
         raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
     owner_id, pid = project.owner_id, project.id
+    # Helper mode: a collaborator rates only answers from their own test conversations.
+    if await employee_helper(access) and (
+        await db.scalar(helper_job_ids(access, body.run_id)) is None
+    ):
+        raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
     await db.commit()  # hold no connection while the agent answers
     correction = (body.correction or "").strip() or None
     if template == "employee":
@@ -116,7 +128,7 @@ async def rate_run(
         resort = body.rating == "down" and item.case_id is None
     await db.flush()
     await db.refresh(item)
-    out = store.item_json(item, settings)
+    out = _for(access, store.item_json(item, settings))
     await db.commit()
     if resort:
         sorter.start(app, item.id)
@@ -177,9 +189,23 @@ async def _inbox_project(access: AgentAccess) -> tuple[Project, dict[str, Any]]:
     return project, plan
 
 
-async def _item(scope: OwnerScope, project: Project, fid: str) -> FeedbackItem:
-    item = await scope.get(FeedbackItem, fid)
+async def _shown(access: AgentAccess) -> list[Any]:
+    """The inbox's items for this person: all the agent's, but for a collaborator on an AI
+    employee (helper mode) only those rating their own test conversations' answers; the
+    owner's ratings of their chats and routine runs are left out entirely."""
+    where: list[Any] = [FeedbackItem.project_id == access.project.id]
+    if await employee_helper(access):
+        where.append(FeedbackItem.run_id.in_(helper_job_ids(access)))
+    return where
+
+
+async def _item(access: AgentAccess, project: Project, fid: str) -> FeedbackItem:
+    item = await access.scope.get(FeedbackItem, fid)
     if item.project_id != project.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    if await employee_helper(access) and (
+        await access.scope.db.scalar(helper_job_ids(access, item.run_id)) is None
+    ):
         raise HTTPException(status_code=404, detail="Not found")
     return item
 
@@ -188,16 +214,22 @@ def _plain(e: ConnectionsError) -> HTTPException:
     return HTTPException(status_code=409, detail=str(e))
 
 
-def _out(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+def _for(access: AgentAccess, out: dict[str, Any]) -> dict[str, Any]:
+    """The item as `access` sees it: a collaborator never reads the owner's spending limit."""
+    return json_for_collaborator(out) if access.role == "collaborator" else out
+
+
+def _out(item: FeedbackItem, settings: Any, access: AgentAccess | None = None) -> dict[str, Any]:
     try:
-        return store.item_json(item, settings)
+        out = store.item_json(item, settings)
+        return _for(access, out) if access is not None else out
     except ConnectionsError as e:
         raise _plain(e) from None
 
 
-async def _finish(request: Request, scope: OwnerScope, item: FeedbackItem) -> dict[str, Any]:
+async def _finish(request: Request, access: AgentAccess, item: FeedbackItem) -> dict[str, Any]:
     """Commit, tell a caller's agent the new status, and answer with the item as it now is."""
-    app, db = request.app, scope.db
+    app, db = request.app, access.scope.db
     iid, caller = item.id, item.source == "caller"
     await db.commit()
     if caller:
@@ -205,7 +237,7 @@ async def _finish(request: Request, scope: OwnerScope, item: FeedbackItem) -> di
     fresh = await db.get(FeedbackItem, iid, populate_existing=True)
     if fresh is None:
         raise HTTPException(status_code=404, detail="Not found")
-    out = _out(fresh, app.state.settings)
+    out = _out(fresh, app.state.settings, access)
     await db.commit()
     return out
 
@@ -235,9 +267,10 @@ async def list_feedback(
     cursor: Annotated[str | None, Query(max_length=100)] = None,
 ) -> dict[str, Any]:
     scope = access.scope
-    project, _plan = await _inbox_project(access)
+    _project, _plan = await _inbox_project(access)
     db, settings = scope.db, request.app.state.settings
-    where = [FeedbackItem.project_id == project.id]
+    shown = await _shown(access)
+    where = list(shown)
     if status is not None:
         where.append(FeedbackItem.status == status)
     if label is not None:
@@ -262,15 +295,13 @@ async def list_feedback(
     rows = rows[:PAGE_MAX]
     counts = dict.fromkeys(STATUSES, 0)
     counted = await db.execute(
-        select(FeedbackItem.status, func.count())
-        .where(FeedbackItem.project_id == project.id)
-        .group_by(FeedbackItem.status)
+        select(FeedbackItem.status, func.count()).where(*shown).group_by(FeedbackItem.status)
     )
     counts.update({k: n for k, n in counted.all()})
     items, unreadable = [], 0
     for r in rows:
         try:
-            items.append(store.item_json(r, settings))
+            items.append(_for(access, store.item_json(r, settings)))
         except ConnectionsError:
             unreadable += 1  # sealed under another key: skipped, not a failure of the list
     last = rows[-1] if more else None
@@ -288,7 +319,7 @@ async def accept_feedback(
 ) -> dict[str, Any]:
     scope = access.scope
     project, plan = await _inbox_project(access)
-    item = await _item(scope, project, fid)
+    item = await _item(access, project, fid)
     db, settings = scope.db, request.app.state.settings
     if item.case_id is not None:
         raise HTTPException(status_code=409, detail=ALREADY_MADE)
@@ -309,29 +340,27 @@ async def accept_feedback(
             raise HTTPException(status_code=409, detail=str(e)) from None
     except ConnectionsError as e:
         raise _plain(e) from None
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)
 
 
 @router.post("/{project_id}/feedback/{fid}/dismiss")
 async def dismiss_feedback(
     fid: str, _user: CurrentUser, _json: Json, access: Agent, body: DismissBody, request: Request
 ) -> dict[str, Any]:
-    scope = access.scope
     project, _plan = await _inbox_project(access)
-    item = await _item(scope, project, fid)
+    item = await _item(access, project, fid)
     if item.status in VERSION_STATUSES:  # undone by discarding the proposal or reverting
         raise HTTPException(status_code=409, detail=IN_A_VERSION)
     store.set_status(item, "dismissed", (body.reason or "").strip() or None)
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)
 
 
 @router.post("/{project_id}/feedback/{fid}/label")
 async def relabel_feedback(
     fid: str, _user: CurrentUser, _json: Json, access: Agent, body: LabelBody, request: Request
 ) -> dict[str, Any]:
-    scope = access.scope
     project, _plan = await _inbox_project(access)
-    item = await _item(scope, project, fid)
+    item = await _item(access, project, fid)
     item.label, item.label_reason, item.duplicate_of = body.label, None, None
     if item.case_id is None:  # a case already added stays added; nothing is ever auto-added here
         status = {
@@ -340,7 +369,7 @@ async def relabel_feedback(
             "fix": "case_waiting" if item.draft_ciphertext is not None else "received",
         }.get(body.label, "received")
         store.set_status(item, status)
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)
 
 
 @router.post("/{project_id}/feedback/{fid}/sort")
@@ -349,7 +378,7 @@ async def sort_feedback(
 ) -> dict[str, Any]:
     scope = access.scope
     project, _plan = await _inbox_project(access)
-    item = await _item(scope, project, fid)
+    item = await _item(access, project, fid)
     if item.rating != "down":
         raise HTTPException(status_code=409, detail=UP_NOT_SORTED)
     if item.case_id is not None:
@@ -364,7 +393,7 @@ async def sort_feedback(
     fresh = await scope.db.get(FeedbackItem, fid, populate_existing=True)
     if fresh is None:
         raise HTTPException(status_code=404, detail="Not found")
-    return _out(fresh, request.app.state.settings)
+    return _out(fresh, request.app.state.settings, access)
 
 
 @router.post("/{project_id}/feedback/{fid}/save-preference")
@@ -376,8 +405,8 @@ async def save_preference(
     project, plan = await _inbox_project(access)
     if plan.get("template") == "employee":
         raise HTTPException(status_code=409, detail=EMPLOYEE_NO_PREFERENCE)
-    item = await _item(scope, project, fid)
+    item = await _item(access, project, fid)
     await sync.save_preference(request.app, scope.db, item)  # commits first; raises 409 or 502
-    item = await _item(scope, project, fid)
+    item = await _item(access, project, fid)
     item.status_note = SAVED_NOTE
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)

@@ -488,3 +488,26 @@ async def test_usage_today_reports_month(app, client, monkeypatch):
     assert body["month_spent_usd"] == "3.000000"
     assert body["limit_message"].startswith("You've reached your monthly spending limit of $3.00.")
     assert body["limit_message"].endswith(" To raise it, contact boss@x.io.")
+
+
+async def test_agent_spent_today_leaves_collaborators_tests_out(app):
+    """A collaborator's test of an AI employee counts toward the helper allowance, never the
+    owner's agents' share."""
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+    async with app.state.sessionmaker() as s:
+        user, employee = await _setup(s, email="share@example.com", purpose="employee")
+        helper = User(email="share-helper@example.com", password_hash="x")
+        s.add(helper)
+        await s.flush()
+        _, theirs = await tokens.issue_token(
+            s, user.id, "employee", "t2", agent_id="agt_1", actor_user_id=helper.id
+        )
+        s.add_all(
+            [
+                _event(user.id, employee.id, now, "1", agent_id="agt_1"),
+                _event(user.id, theirs.id, now, "2", agent_id="agt_1"),
+            ]
+        )
+        await s.commit()
+        assert await agent_spent_today(s, user.id, now) == Decimal("1.000000")
+        assert await spent_today(s, user.id, now) == Decimal("3.000000")

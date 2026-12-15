@@ -89,3 +89,5 @@ class PrdVersion(Base):
     data: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # "collaborator" when a collaborator's builder turn submitted it ("owner" or None: the owner)
+    submitted_by: Mapped[str | None] = mapped_column(String, default=None)

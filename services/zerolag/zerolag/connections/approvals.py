@@ -39,14 +39,23 @@ from zerolag.connections.provider import ConnectionProvider
 
 MAX_ITEMS = 50
 MAX_PENDING_PER_AGENT = 20
+# Collaborators' cards (their tests of an AI employee) wait in their own queue per agent: they
+# never take the owner's places, nor the owner theirs.
+MAX_HELPER_PENDING_PER_AGENT = 10
 MAX_ARGS_CHARS = 50_000
 RISKS = ("read", "write", "send", "delete", "pay")
 STANDING_RISKS = ("write", "send")
 
 MSG_WAITING = "Waiting for your approval in Zerolag."
+# What a collaborator testing an AI employee sees: only the owner answers approvals.
+MSG_WAITING_OWNER = "Waiting for the owner to approve."
 MSG_REJECTED = "You declined this action."
 MSG_EXPIRED = "That approval expired."
 MSG_TOO_MANY_PENDING = "This agent has too many approvals waiting."
+MSG_TOO_MANY_HELPER_PENDING = (
+    f"Collaborators have {MAX_HELPER_PENDING_PER_AGENT} actions waiting for the owner. "
+    "Try again later."
+)
 MSG_TOO_MANY_ITEMS = f"An approval can hold at most {MAX_ITEMS} actions."
 MSG_NO_ITEMS = "An approval needs at least one action."
 MSG_NOT_FOUND = "That approval wasn't found."
@@ -190,11 +199,14 @@ async def create(
     settings: Settings | None = None,
     now: datetime | None = None,
     expires_at: datetime | None = None,
+    requested_by: str | None = None,
 ) -> Approval:
     """A new pending approval, or the existing pending one for the same actions and args.
 
     `expires_at` overrides the TTL (a browser step expires at its run's deadline). Approvals
     with a browser step are never matched to an existing one: each run waits on its own.
+    `requested_by`: the collaborator whose test asked (None: the owner's own). It is part of
+    the match, so a collaborator's card and the owner's are never the same card.
     """
     if not items:
         raise ApprovalError(MSG_NO_ITEMS)
@@ -221,18 +233,29 @@ async def create(
     )
     if not any(_browser_step(i) for i in items):
         existing = await db.scalar(
-            select(Approval).where(live, Approval.dedupe_key == key).order_by(Approval.created_at)
+            select(Approval)
+            .where(
+                live,
+                Approval.dedupe_key == key,
+                Approval.requested_by.is_not_distinct_from(requested_by),
+            )
+            .order_by(Approval.created_at)
         )
         if existing is not None:
             return existing
-    waiting = await db.scalar(select(func.count()).select_from(Approval).where(live))
-    if (waiting or 0) >= MAX_PENDING_PER_AGENT:
+    helpers = requested_by is not None
+    queue = Approval.requested_by.is_not(None) if helpers else Approval.requested_by.is_(None)
+    waiting = await db.scalar(select(func.count()).select_from(Approval).where(live, queue))
+    if helpers and (waiting or 0) >= MAX_HELPER_PENDING_PER_AGENT:
+        raise ApprovalError(MSG_TOO_MANY_HELPER_PENDING)
+    if not helpers and (waiting or 0) >= MAX_PENDING_PER_AGENT:
         raise ApprovalError(MSG_TOO_MANY_PENDING)
 
     approval = Approval(
         owner_id=owner_id,
         agent_id=agent_id,
         token_id=token_id,
+        requested_by=requested_by,
         summary=summary,
         status="pending",
         dedupe_key=key,

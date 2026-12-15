@@ -19,17 +19,24 @@ import {
 } from "@/lib/assistant";
 import {
   CHAT_EMPTY,
+  HELPER_CHAT_NOTE,
+  HELPER_NEW_CONFIRM,
+  HELPER_THREAD_NOTE,
   OUTSIDE_THREAD_NOTE,
   ROUTINE_THREAD_NOTE,
   canMessage,
   dividerName,
   NEW_CONVERSATION_CONFIRM,
   getEmployee,
+  getHelperThread,
+  listHelperThreads,
   newConversation,
+  newHelperConversation,
   outsideHref,
   runAnchor,
   whenWords,
   type EmployeeSummary,
+  type HelperThreadRow,
   type Routine,
   type RoutineRun,
 } from "@/lib/employees";
@@ -50,14 +57,20 @@ export interface ThreadEntry {
   routine: boolean;
   /** an outside task's thread: "From outside · <key name>", shown under its label */
   from?: string;
+  /** a collaborator's test conversation (the owner reads it, never writes in it) */
+  helper?: boolean;
+  /** a collaborator's conversation: when it was last active, or "Ended" */
+  sub?: string;
 }
 
 /** The employee's threads: its chat first, then one per routine (those not yet opened are left
- *  out), then its recent tasks from outside, newest first. */
+ *  out), then its recent tasks from outside, newest first, then collaborators' test
+ *  conversations (the owner's view). */
 export function threadEntries(
   chatThreadId: string | null,
   routines: Pick<Routine, "name" | "thread_id">[],
   runs: Pick<RoutineRun, "thread_id" | "routine_name" | "outside" | "title">[] = [],
+  helpers: HelperThreadRow[] = [],
 ): ThreadEntry[] {
   const out: ThreadEntry[] = [];
   if (chatThreadId) out.push({ id: chatThreadId, label: "Chat", routine: false });
@@ -65,6 +78,9 @@ export function threadEntries(
   for (const r of runs)
     if (r.outside && !out.some((e) => e.id === r.thread_id))
       out.push({ id: r.thread_id, label: r.title || "Task", routine: false, from: r.routine_name });
+  for (const h of helpers)
+    if (!out.some((e) => e.id === h.threadId))
+      out.push({ id: h.threadId, label: h.helperEmail, routine: false, helper: true, sub: h.archived ? "Ended" : whenWords(h.updatedAt) });
   return out;
 }
 
@@ -79,10 +95,17 @@ export function EmployeeThreadList({
 }) {
   const routines = entries.filter((e) => e.routine);
   const outside = entries.filter((e) => e.from);
+  const helpers = entries.filter((e) => e.helper);
+  const href = (e: ThreadEntry) =>
+    e.from
+      ? outsideHref(projectId, e.id)
+      : e.helper
+        ? `/agents/${projectId}?${new URLSearchParams({ thread: e.id, helper: "1" }).toString()}`
+        : `/agents/${projectId}?thread=${encodeURIComponent(e.id)}`;
   const link = (e: ThreadEntry) => (
     <Link
       key={e.id}
-      href={e.from ? outsideHref(projectId, e.id) : `/agents/${projectId}?thread=${encodeURIComponent(e.id)}`}
+      href={href(e)}
       aria-current={e.id === current ? "page" : undefined}
       className={cn(
         "block truncate rounded-button px-3 py-2 text-[14px] text-text hover:bg-surface-muted",
@@ -90,12 +113,12 @@ export function EmployeeThreadList({
       )}
     >
       {e.label}
-      {e.from ? <span className="block truncate text-[12px] font-normal text-muted">{e.from}</span> : null}
+      {e.from || e.sub ? <span className="block truncate text-[12px] font-normal text-muted">{e.from ?? e.sub}</span> : null}
     </Link>
   );
   return (
     <nav aria-label="Threads" className="flex flex-col gap-1">
-      {entries.filter((e) => !e.routine && !e.from).map(link)}
+      {entries.filter((e) => !e.routine && !e.from && !e.helper).map(link)}
       {routines.length ? (
         <>
           <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">Routines</p>
@@ -106,6 +129,12 @@ export function EmployeeThreadList({
         <>
           <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">From outside</p>
           {outside.map(link)}
+        </>
+      ) : null}
+      {helpers.length ? (
+        <>
+          <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">Collaborators&apos; test conversations</p>
+          {helpers.map(link)}
         </>
       ) : null}
     </nav>
@@ -130,8 +159,19 @@ export function RoutineDivider({ name, at }: { name: string; at: string }) {
 export const threadOrigin = (isChat: boolean): RateTarget["from"] => (isChat ? "chat" : "routine");
 
 /** A thread's messages: each routine run under its divider, then its plan, progress, approvals and
- *  result, with thumbs under each finished job's final answer. */
-export function EmployeeMessages({ messages, highlight, rate }: { messages: Msg[]; highlight?: string | null; rate?: RateTarget }) {
+ *  result, with thumbs under each finished job's final answer. `ownerApproves`: a collaborator's
+ *  view, where approval cards show their own words (only the owner opens an approval). */
+export function EmployeeMessages({
+  messages,
+  highlight,
+  rate,
+  ownerApproves = false,
+}: {
+  messages: Msg[];
+  highlight?: string | null;
+  rate?: RateTarget;
+  ownerApproves?: boolean;
+}) {
   return (
     <>
       {messages.map((m) => {
@@ -142,7 +182,7 @@ export function EmployeeMessages({ messages, highlight, rate }: { messages: Msg[
             data-msg={m.id}
             className={cn(highlight === m.id && "rounded-card ring-2 ring-primary/40 ring-offset-4 ring-offset-background")}
           >
-            {name !== null ? <RoutineDivider name={name} at={m.created_at} /> : <MessageView msg={m} all={messages} rate={rate} />}
+            {name !== null ? <RoutineDivider name={name} at={m.created_at} /> : <MessageView msg={m} all={messages} rate={rate} ownerApproves={ownerApproves} />}
           </div>
         );
       })}
@@ -172,9 +212,76 @@ export function RoutineThreadFooter({
   );
 }
 
+/** A collaborator's view of a shared AI employee: their own test conversation, with New
+ *  conversation. Nothing here is remembered, and approvals wait for the owner. */
+export function HelperChatFrame({ projectId, threadId, onNew }: { projectId: string; threadId: string; onNew: () => void }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 text-[13px] text-muted">{HELPER_CHAT_NOTE}</p>
+        <Button variant="secondary" size="sm" onClick={onNew}>
+          New conversation
+        </Button>
+      </div>
+      <ThreadView key={threadId} projectId={projectId} threadId={threadId} isChat at={null} outside={false} ownerApproves />
+    </div>
+  );
+}
+
+/** Loads the collaborator's own conversation (made on first open) and starts new ones. */
+function HelperChat({ projectId }: { projectId: string }) {
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    getHelperThread(projectId).then(
+      (t) => live && setThreadId(t.threadId ?? t.id),
+      (e) => live && setError(errorMessage(e, "Your conversation couldn't load.")),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+
+  return (
+    <div className="flex w-full gap-6">
+      {error ? (
+        <p role="alert" className="text-[15px] text-danger">
+          {error}
+        </p>
+      ) : threadId ? (
+        <HelperChatFrame projectId={projectId} threadId={threadId} onNew={() => setAsking(true)} />
+      ) : (
+        <p role="status" className="text-[15px] text-muted">
+          Loading your conversation…
+        </p>
+      )}
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title="New conversation"
+        description={HELPER_NEW_CONFIRM}
+        confirmLabel="Start new conversation"
+        onConfirm={async () => {
+          try {
+            setThreadId(await newHelperConversation(projectId));
+          } catch (e) {
+            // the API's sentence (for example, a job is still running) is the message
+            toast(errorMessage(e));
+          }
+          setAsking(false);
+        }}
+      />
+    </div>
+  );
+}
+
 /**
  * The employee's chat (its default view): the chat thread plus one thread per routine in a
  * side list, like the Assistant's. `thread` and `at` come from the address (a run's link).
+ * A collaborator gets their own test conversation instead (helper mode).
  */
 export function EmployeeChat({
   projectId,
@@ -182,6 +289,7 @@ export function EmployeeChat({
   thread,
   at,
   outside = false,
+  collaborator = false,
 }: {
   projectId: string;
   employee: EmployeeSummary;
@@ -189,18 +297,39 @@ export function EmployeeChat({
   at: string | null;
   /** the thread is an outside task's (not in the side list): open it as named */
   outside?: boolean;
+  /** the reader is a collaborator: helper mode */
+  collaborator?: boolean;
+}) {
+  if (collaborator) return <HelperChat projectId={projectId} />;
+  return <OwnerChat projectId={projectId} employee={employee} thread={thread} at={at} outside={outside} />;
+}
+
+function OwnerChat({
+  projectId,
+  employee,
+  thread,
+  at,
+  outside,
+}: {
+  projectId: string;
+  employee: EmployeeSummary;
+  thread: string | null;
+  at: string | null;
+  outside: boolean;
 }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
+  const [helpers, setHelpers] = useState<HelperThreadRow[] | null>(null);
   // A new conversation replaces the chat thread until the employee list next loads.
   const [freshChat, setFreshChat] = useState<string | null>(null);
   const [asking, setAsking] = useState<"new" | "forget" | null>(null);
   const chatThreadId = freshChat ?? employee.chat_thread_id;
-  const entries = threadEntries(chatThreadId, routines ?? [], runs);
+  const entries = threadEntries(chatThreadId, routines ?? [], runs, helpers ?? []);
   // A run's link names its thread; once the routines are known, an unknown one opens the chat.
-  const known = !thread || outside || routines === null || entries.some((e) => e.id === thread);
+  const known = !thread || outside || routines === null || helpers === null || entries.some((e) => e.id === thread);
   const current = thread && known ? thread : chatThreadId;
   const isChat = canMessage(current, chatThreadId);
+  const helperThread = !!current && entries.some((e) => e.id === current && e.helper);
 
   useEffect(() => {
     let live = true;
@@ -212,10 +341,15 @@ export function EmployeeChat({
       },
       () => {},
     );
+    // collaborators' test conversations: read-only here (an empty list when it can't be read)
+    listHelperThreads(projectId).then(
+      (h) => live && setHelpers(h),
+      () => live && setHelpers([]),
+    );
     return () => {
       live = false;
     };
-  }, [employee.id]);
+  }, [employee.id, projectId]);
 
   return (
     <div className="flex w-full gap-6">
@@ -237,7 +371,15 @@ export function EmployeeChat({
           </div>
         ) : null}
         {current ? (
-          <ThreadView key={current} projectId={projectId} threadId={current} isChat={isChat} at={at} outside={outside} />
+          <ThreadView
+            key={current}
+            projectId={projectId}
+            threadId={current}
+            isChat={isChat}
+            at={at}
+            outside={outside}
+            note={helperThread ? HELPER_THREAD_NOTE : undefined}
+          />
         ) : (
           <p className="text-[15px] text-muted">{CHAT_EMPTY}</p>
         )}
@@ -286,12 +428,18 @@ function ThreadView({
   isChat,
   at,
   outside,
+  note,
+  ownerApproves = false,
 }: {
   projectId: string;
   threadId: string;
   isChat: boolean;
   at: string | null;
   outside: boolean;
+  /** a read-only thread's note in place of the composer (a collaborator's conversation) */
+  note?: string;
+  /** a collaborator's own conversation: approvals show their own words */
+  ownerApproves?: boolean;
 }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [job, setJob] = useState<Job | null>(null);
@@ -390,7 +538,7 @@ function ThreadView({
   }
 
   return (
-    <section aria-label={isChat ? "Chat" : "Routine runs"} className="flex min-w-0 flex-1 flex-col gap-4">
+    <section aria-label={isChat ? "Chat" : note ? "Test conversation" : "Routine runs"} className="flex min-w-0 flex-1 flex-col gap-4">
       <div ref={list} className="flex flex-col gap-3">
         {error ? (
           <p role="alert" className="text-[15px] text-danger">
@@ -399,10 +547,21 @@ function ThreadView({
         ) : null}
         {loaded && messages.length === 0 && !error ? (
           <p className="py-10 text-center text-[15px] text-muted">
-            {isChat ? CHAT_EMPTY : "This routine hasn't run yet. Use Run now on the Routines tab to try it."}
+            {ownerApproves
+              ? "Ask this AI employee to do something to test it."
+              : isChat
+                ? CHAT_EMPTY
+                : note
+                  ? "Nothing here yet."
+                  : "This routine hasn't run yet. Use Run now on the Routines tab to try it."}
           </p>
         ) : null}
-        <EmployeeMessages messages={messages} highlight={highlight} rate={{ projectId, from: threadOrigin(isChat), job }} />
+        <EmployeeMessages
+          messages={messages}
+          highlight={highlight}
+          rate={{ projectId, from: threadOrigin(isChat), job }}
+          ownerApproves={ownerApproves}
+        />
         {job?.status === "error" ? (
           <p role="alert" className="text-[15px] text-danger">
             {job.error || "That didn't work."}
@@ -420,7 +579,7 @@ function ThreadView({
             onStop={() => void stop()}
           />
         ) : (
-          <RoutineThreadFooter job={job} onStop={() => void stop()} note={outside ? OUTSIDE_THREAD_NOTE : undefined} />
+          <RoutineThreadFooter job={job} onStop={() => void stop()} note={outside ? OUTSIDE_THREAD_NOTE : note} />
         )}
       </div>
     </section>

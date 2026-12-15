@@ -26,7 +26,7 @@ from zerolag.builder.prd import (
 )
 from zerolag.connections.models import Connection
 from zerolag.employees.models import Employee
-from zerolag.employees.plan import EMPLOYEE
+from zerolag.employees.plan import EMPLOYEE, EmployeePlan
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder, name_key
 
@@ -43,7 +43,11 @@ STAYS_EMPLOYEE = (
 TYPE_STAYS = "To change what kind of agent this is, start a new agent."
 # A collaborator's turn (an agent shared with them) can't reach past the plan.
 OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge or apps."
-NO_SHARED_EMPLOYEE = "AI employees can't be shared yet."
+# A collaborator on an AI employee (helper mode) may change its role, instructions and
+# tools, but neither give it the owner's things nor touch its routines (they run unattended
+# on the owner's apps), nor turn a plain agent into an employee.
+EMPLOYEE_OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge, apps or routines."
+OWNER_MAKES_EMPLOYEES = "Only the agent's owner can turn it into an AI employee."
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -340,8 +344,49 @@ def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
     owners = (*APP_TOOLS, *BROWSER_TOOLS)  # the owner's apps and browser sessions
     if any(t in owners and t not in had_tools for t in prd.tools):
         return True
-    apps = {g.app for g in prd.employee.apps} if prd.employee else set()
+    apps = {g.app.strip().lower() for g in prd.employee.apps} if prd.employee else set()
     return not apps <= _plan_apps(previous)
+
+
+def _employee_owner_change(previous: dict[str, Any] | None, prd: Prd) -> bool:
+    """The new employee plan adds or changes what only the owner may: a routine (added,
+    removed or edited), a knowledge base (they attach the owner's company bases by name), an
+    app, or an app's actions widened. An unreadable previous plan counts (fails closed)."""
+    if prd.employee is None:
+        return False
+    try:
+        before = EmployeePlan.model_validate((previous or {}).get("employee") or {})
+    except ValidationError:
+        return True
+    if [r.model_dump() for r in prd.employee.routines] != [r.model_dump() for r in before.routines]:
+        return True
+    had_bases = {n.casefold() for n in before.knowledge_bases}
+    if any(n.casefold() not in had_bases for n in prd.employee.knowledge_bases):
+        return True
+    had_apps = {g.app.strip().lower(): g.actions for g in before.apps}
+    for grant in prd.employee.apps:
+        key = grant.app.strip().lower()
+        if key not in had_apps:
+            return True
+        allowed = had_apps[key]
+        if allowed is not None and (
+            grant.actions is None or not set(grant.actions) <= set(allowed)
+        ):
+            return True
+    return False
+
+
+def collaborator_refusal(previous: dict[str, Any] | None, prd: Prd, employee: bool) -> str | None:
+    """Why a collaborator may not make this plan (compared with `previous`), or None."""
+    if prd.template == EMPLOYEE and not employee:
+        return OWNER_MAKES_EMPLOYEES
+    if employee:
+        if _adds_owner_things(previous, prd) or _employee_owner_change(previous, prd):
+            return EMPLOYEE_OWNER_ADDS_ONLY
+        return None
+    if _adds_owner_things(previous, prd):
+        return OWNER_ADDS_ONLY
+    return None
 
 
 async def submit_prd(
@@ -368,10 +413,9 @@ async def submit_prd(
 
     previous = await latest_version(db, project.id)
     if collaborator:
-        if prd.template == EMPLOYEE:
-            return Outcome(NO_SHARED_EMPLOYEE, is_error=True)
-        if _adds_owner_things(previous.data if previous else None, prd):
-            return Outcome(OWNER_ADDS_ONLY, is_error=True)
+        refusal = collaborator_refusal(previous.data if previous else None, prd, employee)
+        if refusal is not None:
+            return Outcome(refusal, is_error=True)
     version = (previous.version if previous else 0) + 1
     changed = diff_fields(PrdView.model_validate(previous.data), prd) if previous else []
     tier = tier_for(prd, app.state.catalog, app.state.provider_keys)
@@ -384,6 +428,7 @@ async def submit_prd(
             owner_id=project.owner_id,
             version=version,
             data=view.model_dump(by_alias=True, mode="json"),
+            submitted_by="collaborator" if collaborator else "owner",
         )
     )
     if not built:
@@ -410,6 +455,24 @@ async def list_knowledge(
         only = _plan_knowledge(latest.data if latest else None)
     listed = await list_for_builder(db, project.owner_id, project.id, only)
     return Outcome(json.dumps(listed, ensure_ascii=False))
+
+
+async def unshared_names(db: AsyncSession, project: Project) -> list[str]:
+    """Names of the owner's company knowledge bases and connected apps that the latest plan
+    doesn't use: what a collaborator's copy of the conversation must not repeat."""
+    latest = await latest_version(db, project.id)
+    plan = latest.data if latest else None
+    used_kb = {name_key(n) for n in _plan_knowledge(plan)}
+    used_apps = _plan_apps(plan)
+    listed = await list_for_builder(db, project.owner_id, project.id, None)
+    names = [
+        b["name"]
+        for b in listed["company_knowledge"]
+        if isinstance(b.get("name"), str) and name_key(b["name"]) not in used_kb
+    ]
+    apps = await db.scalars(select(Connection.app).where(Connection.owner_id == project.owner_id))
+    names += [a for a in apps if a.strip().lower() not in used_apps]
+    return [n for n in dict.fromkeys(names) if n.strip()]
 
 
 async def list_connections(

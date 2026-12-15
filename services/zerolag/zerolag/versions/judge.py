@@ -117,16 +117,19 @@ async def ask_small_model(
     prompt: str,
     token_name: str,
     project_id: str | None = None,
+    actor_user_id: str | None = None,
 ) -> str | None:
     """One small-tier call at temperature 0 under a short-lived `judge` token (revoked after):
     the reply's text, or None when the model can't be reached. Raises `CapReached` when the
-    daily cap refuses the call."""
+    daily cap refuses the call. `actor_user_id`: the collaborator whose run it is."""
     try:
         model = small_model(app)
     except (NoModelForTier, TierDisabled):
         return None
     async with app.state.sessionmaker() as s:
-        plaintext, token = await issue_token(s, owner_id, "judge", token_name, agent_id=project_id)
+        plaintext, token = await issue_token(
+            s, owner_id, "judge", token_name, agent_id=project_id, actor_user_id=actor_user_id
+        )
         await s.commit()
         token_id = token.id
     try:
@@ -159,13 +162,20 @@ async def judge_check(
     case_input: Any,
     output: str,
     project_id: str | None = None,
+    actor_user_id: str | None = None,
 ) -> str | None:
     """None when the reply meets the rubric, else a plain failure sentence. Raises
     `CapReached` when the daily cap refuses the call."""
     verdict = UNREADABLE
     for _ in range(ASKS):  # an unreadable answer is asked once more
         text = await ask_small_model(
-            app, owner_id, SYSTEM, _prompt(rubric, case_input, output), "Test judge", project_id
+            app,
+            owner_id,
+            SYSTEM,
+            _prompt(rubric, case_input, output),
+            "Test judge",
+            project_id,
+            actor_user_id,
         )
         if text is None:
             return UNREACHABLE

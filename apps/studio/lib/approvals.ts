@@ -45,6 +45,8 @@ export interface Approval {
   remembers?: boolean;
   /** "From outside · <key name>" when an outside task's employee asked */
   source?: string | null;
+  /** the collaborator whose test of a shared AI employee asked for it; null for the owner's own */
+  requestedByEmail?: string | null;
 }
 
 export interface Decision {
@@ -262,6 +264,8 @@ export const isRunning = (a: Approval) =>
   (a.status === "approved" || a.status === "partly_approved") &&
   a.items.some((i) => i.selected && (i.status === "pending" || i.status === "running"));
 
+/** Who asked, when a collaborator's test asked for it. */
+export const askedWhile = (email: string) => `Asked while ${email} was testing`;
 /** The agent's own words, always shown after this so nobody mistakes them for fact. */
 export const agentSays = (text: string) => `The agent says: ${text}`;
 export const secondaryText = (a: Pick<Approval, "summary">, item?: Pick<ApprovalItem, "label">): string[] =>

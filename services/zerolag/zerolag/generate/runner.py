@@ -36,7 +36,7 @@ from zerolag.builder.client import BASE_URL
 from zerolag.builder.models import Project
 from zerolag.employees.plan import never_employee
 from zerolag.generate.cases import MAX_OUTPUT_CHARS, Case, Judge, evaluate, owner_criteria
-from zerolag.proxy.limits import limit_message
+from zerolag.proxy.limits import helper_refusal_in, limit_message, spend_refusal
 from zerolag.proxy.metering import Usage, cost_usd
 from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag.runtime.models import AgentRuntime
@@ -205,9 +205,11 @@ async def issue_preview_token(
     max_tool_calls: int | None = None,
     long_running: bool = False,
     expires_at: datetime | None = None,
+    actor_user_id: str | None = None,
 ) -> tuple[str, str]:
     """A case run's `preview` token, committed at once: (plaintext, token id). It counts
-    toward the build's project when `project_id` is the owner's."""
+    toward the build's project when `project_id` is the owner's; `actor_user_id` is the
+    collaborator who started the run."""
     async with app.state.sessionmaker() as s:
         agent_id = None
         if project_id is not None:  # so the build's test spend counts toward its project
@@ -224,6 +226,7 @@ async def issue_preview_token(
             max_tool_calls=max_tool_calls,
             long_running=long_running,
             expires_at=expires_at,
+            actor_user_id=actor_user_id,
         )
         await s.commit()
         return plaintext, row.id
@@ -252,6 +255,7 @@ async def run_cases(
     judge: JudgeFn | None = None,
     token_lifetime: timedelta | None = None,
     scorer: ScoreFn | None = None,
+    actor_user_id: str | None = None,
 ) -> list[CaseResult]:
     """Start the agent from `files`, check /health (then call `on_started`), run every case
     (a failure is rerun once; passing then marks it flaky) and call `on_case` after each.
@@ -272,6 +276,7 @@ async def run_cases(
             project_id,
             tools,
             expires_at=None if token_lifetime is None else datetime.now(UTC) + token_lifetime,
+            actor_user_id=actor_user_id,
         )
         tap = KnowledgeTap()
         async with httpx2.AsyncClient(
@@ -702,6 +707,8 @@ async def _attempt(
         raise SearchUnavailable()
     if result["status"] != "succeeded":
         error = result.get("error") or "The agent's run failed."
+        if CAP_STATUS_MARKER in error and (helper := helper_refusal_in(error)):
+            raise CapReached(helper)  # a collaborator's run used up the helper allowance
         if CAP_STATUS_MARKER in error and (message := await _cap_message(app, owner_id)):
             raise CapReached(message)
         return [error], result.get("output") or "", usage
@@ -746,12 +753,19 @@ async def _post(
     return r.json(), None
 
 
-async def _cap_message(app: FastAPI, owner_id: str) -> str | None:
+async def _cap_message(app: FastAPI, owner_id: str, token_id: str | None = None) -> str | None:
     """The spending refusal (with the admin contact) when a limit is what refused the call;
-    None for a provider rate limit passed through (that is a plain case failure)."""
+    None for a provider rate limit passed through (that is a plain case failure). With the
+    run's `token_id`, a used-up helper allowance (a collaborator's run) is that sentence."""
     async with app.state.sessionmaker() as s:
         user = await s.get(User, owner_id)
-        return await limit_message(s, user, app.state.settings, datetime.now(UTC))
+        now = datetime.now(UTC)
+        token = await s.get(ModelToken, token_id) if token_id is not None else None
+        if token is not None and user is not None:
+            refusal = await spend_refusal(s, token, user, app.state.settings, now)
+            if refusal is not None and refusal.code == "helper_limit":
+                return refusal.sentence
+        return await limit_message(s, user, app.state.settings, now)
 
 
 async def _revoke(app: FastAPI, token_id: str) -> None:

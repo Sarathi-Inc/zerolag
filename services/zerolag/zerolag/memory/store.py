@@ -888,7 +888,7 @@ async def propose_correction(
     if found is None:
         return None
     job, thread = found
-    if thread.private:
+    if thread.private or thread.helper_user_id is not None:  # nothing from a helper thread
         return None
     try:
         result = await save(

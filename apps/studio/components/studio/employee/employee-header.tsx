@@ -1,21 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { listProjects, type Agent, type ProjectAgent, type ProjectSummary } from "@/lib/data";
-import { PAUSED_BANNER, type EmployeeSummary } from "@/lib/employees";
+import { isCollaborator, listProjects, listSharedProjects, type Agent, type ProjectAgent, type ProjectSummary } from "@/lib/data";
+import { pausedBannerText, type EmployeeSummary } from "@/lib/employees";
 import { testsPass, testsText, versionText } from "@/lib/roster";
 import { cn } from "@/lib/utils";
-import { AgentTitle, BackToAgents } from "@/components/studio/agent-header";
+import { AgentTitle, BackToAgents, SharingActions, useLeave } from "@/components/studio/agent-header";
+import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { ShareDialog } from "@/components/studio/share-dialog";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Avatar, EmployeeBadge } from "@/components/studio/agent-row";
 
-/** Shown under the header while the employee is paused. */
-export function PausedBanner({ paused }: { paused: boolean }) {
+/** Shown under the header while the employee is paused (a collaborator can't test it then). */
+export function PausedBanner({ paused, collaborator = false }: { paused: boolean; collaborator?: boolean }) {
   if (!paused) return null;
   return (
     <p role="status" className="rounded-card border border-border bg-surface-muted px-4 py-3 text-[15px] text-text">
-      {PAUSED_BANNER}
+      {pausedBannerText(collaborator)}
     </p>
   );
 }
@@ -67,41 +69,47 @@ export function NumberChips({ learningHref, numbers }: { learningHref: string; n
   );
 }
 
-/** The header of an AI employee's workspace: avatar, name, role line, status and its numbers.
- *  Pause/Resume and Change live in its Role tab. */
+/** The header of an AI employee's workspace: avatar, name, role line, status and its numbers,
+ *  with its sharing actions. Pause/Resume and Change live in its Role tab. */
 export function EmployeeHeaderView({
   agent,
   project,
   employee,
   numbers,
+  actions,
 }: {
-  agent: Agent;
+  agent: Pick<Agent, "name" | "description">;
   project: ProjectAgent;
   employee: EmployeeSummary;
   numbers: HeaderNumbers | null;
+  /** Share for the owner; who shared it and Leave for a collaborator */
+  actions?: ReactNode;
 }) {
   const paused = employee.status === "paused";
   const name = employee.name || agent.name;
   return (
     <div className="flex flex-col gap-4">
-      <header className="flex min-w-0 items-start gap-3">
-        <BackToAgents />
-        <Avatar name={name} tone="employee" size="lg" />
-        <AgentTitle
-          name={name}
-          chip={
-            <span className="hidden shrink-0 items-center gap-2 sm:flex">
-              <EmployeeBadge />
-            </span>
-          }
-          description={project.draft.prd?.employee?.role.goals[0] ?? agent.description}
-        />
+      <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          <BackToAgents />
+          <Avatar name={name} tone="employee" size="lg" />
+          <AgentTitle
+            name={name}
+            chip={
+              <span className="hidden shrink-0 items-center gap-2 sm:flex">
+                <EmployeeBadge />
+              </span>
+            }
+            description={project.draft.prd?.employee?.role.goals[0] ?? agent.description}
+          />
+        </div>
+        {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2 pl-12 lg:pl-0">{actions}</div> : null}
       </header>
       <div className="flex flex-wrap items-center gap-2 pl-12 sm:pl-[116px]">
         <StatusChip status={paused ? "paused" : "active"} />
         <NumberChips learningHref={`/agents/${project.draft.id}/learning`} numbers={numbers} />
       </div>
-      <PausedBanner paused={paused} />
+      <PausedBanner paused={paused} collaborator={isCollaborator(project.draft)} />
     </div>
   );
 }
@@ -116,17 +124,46 @@ export function EmployeeHeader({
   employee: EmployeeSummary;
 }) {
   const [numbers, setNumbers] = useState<HeaderNumbers | null>(null);
+  const [sharing, setSharing] = useState(false);
   const id = project.draft.id;
-  // re-read when the layout refreshes the project (an approval or a revert changes the numbers)
+  const access = project.draft.access;
+  const collaborator = isCollaborator(project.draft);
+  const name = employee.name || agent.name;
+  const { leaving, setLeaving, leave } = useLeave(id, name);
+  // re-read when the layout refreshes the project (an approval or a revert changes the numbers);
+  // a collaborator finds it among the agents shared with them
   useEffect(() => {
     let live = true;
-    listProjects().then(
+    (collaborator ? listSharedProjects() : listProjects()).then(
       (all) => live && setNumbers(all.find((p) => p.id === id) ?? null),
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [id, project]);
-  return <EmployeeHeaderView agent={agent} project={project} employee={employee} numbers={numbers} />;
+  }, [id, project, collaborator]);
+  return (
+    <>
+      <EmployeeHeaderView
+        agent={agent}
+        project={project}
+        employee={employee}
+        numbers={numbers}
+        actions={<SharingActions access={access} onShare={() => setSharing(true)} onLeave={() => setLeaving(true)} />}
+      />
+      {collaborator ? (
+        <ConfirmDialog
+          open={leaving}
+          onOpenChange={setLeaving}
+          title={`Leave ${name}?`}
+          description="You'll no longer see or test this AI employee. Its owner can invite you again."
+          confirmLabel="Leave"
+          destructive
+          onConfirm={leave}
+        />
+      ) : (
+        <ShareDialog projectId={id} title={name} open={sharing} onOpenChange={setSharing} employee />
+      )}
+    </>
+  );
 }

@@ -27,7 +27,7 @@ from sqlalchemy import func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.assistant import runtime as jobs
-from zerolag.assistant.models import AssistantJob
+from zerolag.assistant.models import AssistantJob, on_helper_thread
 from zerolag.autonomy import budget, history
 from zerolag.autonomy import store as autonomy_store
 from zerolag.autonomy import watch as watching
@@ -199,6 +199,7 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
                         AssistantJob.kind == KIND,
                         AssistantJob.status == "done",
                         AssistantJob.ended_at > watch.started_at,
+                        ~on_helper_thread(),  # a collaborator's tests aren't real traffic
                         or_(
                             AssistantJob.version_number == p,
                             AssistantJob.version_number.is_(None),
@@ -342,6 +343,7 @@ async def advance_canary(app: Any, watch_id: str, now: datetime) -> None:
                     AssistantJob.kind == KIND,
                     AssistantJob.created_at >= watch.started_at,
                     or_(AssistantJob.version_number == n, AssistantJob.version_number.is_(None)),
+                    ~on_helper_thread(),
                 )
                 .order_by(AssistantJob.created_at, AssistantJob.id)
                 .limit(CANARY_JOBS)

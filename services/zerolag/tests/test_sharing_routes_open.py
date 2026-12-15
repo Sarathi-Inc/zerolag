@@ -81,7 +81,7 @@ async def _shared(app):
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=IDS)
-async def test_collaborator_gets_what_the_owner_gets(app, upstream_mock, method, path, body):
+async def test_collaborator_gets_what_the_owner_gets(app, kdb, upstream_mock, method, path, body):
     Script(upstream_mock)  # a builder turn answers "done"
     owner, _oid, helper, _hid, pid = await _shared(app)
     url = f"/api/projects/{pid}{path}"
@@ -102,7 +102,7 @@ async def test_stranger_still_404(app, upstream_mock, method, path, body):
     assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
 
 
-async def test_builder_turn_cost_lands_on_owner(app, upstream_mock):
+async def test_builder_turn_cost_lands_on_owner(app, kdb, upstream_mock):
     Script(upstream_mock, _msg([tool("ask_question", QUESTION)]))
     _owner, oid, helper, _hid, pid = await _shared(app)
     r = await helper.post(f"/api/projects/{pid}/messages", json={"text": "An FAQ bot"})
@@ -112,7 +112,7 @@ async def test_builder_turn_cost_lands_on_owner(app, upstream_mock):
     assert events and all(ev.owner_id == oid for ev in events)
 
 
-async def test_collaborator_sees_only_this_agents_usage(app, upstream_mock):
+async def test_collaborator_sees_only_this_agents_usage(app, kdb, upstream_mock):
     Script(upstream_mock, _msg([tool("ask_question", QUESTION)]))
     owner, _oid, helper, _hid, pid = await _shared(app)
     r = await helper.post(f"/api/projects/{pid}/messages", json={"text": "x"})
@@ -168,7 +168,10 @@ async def test_collaborator_cannot_approve_an_employee_plan(app):
     _owner, oid, helper, _hid, pid = await _shared(app)
     await _plan(app, pid, employee_prd(), oid)
     r = await helper.post(f"/api/projects/{pid}/approve", json={})
-    assert (r.status_code, r.json()) == (403, {"detail": "AI employees can't be shared yet."})
+    assert (r.status_code, r.json()) == (
+        403,
+        {"detail": "Only the agent's owner can turn it into an AI employee."},
+    )
     async with app.state.sessionmaker() as s:
         assert (await s.scalar(select(Employee).where(Employee.project_id == pid))) is None
         assert (await s.get(Project, pid)).status == "prd"
@@ -180,14 +183,13 @@ async def test_collaborator_cannot_approve_an_employee_plan(app):
         assert latest.approved_at is None
 
 
-async def test_collaborator_loses_an_agent_that_became_an_employee(app):
+async def test_collaborator_keeps_an_agent_that_became_an_employee(app):
+    """Helper mode: an agent the owner turns into an AI employee stays shared."""
     owner, oid, helper, _hid, pid = await _shared(app)
-    assert (await helper.get(f"/api/projects/{pid}")).status_code == 200
     async with app.state.sessionmaker() as s:
         s.add(Employee(project_id=pid, owner_id=oid, prd_version=1))
         await s.commit()
-    r = await helper.get(f"/api/projects/{pid}")
-    assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
+    assert (await helper.get(f"/api/projects/{pid}")).status_code == 200
     assert (await owner.get(f"/api/projects/{pid}")).status_code == 200
 
 
@@ -305,7 +307,7 @@ async def test_collaborator_cannot_add_the_owners_knowledge_or_apps(kdb, plan):
 async def test_collaborator_cannot_submit_an_employee_plan(kdb):
     await _tooled(kdb, KNOWS_HR)
     out = await _tool(kdb, "submit_prd", employee_prd(), collaborator=True)
-    assert out.is_error and out.result == "AI employees can't be shared yet."
+    assert out.is_error and out.result == "Only the agent's owner can turn it into an AI employee."
 
 
 async def test_collaborator_can_keep_the_plans_knowledge(kdb, app):
@@ -361,6 +363,44 @@ async def test_collaborator_turn_hides_the_owners_earlier_lists(app, kdb, upstre
     async with app.state.sessionmaker() as s:
         stored = json.dumps((await s.get(Project, pid)).transcript)
     assert "Secret ledger" in stored and "hubspot" in stored
+
+
+async def test_collaborator_turn_hides_unused_names_in_earlier_replies(app, kdb, upstream_mock):
+    """Names of the owner's knowledge bases and apps in an earlier assistant reply, that the
+    plan doesn't use, read "[not shared]" in a collaborator's copy; the stored text keeps them."""
+    script = Script(
+        upstream_mock,
+        _msg(
+            [{"type": "text", "text": "You have Secret Ledger and HubSpot, and HR Policies."}],
+            "end_turn",
+        ),
+        _msg([{"type": "text", "text": "Done."}], "end_turn"),
+    )
+    owner, oid, helper, _hid, pid = await _shared(app)
+    async with app.state.sessionmaker() as s:
+        s.add(KnowledgeBase(id=new_id("kb"), account_id=oid, name="Secret ledger", level="company"))
+        s.add(KnowledgeBase(id=new_id("kb"), account_id=oid, name="HR Policies", level="company"))
+        s.add(Connection(owner_id=oid, provider="composio", app="hubspot", status="active"))
+        plan = (await s.scalars(select(PrdVersion).where(PrdVersion.project_id == pid))).first()
+        plan.data = {
+            **plan.data,
+            "knowledge": {
+                "purpose": "Answers from HR documents.",
+                "ownDocuments": False,
+                "companyKnowledge": ["HR Policies"],
+            },
+        }
+        await s.commit()
+    r = await owner.post(f"/api/projects/{pid}/messages", json={"text": "What do I have?"})
+    assert r.status_code == 200, r.text
+    r = await helper.post(f"/api/projects/{pid}/messages", json={"text": "And now?"})
+    assert r.status_code == 200, r.text
+    seen = json.dumps(script.bodies[1]["messages"])
+    assert "Secret Ledger" not in seen and "HubSpot" not in seen
+    assert "[not shared] and [not shared], and HR Policies." in seen  # the plan's base stays
+    async with app.state.sessionmaker() as s:
+        stored = json.dumps((await s.get(Project, pid)).transcript)
+    assert "Secret Ledger and HubSpot" in stored
 
 
 # --- the remaining agent routes: learning, knowledge, deploy and autonomy -------------------
@@ -426,11 +466,12 @@ OWNER_ONLY = [
 SHARING = [
     ("POST", "/api/projects/{pid}/invite-links", {}),
     ("GET", "/api/projects/{pid}/sharing", None),
+    ("PUT", "/api/projects/{pid}/sharing/allowance", {"helperAllowanceUsd": "1.00"}),
     ("DELETE", "/api/projects/{pid}/invite-links/lnk_x", None),
     ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
 ]
 # Never shared: the agent's app permissions key on the signed-in person (the owner's apps),
-# and an AI employee's outside access (employees can't be shared yet).
+# and an AI employee's outside access (owner-only in helper mode).
 OUTSIDE = [
     ("GET", "/api/employees/{pid}/outside", None),
     ("POST", "/api/employees/{pid}/outside/enable", {}),
@@ -438,6 +479,13 @@ OUTSIDE = [
     ("POST", "/api/employees/{pid}/outside/keys", {"name": "Helper's key"}),
     ("DELETE", "/api/employees/{pid}/outside/keys/key_x", None),
     ("POST", "/api/employees/{pid}/outside/webhook-secret", {}),
+]
+# Helper mode (tested in test_helper_threads.py): the collaborator's own test conversation,
+# and the owner's list of them.
+HELPER = [
+    ("GET", "/api/employees/{pid}/helper-thread", None),
+    ("POST", "/api/employees/{pid}/helper-thread/new", {}),
+    ("GET", "/api/employees/{pid}/helper-threads", None),
 ]
 NOT_SHARED = [
     ("GET", "/api/agents/{pid}/permissions", None),
@@ -579,8 +627,8 @@ async def test_agent_app_permissions_stay_the_owners(app, kdb, _key, method, pat
 
 @pytest.mark.parametrize(("method", "path", "body"), OUTSIDE, ids=_ids(OUTSIDE))
 async def test_employee_outside_access_stays_the_owners(app, kdb, _key, method, path, body):
-    """Even with a collaborator row on an employee's project (which sharing never makes), the
-    outside-access routes answer "not found" and change nothing."""
+    """A collaborator on an employee's project (helper mode): the outside-access routes
+    answer "not found" and change nothing."""
     from test_route_sweep import _create_outside
 
     from zerolag.employees.models import Employee
@@ -665,7 +713,7 @@ async def test_every_agent_route_is_classified(app):
     }
     seed = {k: f"x_{k}" for k in ("pid", "case", "fid", "iid", "run", "kb")}
     classified = {_resolve(app, m, f"/api/projects/p1{p}") for m, p, _ in ROUTES}
-    for listed in (ALLOWED, OWNER_ONLY, SHARING, NOT_SHARED):
+    for listed in (ALLOWED, OWNER_ONLY, SHARING, NOT_SHARED, HELPER):
         classified |= {_resolve(app, m, _fill(p, seed)) for m, p, _ in listed}
     unclassified = sorted(agent_routes - classified)
     assert not unclassified, f"classify these for collaborators: {unclassified}"

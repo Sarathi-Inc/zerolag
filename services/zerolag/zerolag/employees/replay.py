@@ -240,10 +240,12 @@ async def replay_cases(
     cases: list[dict],
     lifetime: timedelta,
     scorer: ScoreFn | None = None,
+    actor_user_id: str | None = None,
 ) -> list[ReplayResult]:
     """Replay `cases` one at a time under one `preview` token that lives `lifetime`, revoked
     at the end, scoring each answer when a `scorer` is given. Raises `CapReached` when the
-    daily cap refuses a call."""
+    daily cap refuses a call. `actor_user_id`: the collaborator who started the run (its
+    spend counts toward the agent's helper allowance)."""
     async with app.state.sessionmaker() as s:
         plaintext, token = await issue_token(
             s,
@@ -254,12 +256,21 @@ async def replay_cases(
             tools=[],  # it may call no tool: a replay never runs one
             long_running=True,
             expires_at=datetime.now(UTC) + lifetime,
+            actor_user_id=actor_user_id,
         )
         await s.commit()
         token_id = token.id
 
     async def judge(rubric: str, case_input: str, output: str) -> str | None:
-        return await judge_check(app, owner_id, rubric, case_input, output, project_id=project_id)
+        return await judge_check(
+            app,
+            owner_id,
+            rubric,
+            case_input,
+            output,
+            project_id=project_id,
+            actor_user_id=actor_user_id,
+        )
 
     try:
         call = _capped(app, owner_id, model_caller(app, plaintext))

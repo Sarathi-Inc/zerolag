@@ -20,7 +20,7 @@ import {
 } from "@/lib/data";
 import { SharePanel, expiresText } from "@/components/studio/share-dialog";
 import { InviteView } from "@/components/studio/invite-view";
-import { SharingActions } from "@/components/studio/agent-header";
+import { ConversationSharing, SharingActions } from "@/components/studio/agent-header";
 import { SharedRosterRow } from "@/components/studio/agent-row";
 import { OwnerOnly, OWNER_ONLY_DEPLOY } from "@/components/studio/owner-only";
 import { ChangesList, changeLineText } from "@/components/studio/project-changes";
@@ -76,6 +76,10 @@ const imp0 = {
 const sharing: Sharing = {
   collaborators: [{ userId: "usr_2", email: "bo@example.com", addedAt: "2026-12-14T10:00:00Z" }],
   links: [{ id: "lnk_1", createdAt: "2026-12-15T10:00:00Z", expiresAt: "2026-12-22T10:00:00Z" }],
+  helperAllowanceUsd: "5.00",
+  helperAllowanceIsDefault: true,
+  helperAllowanceDefaultUsd: "5.00",
+  helpersSpentTodayUsd: "0.00",
 };
 
 describe("sharing data", () => {
@@ -197,7 +201,6 @@ describe("Invite page", () => {
     ["expired", "This invite link has expired."],
     ["used", "This invite link has already been used."],
     ["cancelled", "This invite link was cancelled."],
-    ["employee", "AI employees can't be shared yet."],
     ["full", "This agent already has 10 collaborators."],
   ] as const)("shows the %s sentence without Join", (state, message) => {
     const dead = state === "expired" || state === "used" || state === "cancelled";
@@ -236,14 +239,35 @@ describe("Agent header sharing", () => {
   });
 });
 
+describe("Builder conversation sharing", () => {
+  it("shows who shared it and Leave to a collaborator", () => {
+    const h = render(ConversationSharing, { access: { role: "collaborator", ownerEmail: "ana@example.com" }, onLeave: noop });
+    expect(h).toContain("Shared by ana@example.com");
+    expect(h).toContain("Leave");
+  });
+
+  it("shows the owner nothing", () => {
+    const h = render(ConversationSharing, { access: { role: "owner", ownerEmail: "ana@example.com" }, onLeave: noop });
+    expect(h).toBe("");
+  });
+});
+
 describe("Shared with me", () => {
   it("shows the agent and its owner", () => {
     const h = render(SharedRosterRow, {
-      project: { id: "prj_9", title: "Order helper", status: "ready", updatedAt: "2026-12-15T10:00:00Z", messageCount: 3, ownerEmail: "ana@example.com" },
+      project: { id: "prj_9", title: "Order helper", status: "ready", updatedAt: "2026-12-15T10:00:00Z", messageCount: 3, ownerEmail: "ana@example.com", isEmployee: false },
     });
     expect(h).toContain("Order helper");
+    expect(h).not.toContain("AI employee");
     expect(h).toContain("Shared by ana@example.com");
     expect(h).toContain('href="/agents/prj_9"');
+  });
+
+  it("marks a shared AI employee", () => {
+    const h = render(SharedRosterRow, {
+      project: { id: "prj_8", title: "Ops helper", status: "ready", updatedAt: "2026-12-15T10:00:00Z", messageCount: 3, ownerEmail: "ana@example.com", isEmployee: true },
+    });
+    expect(h).toContain("AI employee");
   });
 });
 

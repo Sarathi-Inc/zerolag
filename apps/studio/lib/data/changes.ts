@@ -79,12 +79,15 @@ export interface SavedCase {
   updatedAt: string;
 }
 
+/** A result row. A collaborator gets the owner's tests' rows cut to pass or fail (`hidden`):
+ *  no input, no failures. */
 export interface CaseResultRow {
   index: number;
-  input: string | { role: string; content: string }[];
+  input?: string | { role: string; content: string }[];
   passed: boolean;
-  flaky: boolean;
-  failures: string[];
+  flaky?: boolean;
+  failures?: string[];
+  hidden?: boolean;
   needs_documents?: boolean;
   caseId?: string | null;
 }
@@ -106,8 +109,14 @@ export const getChanges = (id: string) => api<Changes>(`${base(id)}/changes`);
 export const revertToVersion = (id: string, version: number) =>
   api<Changes>(`${base(id)}/changes/revert`, { method: "POST", body: { version } });
 
+/** The saved tests, and (for a collaborator on an AI employee) how many of the owner's aren't shown. */
+export async function listSavedCases(id: string): Promise<{ cases: SavedCase[]; hiddenCount: number }> {
+  const r = await api<{ cases: SavedCase[]; hiddenCount?: number }>(`${base(id)}/cases`);
+  return { cases: r.cases, hiddenCount: r.hiddenCount ?? 0 };
+}
+
 export async function listCases(id: string): Promise<SavedCase[]> {
-  return (await api<{ cases: SavedCase[] }>(`${base(id)}/cases`)).cases;
+  return (await listSavedCases(id)).cases;
 }
 
 export const addCase = (id: string, c: unknown) => api<SavedCase>(`${base(id)}/cases`, { method: "POST", body: { case: c } });

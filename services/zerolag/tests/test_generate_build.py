@@ -716,7 +716,15 @@ async def test_starting_stage_completes_when_health_passes(app, upstream_mock, m
     """The "Starting the agent" stage is done once /health answers, not at the first case."""
 
     async def started_then_capped(
-        app, owner_id, files, cases, on_case, on_started=None, project_id=None, tools=()
+        app,
+        owner_id,
+        files,
+        cases,
+        on_case,
+        on_started=None,
+        project_id=None,
+        tools=(),
+        actor_user_id=None,
     ):
         await on_started()
         raise CapReached(

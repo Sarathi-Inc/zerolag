@@ -118,7 +118,9 @@ async def _build_id(app, pid: str) -> tuple[str, str]:
 async def test_saved_run_results_carry_score_cost_and_seconds(app, upstream_mock, monkeypatch):
     seen: list[tuple] = []
 
-    async def fake_score(app_, owner_id, job, case_input, output, rubric=None, project_id=None):
+    async def fake_score(
+        app_, owner_id, job, case_input, output, rubric=None, project_id=None, actor_user_id=None
+    ):
         seen.append((job, case_input, output, rubric, project_id))
         return 5
 
@@ -168,7 +170,9 @@ async def test_employee_replay_results_carry_score(app, monkeypatch):
 
     seen: list[tuple] = []
 
-    async def fake_score(app_, owner_id, job, case_input, output, rubric=None, project_id=None):
+    async def fake_score(
+        app_, owner_id, job, case_input, output, rubric=None, project_id=None, actor_user_id=None
+    ):
         seen.append((case_input, output, project_id, rubric))
         return 3
 

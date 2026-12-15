@@ -5,7 +5,7 @@ cost lands on the owner. Strangers get 404; owner-only routes refuse collaborato
 """
 
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, HTTPException
 from sqlalchemy import select
@@ -44,10 +44,8 @@ async def agent_access(
             ProjectCollaborator.user_id == user.id,
         )
     )
-    # An AI employee can't be shared yet: a shared agent the owner turns into one is closed
-    # to its collaborators (its routines would run on the owner's apps).
-    if shared is not None and await is_employee_project(db, project.id):
-        shared = None
+    # An AI employee is shared in helper mode: its owner-only routes (routines, pause, the
+    # owner's chat, outside access, approvals) stay keyed on the owner's id.
     owner = await db.get(User, project.owner_id) if shared is not None else None
     if owner is None or owner.disabled_at is not None:
         raise HTTPException(status_code=404, detail="Not found")
@@ -58,6 +56,12 @@ async def owner_only_access(access: Annotated[AgentAccess, Depends(agent_access)
     if access.role != "owner":
         raise HTTPException(status_code=403, detail="Only the agent's owner can do that.")
     return access
+
+
+def actor_user_id_of(access: AgentAccess) -> str | None:
+    """The collaborator who did it (their spend counts toward the agent's helper allowance),
+    or None for the owner."""
+    return access.user.id if access.role == "collaborator" else None
 
 
 def actor_of(access: AgentAccess) -> str:
@@ -91,3 +95,28 @@ async def owner_only_access_by_id(
 
 AgentById = Annotated[AgentAccess, Depends(agent_access_by_id)]
 OwnerAgentById = Annotated[AgentAccess, Depends(owner_only_access_by_id)]
+
+
+async def employee_helper(access: AgentAccess) -> bool:
+    """A collaborator on an AI employee (helper mode): they see and act on only what their
+    own test conversations made (feedback, saved tests), never the owner's conversations."""
+    return access.role == "collaborator" and await is_employee_project(
+        access.scope.db, access.project.id
+    )
+
+
+def helper_job_ids(access: AgentAccess, job_id: str | None = None) -> Any:
+    """The ids of the jobs on this collaborator's own helper threads on this agent (a select,
+    for `in_`), or only `job_id` among them."""
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+
+    q = (
+        select(AssistantJob.id)
+        .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+        .where(
+            AssistantThread.agent_id == access.project.id,
+            AssistantThread.owner_id == access.owner.id,
+            AssistantThread.helper_user_id == access.user.id,
+        )
+    )
+    return q if job_id is None else q.where(AssistantJob.id == job_id)

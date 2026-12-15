@@ -11,11 +11,13 @@ export interface DiffLine {
 /** One saved test, on the live version and on the candidate. */
 export interface ImprovementResult {
   caseId: string;
-  input: string | { role: string; content: string }[];
+  /** missing on one of the owner's tests a collaborator can't see (`hidden`) */
+  input?: string | { role: string; content: string }[];
   live: boolean;
   candidate: boolean;
   regression: boolean;
-  failures: string[];
+  failures?: string[];
+  hidden?: boolean;
 }
 
 /** One pool's results on the candidate. */
