@@ -168,7 +168,10 @@ async def test_collaborator_cannot_approve_an_employee_plan(app):
     _owner, oid, helper, _hid, pid = await _shared(app)
     await _plan(app, pid, employee_prd(), oid)
     r = await helper.post(f"/api/projects/{pid}/approve", json={})
-    assert (r.status_code, r.json()) == (403, {"detail": "AI employees can't be shared yet."})
+    assert (r.status_code, r.json()) == (
+        403,
+        {"detail": "Only the agent's owner can turn it into an AI employee."},
+    )
     async with app.state.sessionmaker() as s:
         assert (await s.scalar(select(Employee).where(Employee.project_id == pid))) is None
         assert (await s.get(Project, pid)).status == "prd"
@@ -304,7 +307,7 @@ async def test_collaborator_cannot_add_the_owners_knowledge_or_apps(kdb, plan):
 async def test_collaborator_cannot_submit_an_employee_plan(kdb):
     await _tooled(kdb, KNOWS_HR)
     out = await _tool(kdb, "submit_prd", employee_prd(), collaborator=True)
-    assert out.is_error and out.result == "AI employees can't be shared yet."
+    assert out.is_error and out.result == "Only the agent's owner can turn it into an AI employee."
 
 
 async def test_collaborator_can_keep_the_plans_knowledge(kdb, app):

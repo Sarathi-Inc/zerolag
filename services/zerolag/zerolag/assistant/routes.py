@@ -38,6 +38,7 @@ MSG_ROUTINE_THREAD = "This thread shows a routine's runs. Ask in the chat instea
 MSG_OUTSIDE_THREAD = "This thread shows a task from outside Zerolag. Ask in the chat instead."
 MSG_ARCHIVED = "This conversation was closed. Reload to continue in the new one."
 MSG_HELPER_THREAD = "This is a collaborator's test conversation."
+MSG_EMPLOYEE_PAUSED = "This AI employee is paused."
 JOB_KIND = "assistant"
 EMPLOYEE_JOB_KIND = "employee"  # a thread with an agent id is an AI employee's
 CONTEXT_CAP = 20_000
@@ -131,6 +132,17 @@ async def _thread(db: Db, user: User, thread_id: str, lock: bool = False) -> Ass
     if row is None or (row.owner_id != user.id and not await _helps(db, user, row)):
         raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
     return row
+
+
+async def _paused(db: Db, thread: AssistantThread) -> bool:
+    from zerolag.employees.models import Employee
+
+    status = await db.scalar(
+        select(Employee.status).where(
+            Employee.project_id == thread.agent_id, Employee.owner_id == thread.owner_id
+        )
+    )
+    return status == "paused"
 
 
 async def _job_thread(db: Db, user: User, job_id: str) -> AssistantJob:
@@ -241,8 +253,19 @@ async def _start(
             jobs.THREAD_BUSY: 409,
             jobs.EMPLOYEE_PAUSED: 409,
             jobs.NO_EMPLOYEE: 404,
+            jobs.HELPER_BUSY: 429,
+            jobs.HELPER_WAITING_FULL: 429,
         }.get(str(exc), 503)
         raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+def for_viewer(user: User, thread: AssistantThread, value: Any) -> Any:
+    """`value` (messages, a job) as the signed-in person sees it: a collaborator viewing a
+    helper thread never sees the owner's spending refusal (its amount and contact), only
+    `OWNER_LIMIT_MESSAGE`; their own helper-allowance sentence stays."""
+    from zerolag.proxy.limits import json_for_collaborator
+
+    return value if thread.owner_id == user.id else json_for_collaborator(value)
 
 
 @router.get("/identity")
@@ -366,8 +389,8 @@ async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> 
         "jobs": count,
         "private": thread.private,
         "read_outside_data": thread.read_outside_data,
-        "messages": [_msg(r, settings) for r in rows],
-        "job": _job(await _latest_job(db, thread.id)),
+        "messages": for_viewer(owner, thread, [_msg(r, settings) for r in rows]),
+        "job": for_viewer(owner, thread, _job(await _latest_job(db, thread.id))),
     }
 
 
@@ -391,6 +414,9 @@ async def send_message(
     if thread.helper_user_id is not None and thread.helper_user_id != owner.id:
         # A collaborator's test conversation: the owner reads it, only the collaborator asks.
         raise HTTPException(status_code=409, detail=MSG_HELPER_THREAD)
+    if thread.helper_user_id is not None and await _paused(db, thread):
+        # Pausing an AI employee stops its collaborators' tests too (not the owner's chat).
+        raise HTTPException(status_code=409, detail=MSG_EMPLOYEE_PAUSED)
     latest = await _latest_job(db, thread.id)
     if latest is not None and latest.status in ACTIVE:
         raise HTTPException(status_code=409, detail=MSG_BUSY)
@@ -427,8 +453,8 @@ async def events(
     rows = (await db.scalars(stmt.order_by(AssistantMessage.created_at, AssistantMessage.id))).all()
     settings = request.app.state.settings
     return {
-        "messages": [_msg(r, settings) for r in rows],
-        "job": _job(await _latest_job(db, thread.id)),
+        "messages": for_viewer(owner, thread, [_msg(r, settings) for r in rows]),
+        "job": for_viewer(owner, thread, _job(await _latest_job(db, thread.id))),
     }
 
 
@@ -441,7 +467,8 @@ BOOKKEEPING = ("share_plan", "progress", "ask_person", "final_answer")
 async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
     """The job's tool steps in words, oldest first. Each summary is built from the step's
     input only, never its result."""
-    await _job_thread(db, owner, job_id)
+    job = await _job_thread(db, owner, job_id)
+    thread = await _thread(db, owner, job.thread_id)
     rows = (
         await db.scalars(
             select(AssistantStep)
@@ -467,7 +494,7 @@ async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict
                 "at": _iso(r.created_at),
             }
         )
-    return {"steps": out}
+    return {"steps": for_viewer(owner, thread, out)}
 
 
 @router.post("/jobs/{job_id}/stop", status_code=204)

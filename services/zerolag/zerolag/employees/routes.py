@@ -19,13 +19,20 @@ from sqlalchemy import func, or_, select, update
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
-from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
+from zerolag.assistant.models import (
+    ACTIVE,
+    AssistantJob,
+    AssistantMessage,
+    AssistantThread,
+    on_helper_thread,
+)
 from zerolag.assistant.routes import _job, _latest_job, _msg, session_only
 from zerolag.employees import routines
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.names import employee_name
 from zerolag.http import require_json
 from zerolag.outside.models import EmployeeKey, EmployeeTask
+from zerolag.proxy.limits import json_for_collaborator
 from zerolag.sharing.access import AgentAccess, OwnerAgent, agent_access
 
 MSG_NOT_FOUND = "That wasn't found."
@@ -108,7 +115,9 @@ async def _busy_agents(db: Db, owner: User) -> set[str]:
         (
             await db.scalars(
                 select(AssistantJob.agent_id).where(
-                    AssistantJob.owner_id == owner.id, AssistantJob.status.in_(ACTIVE)
+                    AssistantJob.owner_id == owner.id,
+                    AssistantJob.status.in_(ACTIVE),
+                    ~on_helper_thread(),  # a collaborator's test isn't the employee at work
                 )
             )
         ).all()
@@ -133,6 +142,7 @@ async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
                     AssistantJob.owner_id == owner.id,
                     AssistantJob.agent_id.in_([e.project_id for e in rows]),
                     AssistantJob.status.in_(("done", "error")),
+                    ~on_helper_thread(),
                 )
                 .group_by(AssistantJob.agent_id)
             )
@@ -398,12 +408,14 @@ async def new_conversation(employee_id: str, db: Db, owner: Owner) -> dict[str, 
 
 
 def _thread_view(thread: AssistantThread, rows: list, job: AssistantJob | None, settings) -> dict:
+    """A helper thread as its collaborator sees it: the owner's spending refusal never shows
+    (only `OWNER_LIMIT_MESSAGE`)."""
     return {
         "id": thread.id,
         "threadId": thread.id,
         "title": thread.title,
-        "messages": [_msg(r, settings) for r in rows],
-        "job": _job(job),
+        "messages": json_for_collaborator([_msg(r, settings) for r in rows]),
+        "job": json_for_collaborator(_job(job)),
     }
 
 
@@ -426,11 +438,13 @@ async def helper_thread(project_id: str, request: Request, db: Db, user: Owner) 
     """The collaborator's live test conversation with a shared AI employee (made on first
     use): the same shape as the owner's `GET /{id}/thread`."""
     employee, _access = await _shared_employee(db, user, project_id)
-    # The employee row is locked, so two first opens make one thread.
-    await db.scalar(select(Employee.id).where(Employee.id == employee.id).with_for_update())
     thread = await _live_helper_thread(db, employee, user.id)
     if thread is None:
-        thread = await _new_helper_thread(db, employee, user.id)
+        # The employee row is locked, so two first opens make one thread.
+        await db.scalar(select(Employee.id).where(Employee.id == employee.id).with_for_update())
+        thread = await _live_helper_thread(db, employee, user.id)
+        if thread is None:
+            thread = await _new_helper_thread(db, employee, user.id)
         await db.commit()
     rows = (
         await db.scalars(

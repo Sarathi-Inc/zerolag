@@ -12,6 +12,7 @@ from typing import Literal
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    ColumnElement,
     DateTime,
     Float,
     ForeignKey,
@@ -21,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    exists,
     false,
     text,
 )
@@ -232,3 +234,11 @@ def message_text(kind: str, body: dict) -> str:
         steps = [str(x).strip() for x in body.get("steps") or [] if str(x).strip()]
         return ("Plan:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))) if steps else ""
     return str(body.get("text") or body.get("summary") or body.get("body") or "").strip()
+
+
+def on_helper_thread() -> ColumnElement[bool]:
+    """An `AssistantJob` filter: the job ran on a collaborator's helper thread (their test of
+    an AI employee). Owner views, job slots and Level 8 evidence leave these jobs out."""
+    return exists().where(
+        AssistantThread.id == AssistantJob.thread_id, AssistantThread.helper_user_id.is_not(None)
+    )

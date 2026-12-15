@@ -43,6 +43,7 @@ from zerolag.assistant.models import (
     AssistantMessage,
     AssistantStep,
     AssistantThread,
+    on_helper_thread,
 )
 from zerolag.browser import tools as browser_tools
 from zerolag.browser.models import BrowserRun
@@ -63,6 +64,8 @@ TOO_MANY_WAITING = "You have 20 jobs waiting for your answer. Answer or stop som
 # Internal: the outside layer turns both into a `queued` task.
 OUTSIDE_BUSY = "Outside tasks are using all their slots right now."
 OUTSIDE_WAITING_FULL = "Too many outside tasks are waiting for approval."
+HELPER_BUSY = "Collaborators already have 2 test conversations running. Try again in a moment."
+HELPER_WAITING_FULL = "Collaborators have 5 test conversations waiting. Try again later."
 NO_EMPLOYEE = "That AI employee isn't available."
 EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
@@ -89,6 +92,10 @@ MAX_WAITING_JOBS = 20  # waiting on an approval or a browser job, per owner (not
 MAX_OUTSIDE_RUNNING = 2  # outside callers' jobs running, per owner (within the 3)
 MAX_OUTSIDE_WAITING_PER_AGENT = 10  # outside callers' jobs waiting, per AI employee
 MAX_OUTSIDE_WAITING = 20  # outside callers' jobs waiting, per owner
+# Collaborators' helper-thread jobs, per owner across all helpers: their own slots, never the
+# owner's (the owner's counts above leave them out).
+MAX_HELPER_RUNNING = 2
+MAX_HELPER_WAITING = 5
 MAX_STEPS = 40  # tool calls per job
 MAX_SECONDS = 30 * 60  # active time per job, waits excluded
 POLL_FAST_S = 3.0
@@ -623,21 +630,35 @@ async def start_job(
         # Counted under a per-owner lock, so two requests can't both take the third slot.
         key = f"assistant_jobs:{owner_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+        helping = on_helper_thread().label("helping")
         rows = (
             await db.execute(
                 select(
-                    AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id, func.count()
+                    AssistantJob.status,
+                    AssistantJob.outside,
+                    AssistantJob.agent_id,
+                    helping,
+                    func.count(),
                 )
                 .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
-                .group_by(AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id)
+                .group_by(AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id, helping)
             )
         ).all()
 
-        def count(status: str, *, out: bool | None = None, agent: str | None = None) -> int:
+        def count(
+            status: str,
+            *,
+            out: bool | None = None,
+            agent: str | None = None,
+            helper: bool = False,
+        ) -> int:
             return sum(
                 int(n)
-                for s, o, a, n in rows
-                if s == status and (out is None or o == out) and (agent is None or a == agent)
+                for s, o, a, h, n in rows
+                if s == status
+                and bool(h) == helper
+                and (out is None or o == out)
+                and (agent is None or a == agent)
             )
 
         status = None
@@ -670,9 +691,14 @@ async def start_job(
             .limit(1)
         ):
             raise JobRefused(THREAD_BUSY)
-        if count("running") >= MAX_RUNNING_JOBS:
+        if thread.helper_user_id is not None:
+            if count("running", helper=True) >= MAX_HELPER_RUNNING:
+                raise JobRefused(HELPER_BUSY)
+            if count("waiting", helper=True) >= MAX_HELPER_WAITING:
+                raise JobRefused(HELPER_WAITING_FULL)
+        elif count("running") >= MAX_RUNNING_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
-        if outside:
+        elif outside:
             if count("running", out=True) >= MAX_OUTSIDE_RUNNING:
                 raise JobRefused(OUTSIDE_BUSY)
             if (
@@ -742,6 +768,47 @@ async def request_stop(db: AsyncSession, owner_id: str, job_id: str) -> bool:
         )
     ).rowcount
     return bool(changed)
+
+
+async def stop_helper_jobs(
+    db: AsyncSession, owner_id: str, agent_id: str, helper_user_id: str
+) -> list[str]:
+    """A collaborator removed from (or leaving) an AI employee: ask each of their active
+    helper-thread jobs on it to stop, and expire the approvals those jobs are waiting on now
+    (a waiting job may not wake before the owner sees the card). The threads stay for the
+    owner. Returns the job ids. The caller commits."""
+    from zerolag.browser import runs as browser_runs
+
+    found = list(
+        (
+            await db.scalars(
+                select(AssistantJob)
+                .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+                .where(
+                    AssistantJob.owner_id == owner_id,
+                    AssistantJob.status.in_(ACTIVE),
+                    AssistantThread.agent_id == agent_id,
+                    AssistantThread.owner_id == owner_id,
+                    AssistantThread.helper_user_id == helper_user_id,
+                )
+                .with_for_update(of=AssistantJob)
+            )
+        ).all()
+    )
+    for job in found:
+        job.stop_requested = True
+        approval_ids = (
+            await db.scalars(
+                select(AssistantStep.approval_id).where(
+                    AssistantStep.job_id == job.id, AssistantStep.approval_id.is_not(None)
+                )
+            )
+        ).all()
+        for approval_id in approval_ids:
+            await browser_runs.expire_approval(db, approval_id, owner_id=owner_id)
+        await _expire_job_approvals(db, job)
+    await db.flush()
+    return [j.id for j in found]
 
 
 # --- the workflow and its steps -------------------------------------------------------------

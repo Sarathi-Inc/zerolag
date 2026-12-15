@@ -524,3 +524,416 @@ async def test_helper_threads_are_never_indexed_or_found(mapp):
             limit=8,
         )
     assert all("zeppelin" not in r["text"] for r in found)
+
+
+# --- fix round 1: the owner's conversations stay the owner's ---------------------------------
+
+OWNER_SECRET = "Owner's private ask about the Hamburg invoices"
+HELPER_ASK = "Collaborator's test question"
+
+
+async def _done_job(app, thread_id: str, request: str, answer: str = "Answered.") -> str:
+    """A finished job on `thread_id` with `request` as its input and a result message."""
+    thread = await _row(app, AssistantThread, thread_id)
+    settings = app.state.settings
+    async with app.state.sessionmaker() as db:
+        job = AssistantJob(
+            thread_id=thread.id,
+            owner_id=thread.owner_id,
+            agent_id=thread.agent_id,
+            kind=employee_spec.KIND,
+            status="done",
+            model="m",
+            max_steps=10,
+            max_usd=Decimal(1),
+            max_seconds=60,
+            input_json=jobs.seal([{"role": "user", "content": request}], settings),
+            actor_user_id=thread.helper_user_id,
+            ended_at=datetime.now(UTC),
+        )
+        db.add(job)
+        await db.flush()
+        await jobs.post_message(
+            db, settings, thread.id, "result", {"text": answer}, job_id=job.id, role="assistant"
+        )
+        await db.commit()
+        return job.id
+
+
+async def _rate(client, pid: str, job_id: str, rating: str = "up") -> httpx.Response:
+    body = {"runId": job_id, "rating": rating, "from": "chat", "correction": "Be shorter."}
+    return await client.post(f"/api/projects/{pid}/feedback", json=body)
+
+
+async def test_owners_ratings_stay_out_of_the_collaborators_inbox(mapp):
+    s = await _shared(mapp)
+    owner_job = await _done_job(mapp, s["employee"].chat_thread_id, OWNER_SECRET)
+    r = await _rate(s["owner"], s["pid"], owner_job)
+    assert r.status_code == 201, r.text
+    owner_item = r.json()["id"]
+    # the collaborator can't rate the owner's answer either
+    r = await _rate(s["helper"], s["pid"], owner_job)
+    assert r.status_code == 404, r.text
+    # their own test answer they can rate, and see
+    tid = await _helper_thread(s)
+    helper_job = await _done_job(mapp, tid, HELPER_ASK)
+    r = await _rate(s["helper"], s["pid"], helper_job)
+    assert r.status_code == 201, r.text
+    helper_item = r.json()["id"]
+    seen = await s["helper"].get(f"/api/projects/{s['pid']}/feedback")
+    assert seen.status_code == 200, seen.text
+    assert [i["id"] for i in seen.json()["items"]] == [helper_item]
+    assert OWNER_SECRET not in seen.text and "Be shorter" in seen.text
+    assert sum(seen.json()["counts"].values()) == 1
+    # the owner sees both
+    mine = (await s["owner"].get(f"/api/projects/{s['pid']}/feedback")).json()
+    assert {i["id"] for i in mine["items"]} == {owner_item, helper_item}
+    # acting on the owner's item is "not found"
+    for action, body in (
+        ("accept", {}),
+        ("dismiss", {}),
+        ("label", {"label": "fix"}),
+        ("sort", {}),
+    ):
+        r = await s["helper"].post(
+            f"/api/projects/{s['pid']}/feedback/{owner_item}/{action}", json=body
+        )
+        assert (r.status_code, r.json()) == (404, {"detail": "Not found"}), action
+
+
+async def test_owners_saved_tests_are_hidden_from_the_collaborator(mapp):
+    from zerolag.versions import cases as saved
+    from zerolag.versions.models import CaseRun, SavedCase
+
+    s = await _shared(mapp)
+    settings = mapp.state.settings
+    owner_case = {"input": OWNER_SECRET, "checks": [{"kind": "contains", "value": "x"}]}
+    helper_case = {"input": HELPER_ASK, "checks": [{"kind": "contains", "value": "y"}]}
+    async with mapp.state.sessionmaker() as db:
+        rows = [
+            SavedCase(
+                project_id=s["pid"],
+                owner_id=s["oid"],
+                source=source,
+                case_ciphertext=saved.seal_case(case, settings),
+                case_hash=saved.case_hash(case),
+            )
+            for source, case in (("owner", owner_case), ("collaborator", helper_case))
+        ]
+        db.add_all(rows)
+        await db.flush()
+        owner_id, helper_id = rows[0].id, rows[1].id
+        results = [
+            {
+                "caseId": owner_id,
+                "index": 0,
+                "input": OWNER_SECRET,
+                "passed": False,
+                "output": "secret output",
+                "failures": ["missing x"],
+                "tools_called": ["app_run"],
+            },
+            {
+                "caseId": helper_id,
+                "index": 1,
+                "input": HELPER_ASK,
+                "passed": True,
+                "output": "fine",
+                "failures": [],
+                "tools_called": [],
+            },
+        ]
+        run = CaseRun(
+            project_id=s["pid"],
+            owner_id=s["oid"],
+            version_number=1,
+            status="done",
+            results_json=jobs.seal(results, settings),
+            passed=1,
+            total=2,
+        )
+        db.add(run)
+        await db.commit()
+        run_id = run.id
+    listed = await s["helper"].get(f"/api/projects/{s['pid']}/cases")
+    assert listed.status_code == 200, listed.text
+    assert [c["id"] for c in listed.json()["cases"]] == [helper_id]
+    assert listed.json()["hiddenCount"] == 1 and OWNER_SECRET not in listed.text
+    own = (await s["owner"].get(f"/api/projects/{s['pid']}/cases")).json()
+    assert len(own["cases"]) == 2 and "hiddenCount" not in own  # plan-1 shape
+    edited = {"input": "Changed", "checks": [{"kind": "contains", "value": "x"}]}
+    r = await s["helper"].put(f"/api/projects/{s['pid']}/cases/{owner_id}", json={"case": edited})
+    assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
+    r = await s["helper"].delete(f"/api/projects/{s['pid']}/cases/{owner_id}")
+    assert r.status_code == 404
+    for path in (f"cases/runs/{run_id}", "cases/runs/latest"):
+        r = await s["helper"].get(f"/api/projects/{s['pid']}/{path}")
+        assert r.status_code == 200, r.text
+        hidden, shown = r.json()["results"]
+        assert hidden == {"caseId": owner_id, "index": 0, "passed": False, "hidden": True}
+        assert shown["input"] == HELPER_ASK
+        assert OWNER_SECRET not in r.text and "secret output" not in r.text
+    # the owner still sees everything
+    r = await s["owner"].get(f"/api/projects/{s['pid']}/cases/runs/{run_id}")
+    assert r.json()["results"][0]["input"] == OWNER_SECRET
+
+
+OWNER_CAP = "You've reached your daily spending limit of $10.00 for today."
+
+
+async def test_collaborator_never_sees_the_owners_limit(mapp):
+    from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE
+
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    thread = await _row(mapp, AssistantThread, tid)
+    job_id = await _job_on(mapp, thread, status="error", actor=s["hid"])
+    async with mapp.state.sessionmaker() as db:
+        (await db.get(AssistantJob, job_id)).error = OWNER_CAP
+        await jobs.post_message(
+            db, mapp.state.settings, tid, "error", {"text": OWNER_CAP}, job_id=job_id
+        )
+        await db.commit()
+    for path in (
+        f"/api/assistant/threads/{tid}",
+        f"/api/assistant/threads/{tid}/events",
+        f"/api/employees/{s['pid']}/helper-thread",
+    ):
+        seen = await s["helper"].get(path)
+        assert seen.status_code == 200, seen.text
+        assert "$10.00" not in seen.text, path
+        body = seen.json()
+        assert body["job"]["error"] == OWNER_LIMIT_MESSAGE
+        assert body["messages"][-1]["body"]["text"] == OWNER_LIMIT_MESSAGE
+    # the owner sees their own sentence
+    own = (await s["owner"].get(f"/api/assistant/threads/{tid}")).json()
+    assert own["job"]["error"] == OWNER_CAP
+
+
+async def test_removing_a_collaborator_stops_their_jobs_and_cards(mapp):
+    from zerolag.connections.models import Approval
+
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    thread = await _row(mapp, AssistantThread, tid)
+    job_id = await _job_on(mapp, thread, status="waiting", actor=s["hid"])
+    owner_job = await _job_on(mapp, await _row(mapp, AssistantThread, s["employee"].chat_thread_id))
+    async with mapp.state.sessionmaker() as db:
+        approval = await svc.create(
+            db,
+            owner_id=s["oid"],
+            agent_id=s["pid"],
+            token_id=None,
+            summary="Send mail",
+            items=[svc.ItemIn("gmail", "SEND", "send", {"to": "a@b.co"})],
+            settings=mapp.state.settings,
+        )
+        db.add(
+            AssistantStep(
+                job_id=job_id, seq=1, kind="tool", name="app_run", approval_id=approval.id
+            )
+        )
+        await db.commit()
+        approval_id = approval.id
+    # the collaborator leaving does the same as the owner removing them
+    r = await s["helper"].delete(f"/api/projects/{s['pid']}/collaborators/{s['hid']}")
+    assert r.status_code == 204, r.text
+    assert (await _row(mapp, AssistantJob, job_id)).stop_requested is True
+    assert (await _row(mapp, Approval, approval_id)).status == "expired"
+    assert (await _row(mapp, AssistantJob, owner_job)).stop_requested is False  # the owner's
+    assert (await s["owner"].get(f"/api/assistant/threads/{tid}")).status_code == 200
+
+
+async def test_a_disabled_owner_closes_the_helper_thread(mapp):
+    from zerolag.accounts.models import User
+
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    async with mapp.state.sessionmaker() as db:
+        (await db.get(User, s["oid"])).disabled_at = datetime.now(UTC)
+        await db.commit()
+    assert (await s["helper"].get(f"/api/assistant/threads/{tid}")).status_code == 404
+    r = await s["helper"].get(f"/api/employees/{s['pid']}/helper-thread")
+    assert r.status_code == 404
+
+
+async def test_a_paused_employee_stops_collaborators_tests(mapp):
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    r = await s["owner"].post(f"/api/employees/{s['employee'].id}/pause", json={})
+    assert r.status_code == 200, r.text
+    r = await s["helper"].post(f"/api/assistant/threads/{tid}/messages", json={"message": "hi"})
+    assert (r.status_code, r.json()) == (409, {"detail": "This AI employee is paused."})
+
+
+async def _other_helper_thread(app, s: dict, email: str) -> AssistantThread:
+    from zerolag.accounts.models import User
+
+    async with app.state.sessionmaker() as db:
+        user = User(email=email, password_hash="x")
+        db.add(user)
+        await db.flush()
+        thread = AssistantThread(owner_id=s["oid"], agent_id=s["pid"], helper_user_id=user.id)
+        db.add(thread)
+        await db.commit()
+        return thread
+
+
+async def test_helper_jobs_have_their_own_slots(running):
+    app = running
+    Script(app, [FINAL])
+    s = await _shared(app)
+    tid = await _helper_thread(s)
+    others = [await _other_helper_thread(app, s, f"h{i}@example.com") for i in range(3)]
+    # three helpers' jobs running: beyond the helpers' 2 slots, and as many as the owner's 3
+    for t in others:
+        await _job_on(app, t, status="running", actor=t.helper_user_id)
+
+    def start(thread_id: str):
+        return jobs.start_job(
+            app,
+            owner_id=s["oid"],
+            thread_id=thread_id,
+            kind=employee_spec.KIND,
+            messages=[{"role": "user", "content": "Hi"}],
+            agent_id=s["pid"],
+        )
+
+    with pytest.raises(jobs.JobRefused, match="Collaborators already have 2 test conversations"):
+        await start(tid)
+    r = await s["helper"].post(f"/api/assistant/threads/{tid}/messages", json={"message": "Hi"})
+    assert (r.status_code, r.json()["detail"]) == (429, jobs.HELPER_BUSY)
+    # the owner's own slots are untouched
+    owner_job = await start(s["employee"].chat_thread_id)
+    assert (await _ended(app, owner_job)).status == "done"
+    # waiting: five helper jobs waiting fill the helpers' waiting slots
+    async with app.state.sessionmaker() as db:
+        for t in others:
+            await db.execute(
+                AssistantJob.__table__.update()
+                .where(AssistantJob.thread_id == t.id)
+                .values(status="waiting")
+            )
+        await db.commit()
+    more = [await _other_helper_thread(app, s, f"w{i}@example.com") for i in range(2)]
+    for t in more:
+        await _job_on(app, t, status="waiting", actor=t.helper_user_id)
+    with pytest.raises(jobs.JobRefused, match="Collaborators have 5 test conversations waiting"):
+        await start(tid)
+
+
+async def test_owners_views_leave_helper_jobs_out(mapp):
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    await _job_on(mapp, await _row(mapp, AssistantThread, tid), actor=s["hid"])
+    await _done_job(mapp, tid, HELPER_ASK)
+    (row,) = (await s["owner"].get("/api/employees")).json()["employees"]
+    assert row["busy"] is False and row["last_result_at"] is None
+    assert (await s["owner"].get(f"/api/employees/{s['employee'].id}")).json()["busy"] is False
+
+
+async def test_level8_evidence_leaves_helper_jobs_out(mapp):
+    from test_level8_collect import NOW, _rows
+
+    from zerolag.autonomy import collect
+
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    await _done_job(mapp, tid, HELPER_ASK)
+    owner_job = await _done_job(mapp, s["employee"].chat_thread_id, OWNER_SECRET)
+    assert await collect.collect(mapp, s["pid"], NOW) == 1
+    assert [r.run_id for r in await _rows(mapp, s["pid"])] == [owner_job]
+
+
+# --- fix round 1: collaborators change an AI employee's plan within limits -------------------
+
+
+async def _employee_tooled(kdb) -> None:
+    from test_builder_employees import EMPLOYEE, employee_prd
+    from test_sharing_routes_open import _tooled
+
+    await _tooled(kdb, employee_prd())
+    async with kdb() as db:
+        db.add(Employee(project_id="a1", owner_id="u1", prd_version=1, status="active"))
+        await db.commit()
+    return EMPLOYEE
+
+
+def _changed(**employee) -> dict:
+    from test_builder_employees import EMPLOYEE, employee_prd
+
+    return employee_prd(employee={**EMPLOYEE, **employee})
+
+
+async def test_collaborator_changes_an_employees_instructions(kdb, app):
+    from test_sharing_routes_open import _tool
+
+    base = await _employee_tooled(kdb)
+    role = {**base["role"], "instructions": "Every Monday, list my unread email by sender."}
+    out = await _tool(kdb, "submit_prd", _changed(role=role), collaborator=True, app=app)
+    assert not out.is_error, out.result
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"routines": []},
+        {"knowledgeBases": ["HR policies"]},
+        {"apps": [{"app": "gmail", "actions": None}, {"app": "slack", "actions": None}]},
+    ],
+    ids=["drops-a-routine", "adds-a-knowledge-base", "adds-an-app"],
+)
+async def test_collaborator_cannot_touch_routines_apps_or_knowledge(kdb, app, change):
+    from test_sharing_routes_open import _tool
+
+    base = await _employee_tooled(kdb)
+    out = await _tool(kdb, "submit_prd", _changed(**change), collaborator=True, app=app)
+    assert out.is_error and out.result == (
+        "Only the agent's owner can add knowledge, apps or routines."
+    )
+    edited = [{**base["routines"][0], "cron": "0 9 * * 1"}]
+    out = await _tool(kdb, "submit_prd", _changed(routines=edited), collaborator=True, app=app)
+    assert out.is_error
+    # the owner may
+    out = await _tool(kdb, "submit_prd", _changed(**change), collaborator=False, app=app)
+    assert not out.is_error, out.result
+
+
+async def test_collaborator_cannot_widen_an_apps_actions(kdb, app):
+    from test_builder_employees import EMPLOYEE, employee_prd
+    from test_sharing_routes_open import _tool, _tooled
+
+    narrow = {**EMPLOYEE, "apps": [{"app": "gmail", "actions": ["GMAIL_FETCH_EMAILS"]}]}
+    await _tooled(kdb, employee_prd(employee=narrow))
+    async with kdb() as db:
+        db.add(Employee(project_id="a1", owner_id="u1", prd_version=1, status="active"))
+        await db.commit()
+    out = await _tool(kdb, "submit_prd", _changed(), collaborator=True, app=app)
+    assert out.is_error and out.result.startswith("Only the agent's owner can add")
+
+
+async def test_collaborator_approves_an_employee_plan_change(app):
+    from test_builder_employees import employee_prd
+    from test_generate_build import PRD
+    from test_sharing_routes_open import _plan as store_plan
+
+    from zerolag.builder.prd import PrdView
+
+    s = await _shared(app)
+    plan = _plan()
+
+    def version(employee: dict) -> dict:
+        data = {**employee_prd(employee=employee), "modelTier": PRD["modelTier"], "version": 2}
+        return PrdView.model_validate(data).model_dump(by_alias=True, mode="json")
+
+    shorter = {**plan, "role": {**plan["role"], "instructions": "Shorter summaries."}}
+    await store_plan(app, s["pid"], version(shorter), s["oid"])
+    r = await s["helper"].post(f"/api/projects/{s['pid']}/approve", json={})
+    assert r.status_code == 200, r.text
+    # a change to its routines the collaborator can't approve
+    await store_plan(app, s["pid"], version({**shorter, "routines": []}), s["oid"])
+    r = await s["helper"].post(f"/api/projects/{s['pid']}/approve", json={})
+    assert (r.status_code, r.json()) == (
+        403,
+        {"detail": "Only the agent's owner can add knowledge, apps or routines."},
+    )

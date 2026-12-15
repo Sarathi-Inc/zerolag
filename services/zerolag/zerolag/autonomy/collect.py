@@ -27,7 +27,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from zerolag.assistant.models import AssistantJob, AssistantStep
+from zerolag.assistant.models import AssistantJob, AssistantStep, on_helper_thread
 from zerolag.autonomy import history
 from zerolag.autonomy.models import AgentAutonomy, AgentRun
 from zerolag.builder.models import Project
@@ -247,6 +247,7 @@ async def _collect_employee(app: Any, project_id: str, owner_id: str, mark: str 
             AssistantJob.agent_id == project_id,
             AssistantJob.status.in_(FINISHED),
             AssistantJob.ended_at.is_not(None),
+            ~on_helper_thread(),  # a collaborator's tests aren't real traffic
         )
         if key is not None:
             q = q.where(AssistantJob.ended_at >= key[0] - OVERLAP)

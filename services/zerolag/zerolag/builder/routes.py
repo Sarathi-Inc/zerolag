@@ -19,7 +19,12 @@ from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.roster import roster, week_start
-from zerolag.builder.tools import NO_SHARED_EMPLOYEE, latest_version
+from zerolag.builder.tools import (
+    EMPLOYEE_OWNER_ADDS_ONLY,
+    OWNER_MAKES_EMPLOYEES,
+    collaborator_refusal,
+    latest_version,
+)
 from zerolag.employees.identity import activate
 from zerolag.employees.models import Employee
 from zerolag.employees.plan import EMPLOYEE
@@ -365,6 +370,25 @@ async def send_message(
     return await agent_view(access, request.app.state.settings, project)
 
 
+async def _collaborator_employee_refusal(db: Any, project: Project, latest: Any) -> str | None:
+    """A collaborator approving an AI employee's plan: only a plan they could have made
+    (`collaborator_refusal`) against the version the employee runs now; never one that
+    turns a plain agent into an employee."""
+    employee = await db.scalar(select(Employee).where(Employee.project_id == project.id))
+    if employee is None:
+        return OWNER_MAKES_EMPLOYEES
+    active = await db.scalar(
+        select(PrdVersion).where(
+            PrdVersion.project_id == project.id, PrdVersion.version == employee.prd_version
+        )
+    )
+    try:
+        prd = PrdView.model_validate(latest.data)
+    except ValueError:
+        return EMPLOYEE_OWNER_ADDS_ONLY
+    return collaborator_refusal(active.data if active else None, prd, True)
+
+
 @router.post("/{project_id}/approve")
 async def approve_project(
     _user: CurrentUser,
@@ -408,8 +432,10 @@ async def approve_project(
         access.role == "collaborator"
         and latest is not None
         and latest.data.get("template") == EMPLOYEE
-    ):  # an AI employee can't be shared yet: only its owner may activate one
-        raise HTTPException(status_code=403, detail=NO_SHARED_EMPLOYEE)
+    ):  # helper mode: checked against the employee's active plan, as `submit_prd` does
+        refusal = await _collaborator_employee_refusal(db, project, latest)
+        if refusal is not None:
+            raise HTTPException(status_code=403, detail=refusal)
     if (
         project.status == "ready"
         and latest is not None

@@ -26,7 +26,7 @@ from zerolag.builder.prd import (
 )
 from zerolag.connections.models import Connection
 from zerolag.employees.models import Employee
-from zerolag.employees.plan import EMPLOYEE
+from zerolag.employees.plan import EMPLOYEE, EmployeePlan
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder, name_key
 
@@ -43,7 +43,11 @@ STAYS_EMPLOYEE = (
 TYPE_STAYS = "To change what kind of agent this is, start a new agent."
 # A collaborator's turn (an agent shared with them) can't reach past the plan.
 OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge or apps."
-NO_SHARED_EMPLOYEE = "AI employees can't be shared yet."
+# A collaborator on an AI employee (helper mode) may change its role, instructions and
+# tools, but neither give it the owner's things nor touch its routines (they run unattended
+# on the owner's apps), nor turn a plain agent into an employee.
+EMPLOYEE_OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge, apps or routines."
+OWNER_MAKES_EMPLOYEES = "Only the agent's owner can turn it into an AI employee."
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -344,6 +348,47 @@ def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
     return not apps <= _plan_apps(previous)
 
 
+def _employee_owner_change(previous: dict[str, Any] | None, prd: Prd) -> bool:
+    """The new employee plan adds or changes what only the owner may: a routine (added,
+    removed or edited), a knowledge base (they attach the owner's company bases by name), an
+    app, or an app's actions widened. An unreadable previous plan counts (fails closed)."""
+    if prd.employee is None:
+        return False
+    try:
+        before = EmployeePlan.model_validate((previous or {}).get("employee") or {})
+    except ValidationError:
+        return True
+    if [r.model_dump() for r in prd.employee.routines] != [r.model_dump() for r in before.routines]:
+        return True
+    had_bases = {n.casefold() for n in before.knowledge_bases}
+    if any(n.casefold() not in had_bases for n in prd.employee.knowledge_bases):
+        return True
+    had_apps = {g.app.strip().lower(): g.actions for g in before.apps}
+    for grant in prd.employee.apps:
+        key = grant.app.strip().lower()
+        if key not in had_apps:
+            return True
+        allowed = had_apps[key]
+        if allowed is not None and (
+            grant.actions is None or not set(grant.actions) <= set(allowed)
+        ):
+            return True
+    return False
+
+
+def collaborator_refusal(previous: dict[str, Any] | None, prd: Prd, employee: bool) -> str | None:
+    """Why a collaborator may not make this plan (compared with `previous`), or None."""
+    if prd.template == EMPLOYEE and not employee:
+        return OWNER_MAKES_EMPLOYEES
+    if employee:
+        if _adds_owner_things(previous, prd) or _employee_owner_change(previous, prd):
+            return EMPLOYEE_OWNER_ADDS_ONLY
+        return None
+    if _adds_owner_things(previous, prd):
+        return OWNER_ADDS_ONLY
+    return None
+
+
 async def submit_prd(
     data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
 ) -> Outcome:
@@ -368,10 +413,9 @@ async def submit_prd(
 
     previous = await latest_version(db, project.id)
     if collaborator:
-        if prd.template == EMPLOYEE:
-            return Outcome(NO_SHARED_EMPLOYEE, is_error=True)
-        if _adds_owner_things(previous.data if previous else None, prd):
-            return Outcome(OWNER_ADDS_ONLY, is_error=True)
+        refusal = collaborator_refusal(previous.data if previous else None, prd, employee)
+        if refusal is not None:
+            return Outcome(refusal, is_error=True)
     version = (previous.version if previous else 0) + 1
     changed = diff_fields(PrdView.model_validate(previous.data), prd) if previous else []
     tier = tier_for(prd, app.state.catalog, app.state.provider_keys)

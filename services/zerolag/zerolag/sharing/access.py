@@ -5,7 +5,7 @@ cost lands on the owner. Strangers get 404; owner-only routes refuse collaborato
 """
 
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, HTTPException
 from sqlalchemy import select
@@ -95,3 +95,28 @@ async def owner_only_access_by_id(
 
 AgentById = Annotated[AgentAccess, Depends(agent_access_by_id)]
 OwnerAgentById = Annotated[AgentAccess, Depends(owner_only_access_by_id)]
+
+
+async def employee_helper(access: AgentAccess) -> bool:
+    """A collaborator on an AI employee (helper mode): they see and act on only what their
+    own test conversations made (feedback, saved tests), never the owner's conversations."""
+    return access.role == "collaborator" and await is_employee_project(
+        access.scope.db, access.project.id
+    )
+
+
+def helper_job_ids(access: AgentAccess, job_id: str | None = None) -> Any:
+    """The ids of the jobs on this collaborator's own helper threads on this agent (a select,
+    for `in_`), or only `job_id` among them."""
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+
+    q = (
+        select(AssistantJob.id)
+        .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+        .where(
+            AssistantThread.agent_id == access.project.id,
+            AssistantThread.owner_id == access.owner.id,
+            AssistantThread.helper_user_id == access.user.id,
+        )
+    )
+    return q if job_id is None else q.where(AssistantJob.id == job_id)

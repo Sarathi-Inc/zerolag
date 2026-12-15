@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.assistant import runtime as jobs
 from zerolag.builder.models import Project
 from zerolag.http import require_json
 from zerolag.sharing import service
@@ -120,6 +121,10 @@ async def remove_collaborator(user_id: str, access: Agent, db: Db) -> Response:
     if row is None:
         raise HTTPException(status_code=404, detail="Not found")
     await db.delete(row)
+    # Their test conversations with an AI employee stay for the owner; anything still running
+    # there stops, and the cards it waits on expire.
+    await jobs.stop_helper_jobs(db, access.owner.id, access.project.id, user_id)
+    await db.commit()
     return Response(status_code=204)
 
 

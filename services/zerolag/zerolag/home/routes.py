@@ -34,6 +34,7 @@ from zerolag.assistant.models import (
     AssistantMessage,
     AssistantStep,
     AssistantThread,
+    on_helper_thread,
 )
 from zerolag.assistant.routes import asked as _asked
 from zerolag.assistant.routes import session_only
@@ -80,7 +81,11 @@ async def _stopped(db: Db, owner: User) -> list[tuple[str, str]]:
     latest = (
         select(AssistantJob.agent_id, AssistantJob.status)
         .join(Employee, Employee.project_id == AssistantJob.agent_id)
-        .where(AssistantJob.owner_id == owner.id, Employee.owner_id == owner.id)
+        .where(
+            AssistantJob.owner_id == owner.id,
+            Employee.owner_id == owner.id,
+            ~on_helper_thread(),  # a collaborator's failed test isn't the employee stopping
+        )
         .ext(distinct_on(AssistantJob.agent_id))
         .order_by(AssistantJob.agent_id, AssistantJob.created_at.desc())
         .subquery()
@@ -346,6 +351,7 @@ async def _week(db: Db, owner: User, since: datetime, delegate: str | None) -> d
             Employee.owner_id == owner.id,
             AssistantJob.status == "done",
             AssistantJob.ended_at >= since,
+            ~on_helper_thread(),
         )
     )
     # Saved tests across live versions: each agent's latest finished run.
