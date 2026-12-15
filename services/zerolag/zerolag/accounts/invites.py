@@ -36,17 +36,20 @@ async def seed_invites(db: AsyncSession, settings: Settings) -> int:
 
 
 async def add_invite(db: AsyncSession, email: str, by: User) -> Invite:
+    """Invite `email`; a removed invite is revived, an active one is left as it is. A single
+    INSERT ... ON CONFLICT, so two concurrent adds of one new email can't collide."""
     email = normalize_email(email)
-    invite = await db.get(Invite, email)
-    if invite is None:
-        invite = Invite(email=email, invited_by=by.id)
-        db.add(invite)
-    elif invite.removed_at is not None:
-        invite.removed_at = None
-        invite.invited_by = by.id
-        invite.created_at = datetime.now(UTC)
-    await db.flush()
-    return invite
+    stmt = insert(Invite).values(email=email, invited_by=by.id, created_at=datetime.now(UTC))
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["email"],
+        set_={"removed_at": None, "invited_by": by.id, "created_at": stmt.excluded.created_at},
+        where=Invite.removed_at.is_not(None),
+    )
+    await db.execute(stmt)
+    row = await db.scalars(
+        select(Invite).where(Invite.email == email).execution_options(populate_existing=True)
+    )
+    return row.one()
 
 
 async def remove_invite(db: AsyncSession, email: str) -> bool:

@@ -557,7 +557,10 @@ async def test_route_sweep_requires_login(app):
 
 
 async def test_route_sweep_isolation(app, kdb):
-    parametrised = [r for r in _api_routes(app) if "{" in r[1]]
+    # Admin routes are role-gated, not owner-scoped (tests/test_admin_routes.py).
+    parametrised = [
+        r for r in _api_routes(app) if "{" in r[1] and not r[1].startswith("/api/admin/")
+    ]
     missing = [r for r in parametrised if r not in ISOLATION_CASES]
     assert not missing, f"routes without an isolation case: {missing}"
 

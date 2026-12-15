@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 
+from zerolag.accounts.admin_routes import router as admin_router
 from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
 from zerolag.assistant import runtime as jobs
@@ -241,6 +242,7 @@ def create_app(
         return {"status": "ok"}
 
     app.include_router(auth_router)
+    app.include_router(admin_router)
     app.include_router(token_router)
     app.include_router(proxy_router, prefix=GATEWAY_PREFIX)
     app.include_router(proxy_router, prefix=LEGACY_PREFIX, include_in_schema=False)
