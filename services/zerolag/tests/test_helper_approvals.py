@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,7 +18,7 @@ import pytest_asyncio
 from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import PLAN, Script, _last_results, use
@@ -30,10 +31,12 @@ from zerolag.assistant.models import AssistantThread
 from zerolag.config import Settings
 from zerolag.connections import approvals as svc
 from zerolag.connections import composite
+from zerolag.connections import tools as app_tools
 from zerolag.connections.executor import run_approved
 from zerolag.connections.fake import FakeProvider
 from zerolag.connections.models import Approval, ApprovalItem, Connection, StandingPermission
 from zerolag.connections.provider import ActionInfo, AppInfo
+from zerolag.employees import spec as employee_spec
 from zerolag.employees import tools as et
 from zerolag.proxy.tokens import issue_token
 
@@ -265,19 +268,37 @@ async def test_always_allow_on_a_helper_card_still_asks_next_time(mapp, gmail):
     assert [c[2] for c in gmail.calls] == [SEND]
 
 
-async def test_a_helpers_in_process_tool_waits_on_one_card(mapp, gmail):
-    """An employee's own tool reading the owner's apps (people_rank) in a helper job: its
-    first read becomes the card the job waits on; nothing is read and no other card is made."""
+async def test_helper_threads_skip_the_bulk_reading_tools(mapp):
+    """people_rank, attachment_text and drive_file_attachment read the owner's mailbox from
+    code; a collaborator's test never gets them (the owner's chat does: the control)."""
+    assert set(employee_spec.HELPER_NOT_OFFERED) == {
+        et.PEOPLE_RANK,
+        et.ATTACHMENT_TEXT,
+        et.DRIVE_FILE_ATTACHMENT,
+    }
+    s = await _shared(mapp)
+    helper_thread = await _row(mapp, AssistantThread, await _helper_thread(s))
+    owner_thread = await _row(mapp, AssistantThread, s["employee"].chat_thread_id)
+
+    async def names(thread: AssistantThread) -> set[str]:
+        ctx = jobs.JobContext(mapp, "asj_none", s["oid"], thread.id, s["pid"], "employee")
+        return {t.name for t in (await employee_spec.build(ctx)).tools}
+
+    assert set(employee_spec.HELPER_NOT_OFFERED) <= await names(owner_thread)
+    theirs = await names(helper_thread)
+    assert not set(employee_spec.HELPER_NOT_OFFERED) & theirs
+    assert {"app_run", "app_propose", et.KNOWLEDGE_WRITE} <= theirs
+
+
+async def test_the_owners_in_process_tool_failure_is_unchanged(mapp, gmail):
+    """Owner jobs keep their behaviour: an in-process read that fails comes back as the
+    plain failure, never as a wait."""
     s = await _setup(mapp)
-    thread = await _row(mapp, AssistantThread, await _helper_thread(s))
-    job_id = await _job_on(mapp, thread, actor=s["hid"])
-    ctx = _Ctx(mapp, job_id, s["oid"], thread.id, s["pid"], await _token(mapp, s, s["hid"]))
-    out = await et.people_rank(ctx, {"months": 1, "top": 5})
-    inner = out.result["result"]
-    assert inner["status"] == "approval_required" and inner["message"] == OWNER_WAIT
-    assert gmail.calls == []
-    (approval,) = await _approvals(mapp)
-    assert approval.id == inner["approval_id"] and approval.requested_by == s["hid"]
+    thread = await _row(mapp, AssistantThread, s["employee"].chat_thread_id)
+    job_id = await _job_on(mapp, thread)
+    ctx = _Ctx(mapp, job_id, s["oid"], thread.id, s["pid"], await _token(mapp, s, None))
+    out, error = await et._app(ctx, "gmail", SEND, {"to": "a@b.co"})
+    assert out is None and error == et.FAILED  # the send asked; the tool doesn't wait on it
 
 
 @dataclass
@@ -297,6 +318,120 @@ class _Ctx:
     async def call_tool(self, name: str, data: dict) -> dict:
         identity = AgentIdentity(self.owner_id, self.agent_id, self.token)
         return await jobs.call_tool(self.app, identity, name, data, run_id=self.job_id)
+
+
+async def _card(app, s: dict, n: int, requested_by: str | None) -> Approval:
+    async with app.state.sessionmaker() as db:
+        approval = await svc.create(
+            db,
+            owner_id=s["oid"],
+            agent_id=s["pid"],
+            token_id=None,
+            summary="Send",
+            items=[svc.ItemIn("gmail", SEND, "send", {"to": f"p{n}@b.co"})],
+            settings=app.state.settings,
+            requested_by=requested_by,
+        )
+        await db.commit()
+        return approval
+
+
+async def test_collaborators_cards_have_their_own_queue(mapp):
+    s = await _shared(mapp)
+    for n in range(svc.MAX_HELPER_PENDING_PER_AGENT):
+        await _card(mapp, s, n, s["hid"])
+    with pytest.raises(svc.ApprovalError) as full:
+        await _card(mapp, s, 99, s["hid"])
+    assert str(full.value) == (
+        "Collaborators have 10 actions waiting for the owner. Try again later."
+    )
+    # the owner's 20 places are all still theirs
+    for n in range(100, 100 + svc.MAX_PENDING_PER_AGENT):
+        await _card(mapp, s, n, None)
+    with pytest.raises(svc.ApprovalError) as owners_full:
+        await _card(mapp, s, 999, None)
+    assert str(owners_full.value) == svc.MSG_TOO_MANY_PENDING
+
+
+async def test_a_full_owner_queue_leaves_collaborators_room(mapp):
+    s = await _shared(mapp)
+    for n in range(svc.MAX_PENDING_PER_AGENT):
+        await _card(mapp, s, n, None)
+    assert (await _card(mapp, s, 500, s["hid"])).requested_by == s["hid"]
+
+
+async def test_a_collaborator_sees_only_the_employees_apps(mapp, gmail):
+    s = await _setup(mapp)  # gmail and googledrive in the plan
+    async with mapp.state.sessionmaker() as db:
+        db.add(Connection(owner_id=s["oid"], provider="composio", app="slack", status="active"))
+        await db.commit()
+    gmail.apps.append(AppInfo("slack", "Slack"))
+    gmail.actions["slack"] = [ActionInfo("SLACK_SEND", "Send", {"type": "object"})]
+    tools = [*TOOLS, "apps_list", "app_actions"]
+    async with mapp.state.sessionmaker() as db:
+        plaintext, _ = await issue_token(
+            db,
+            s["oid"],
+            "employee",
+            "Employee job",
+            agent_id=s["pid"],
+            tools=tools,
+            actor_user_id=s["hid"],
+        )
+        await db.commit()
+    helper = plaintext
+    listed = await _call(mapp, s, helper, "apps_list", {"query": ""})
+    assert {a["app"] for a in listed["apps"]} == {"gmail", "googledrive"}
+    identity = AgentIdentity(s["oid"], s["pid"], helper)
+    slack = await jobs.call_tool(mapp, identity, "app_actions", {"app": "slack"})
+    assert slack["ok"] is False and slack["error"] == app_tools.NOT_ALLOWED
+    # no agent on a collaborator's token: nothing at all (fails closed)
+    bare = SimpleNamespace(owner_id=s["oid"], agent_id=None, actor_user_id=s["hid"])
+    caller = SimpleNamespace(app=mapp)
+    assert await app_tools.apps_list(caller, bare, "") == {"apps": []}
+    assert (await app_tools.app_actions(caller, bare, "gmail")).ok is False
+    ran = await app_tools.app_run(caller, bare, _run(FETCH))
+    assert ran.result["ok"] is False and gmail.calls == []
+
+
+async def test_approval_status_follows_only_the_collaborators_own_cards(mapp, gmail):
+    s = await _setup(mapp)
+    owner = await _token(mapp, s, None)
+    helper = await _token(mapp, s, s["hid"])
+    mine = await _call(mapp, s, owner, "app_run", _run(SEND, to="a@b.co"))
+    theirs = await _call(mapp, s, helper, "app_run", _run(SEND, to="z@b.co"))
+    hidden = await _call(mapp, s, helper, "approval_status", {"approval_id": mine["approval_id"]})
+    assert hidden["ok"] is False and hidden["error"] == svc.MSG_NOT_FOUND
+    seen = await _call(mapp, s, helper, "approval_status", {"approval_id": theirs["approval_id"]})
+    assert seen["status"] == "pending" and seen["message"] == OWNER_WAIT
+    # the owner's token still reads both, with the owner's wording
+    own = await _call(mapp, s, owner, "approval_status", {"approval_id": theirs["approval_id"]})
+    assert own["status"] == "pending" and own["message"] == svc.MSG_WAITING
+
+
+@pytest.mark.parametrize("ending", ["declined", "expired"])
+async def test_a_declined_or_expired_helper_card_runs_nothing(mapp, gmail, ending):
+    s = await _setup(mapp)
+    helper = await _token(mapp, s, s["hid"])
+    r = await _call(mapp, s, helper, "app_run", _run(SEND, to="a@b.co"))
+    aid = r["approval_id"]
+    if ending == "declined":
+        d = await s["owner"].post(f"/api/approvals/{aid}/decision", json={"approve": False})
+        assert d.status_code == 200, d.text
+    else:
+        async with mapp.state.sessionmaker() as db:
+            await db.execute(
+                update(Approval)
+                .where(Approval.id == aid)
+                .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+            )
+            await db.commit()
+        d = await s["owner"].post(f"/api/approvals/{aid}/decision", json={"approve": True})
+        assert d.status_code != 200
+    await run_approved(mapp, aid)
+    assert gmail.calls == []
+    status = await _call(mapp, s, helper, "approval_status", {"approval_id": aid})
+    assert status["status"] == ("rejected" if ending == "declined" else "expired")
 
 
 async def test_a_helpers_knowledge_write_names_who_asked(mapp, kdb):

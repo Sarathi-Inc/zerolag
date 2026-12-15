@@ -280,6 +280,8 @@ def _needs_action(status: str) -> str | None:
 async def apps_list(request: Request, token: ModelToken, query: str) -> dict:
     owner_id = token.owner_id
     q = query.strip().lower()
+    if _helper(token) and token.agent_id is None:
+        return {"apps": []}  # a collaborator sees only the employee's apps; none without one
     async with request.app.state.sessionmaker() as db:
         owned = list(
             (
@@ -369,6 +371,8 @@ async def _list_actions(request: Request, owner_id: str, conn: Connection) -> li
 
 
 async def app_actions(request: Request, token: ModelToken, app_slug: str) -> ToolResult:
+    if _helper(token) and token.agent_id is None:
+        return ToolResult(ok=False, error=NOT_ALLOWED)
     async with request.app.state.sessionmaker() as db:
         if token.agent_id is not None and not await _agent_may_use(
             db, token.owner_id, token.agent_id, app_slug, None
@@ -622,6 +626,9 @@ async def _gate(
     # Zerolag's own slugs (browser steps, knowledge writes) are never an app's.
     if app_slug in approvals.RESERVED_APPS:
         return _Refusal(NOT_ALLOWED)
+    # A collaborator's test always runs as an agent: no agent, no app (fails closed).
+    if _helper(token) and token.agent_id is None:
+        return _Refusal(NOT_ALLOWED)
     async with request.app.state.sessionmaker() as db:
         # 2. the agent may use this app and action (dev tokens: any connected app)
         if token.agent_id is not None and not await _agent_may_use(
@@ -853,6 +860,9 @@ async def approval_status(request: Request, token: ModelToken, approval_id: str)
             approval = await approvals.get_for_agent(
                 db, token.owner_id, token.agent_id, approval_id
             )
+        # A collaborator's token follows only the cards their own tests asked for.
+        if approval is not None and _helper(token) and approval.requested_by != token.actor_user_id:
+            approval = None
         if approval is None:
             return ToolResult(
                 ok=True,
@@ -891,7 +901,11 @@ async def approval_status(request: Request, token: ModelToken, approval_id: str)
     result: dict[str, Any] = {
         "approval_id": approval_id,
         "status": status,
-        "message": STATUS_MESSAGES[status],
+        "message": (
+            approvals.MSG_WAITING_OWNER
+            if status == "pending" and _helper(token)
+            else STATUS_MESSAGES[status]
+        ),
         "items": cap_entries(items),
         "note": NOTE,
     }

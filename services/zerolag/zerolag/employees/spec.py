@@ -33,6 +33,10 @@ KIND = "employee"
 # Delegate-only: an employee never proposes another, nor stops to ask (a routine has nobody
 # to answer).
 NOT_OFFERED = (brain.PROPOSE_EMPLOYEE, brain.ASK_PERSON)
+# Not in a collaborator's helper thread: these read the owner's mailbox in bulk from code (a
+# scan, an attachment, a message before filing). Every app call there waits for the owner, so
+# the tool could never finish; the collaborator uses app_run / app_propose instead.
+HELPER_NOT_OFFERED = ("people_rank", "attachment_text", "drive_file_attachment")
 
 # Employee-only tools (Task 2: people_rank, attachment_text, knowledge_write...). Each runs
 # in-process (`JobTool.run`), calling gateway tools through `ctx.call_tool`.
@@ -120,10 +124,10 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
             routine_name = routine_name or "Routine"
     # A collaborator's helper thread never drives a browser (it could sign in to the owner's
     # accounts), so its tools leave the browser out.
-    skip = NOT_OFFERED + (browser_tools.NAMES if helper else ())
+    skip = NOT_OFFERED + ((*browser_tools.NAMES, *HELPER_NOT_OFFERED) if helper else ())
     tools = [t for t in brain.base_tools(ctx.app) if t.name not in skip]
     names = {t.name for t in tools}
-    tools += [t for name, t in _EXTRA.items() if name not in names]
+    tools += [t for name, t in _EXTRA.items() if name not in names and name not in skip]
     tools, memory = await brain.with_memory(ctx, tools)
     return jobs.JobSpec(
         system_prompt=system_prompt(

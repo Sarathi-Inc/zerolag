@@ -25,11 +25,9 @@ untrusted data (the employee spec wraps every tool but Zerolag's bookkeeping one
 """
 
 import asyncio
-import functools
 import hashlib
 import tempfile
 from collections import Counter
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from pathlib import Path, PurePosixPath
@@ -88,29 +86,6 @@ _AUTOMATED_LOCAL = ("noreply", "no-reply", "donotreply", "do-not-reply", "mailer
 # --- the gateway, from code ------------------------------------------------------------------
 
 
-class _HeldForOwner(Exception):
-    """The gateway held an app call for the owner's approval (a collaborator's test asks for
-    every action, reads too). The tool stops at its first such call and hands the gateway's
-    answer back, so the job waits on that one card; nothing else is read or asked."""
-
-    def __init__(self, body: dict) -> None:
-        super().__init__("held for the owner")
-        self.body = body
-
-
-def _waits_for_owner(
-    tool: Callable[[jobs.JobContext, dict], Awaitable[jobs.ToolOutcome]],
-) -> Callable[[jobs.JobContext, dict], Awaitable[jobs.ToolOutcome]]:
-    @functools.wraps(tool)
-    async def run(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
-        try:
-            return await tool(ctx, data)
-        except _HeldForOwner as held:
-            return jobs.ToolOutcome(held.body)
-
-    return run
-
-
 async def _app(
     ctx: jobs.JobContext, app: str, action: str, args: dict, *, whole: bool = False
 ) -> tuple[dict | None, str | None]:
@@ -127,8 +102,6 @@ async def _app(
         error = body.get("error") if isinstance(body, dict) else None
         return None, error if isinstance(error, str) else FAILED
     inner = body.get("result") if isinstance(body.get("result"), dict) else {}
-    if inner.get("status") == "approval_required" and isinstance(inner.get("approval_id"), str):
-        raise _HeldForOwner(body)
     if not inner.get("ok"):
         error = inner.get("error")
         return None, error if isinstance(error, str) else FAILED
@@ -296,7 +269,6 @@ async def _own_address(ctx: jobs.JobContext) -> str | None:
     return email.strip().lower() if isinstance(email, str) and "@" in email else None
 
 
-@_waits_for_owner
 async def people_rank(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     months, top = data.get("months", MAX_MONTHS), data.get("top", 25)
     if (
@@ -439,7 +411,6 @@ def _read(path: Path) -> str:
     return "\n\n".join(b.text for b in parsed.blocks if b.text and b.text.strip())
 
 
-@_waits_for_owner
 async def attachment_text(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     from zerolag_knowledge.ingest.parse import SUPPORTED_SUFFIXES, ParseError
 
@@ -783,7 +754,6 @@ def _label(f: dict) -> str:
     return (label + ")")[:200]
 
 
-@_waits_for_owner
 async def drive_file_attachment(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     files = _files(data)
     if files is None:

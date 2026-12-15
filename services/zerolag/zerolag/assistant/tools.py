@@ -345,12 +345,16 @@ async def _posted_approval(ctx: jobs.JobContext, approval_id: str) -> bool:
 
 
 async def _on_helper_thread(ctx: jobs.JobContext) -> bool:
-    """The job runs in a collaborator's helper thread (their test of an AI employee)."""
+    """The job runs in a collaborator's helper thread (their test of an AI employee). Fails
+    closed: a thread that isn't found gets the collaborator's wording, which promises nothing
+    about who answers."""
     async with ctx.app.state.sessionmaker() as db:
-        helper = await db.scalar(
-            select(AssistantThread.helper_user_id).where(AssistantThread.id == ctx.thread_id)
-        )
-    return helper is not None
+        found = (
+            await db.execute(
+                select(AssistantThread.helper_user_id).where(AssistantThread.id == ctx.thread_id)
+            )
+        ).first()
+    return found is None or found[0] is not None
 
 
 async def around_tool(ctx: jobs.JobContext, name: str, data: dict, run) -> jobs.ToolOutcome:
