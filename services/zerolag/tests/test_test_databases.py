@@ -1,9 +1,9 @@
 """The test suite's own database plumbing: one database per xdist worker, made when missing."""
 
-from conftest import TEST_DB_URL, ensure_database, worker_db_url
+from conftest import TEST_DB_URL, ensure_database, tables_to_empty, worker_db_url
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 PROBE_DB = "zerolag_test_ensure_probe"
 
@@ -46,3 +46,69 @@ async def test_ensure_database_creates_a_missing_one_with_vector():
         assert ext == 1
     finally:
         await _drop_probe()
+
+
+# The next tests run in file order (one worker per file) and rely on each other's leftovers:
+# each "_1" test writes and leaves rows; its "_2" test checks the per-test cleanup removed them.
+
+
+async def _owner_project_build(engine) -> str:
+    from zerolag.accounts.models import User
+    from zerolag.builder.models import Project
+    from zerolag.generate.models import Build
+
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as s:
+        u = User(email="cleanup@example.invalid", password_hash="x")
+        s.add(u)
+        await s.flush()
+        p = Project(owner_id=u.id, title="t", prompt="p")
+        s.add(p)
+        await s.flush()
+        b = Build(project_id=p.id, owner_id=u.id, prd_version=1)
+        s.add(b)
+        await s.commit()
+        return b.id
+
+
+async def _add_build_file(engine, build_id: str) -> int:
+    from zerolag.generate.models import BuildFile
+
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as s:
+        f = BuildFile(build_id=build_id, path="a.txt", content="a")
+        s.add(f)
+        await s.commit()
+        return f.id
+
+
+async def test_empty_tables_are_left_alone(_engine):
+    async with _engine.begin() as conn:
+        assert await tables_to_empty(conn) == ['"build_files"']
+
+
+async def test_a_written_table_is_listed(_engine):
+    await _owner_project_build(_engine)
+    async with _engine.begin() as conn:
+        listed = await tables_to_empty(conn)
+    assert {'"users"', '"projects"', '"builds"', '"build_files"'} <= set(listed)
+    assert '"memory_events"' not in listed
+
+
+async def test_a_written_table_is_emptied_1_leave_a_user(_engine):
+    await _owner_project_build(_engine)
+
+
+async def test_a_written_table_is_emptied_2_it_is_gone(_engine):
+    async with _engine.connect() as conn:
+        assert await conn.scalar(text("SELECT count(*) FROM users")) == 0
+
+
+async def test_sequence_restarts_1_insert_build_files(_engine):
+    build = await _owner_project_build(_engine)
+    await _add_build_file(_engine, build)
+
+
+async def test_sequence_restarts_2_ids_start_at_1(_engine):
+    build = await _owner_project_build(_engine)
+    assert await _add_build_file(_engine, build) == 1
