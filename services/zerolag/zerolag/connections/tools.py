@@ -401,7 +401,9 @@ async def app_actions(request: Request, token: ModelToken, app_slug: str) -> Too
 
 
 async def _calls_last_minute(db: AsyncSession, token: ModelToken) -> int:
-    """App calls by this agent (or dev token) in the last minute: app_run and app_propose."""
+    """App calls by this agent (or dev token) in the last minute: app_run and app_propose.
+    An agent's outside callers' jobs and its own work are counted apart (the token's
+    `outside`), so outside work can't use up the owner's own budget."""
     stmt = (
         select(func.count())
         .select_from(ToolEvent)
@@ -412,7 +414,9 @@ async def _calls_last_minute(db: AsyncSession, token: ModelToken) -> int:
         )
     )
     if token.agent_id is not None:
-        stmt = stmt.where(ToolEvent.agent_id == token.agent_id)
+        stmt = stmt.join(ModelToken, ModelToken.id == ToolEvent.token_id).where(
+            ToolEvent.agent_id == token.agent_id, ModelToken.outside.is_(token.outside)
+        )
     else:
         stmt = stmt.where(ToolEvent.token_id == token.id)
     return int(await db.scalar(stmt) or 0)
@@ -427,7 +431,10 @@ async def _admit(request: Request, token: ModelToken, reads: int = 0) -> list[st
     or None when the call is refused (then nothing is written).
     """
     async with request.app.state.sessionmaker() as db:
+        # One lock per count: outside callers' jobs and the owner's own work apart.
         key = f"app_run:{token.owner_id}:{token.agent_id or token.id}"
+        if token.outside:
+            key += ":outside"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
         if await _calls_last_minute(db, token) + reads > APP_RUN_MINUTE_LIMIT:
             return None

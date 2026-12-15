@@ -271,7 +271,11 @@ async def spend_refusal(
     return None
 
 
-async def requests_last_minute(db: AsyncSession, agent_id: str, now: datetime) -> int:
+async def requests_last_minute(
+    db: AsyncSession, agent_id: str, now: datetime, *, outside: bool = False
+) -> int:
+    """Model calls in the last 60 s by one agent's tokens: its outside callers' jobs and its
+    own work are counted apart (`outside`), so outside work can't use up the owner's own."""
     count = await db.scalar(
         select(func.count())
         .select_from(UsageEvent)
@@ -280,6 +284,7 @@ async def requests_last_minute(db: AsyncSession, agent_id: str, now: datetime) -
             UsageEvent.agent_id == agent_id,
             # test sessions share the id but not the limit
             ModelToken.purpose.in_(AGENT_PURPOSES),
+            ModelToken.outside.is_(outside),
             UsageEvent.created_at > now - timedelta(seconds=60),
         )
     )
@@ -306,16 +311,21 @@ KNOWLEDGE_TOOLS = ("knowledge", "knowledge_search")
 KNOWLEDGE_MINUTE_LIMIT = 120
 
 
-async def knowledge_calls_last_minute(db: AsyncSession, owner_id: str, agent_id: str) -> int:
+async def knowledge_calls_last_minute(
+    db: AsyncSession, owner_id: str, agent_id: str, *, outside: bool = False
+) -> int:
     """Knowledge searches that ran in the last 60 s for one agent, over both paths and all
-    of its tokens. Refusals don't count."""
+    of its tokens of one class (outside callers' jobs, or its own work). Refusals don't
+    count."""
     return int(
         await db.scalar(
             select(func.count())
             .select_from(ToolEvent)
+            .join(ModelToken, ModelToken.id == ToolEvent.token_id)
             .where(
                 ToolEvent.owner_id == owner_id,
                 ToolEvent.agent_id == agent_id,
+                ModelToken.outside.is_(outside),
                 ToolEvent.tool.in_(KNOWLEDGE_TOOLS),
                 ToolEvent.status != "refused",
                 ToolEvent.created_at > datetime.now(UTC) - timedelta(seconds=60),
@@ -327,7 +337,8 @@ async def knowledge_calls_last_minute(db: AsyncSession, owner_id: str, agent_id:
 
 async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datetime) -> int:
     """Tool calls that ran in the last 60 s: per agent for agent tokens (across all of that
-    agent's tokens), per token otherwise. Refusals don't count, so a refused caller isn't
+    agent's tokens of the same class: outside callers' jobs, or its own work), per token
+    otherwise. Refusals don't count, so a refused caller isn't
     locked out for longer than the window."""
     stmt = (
         select(func.count())
@@ -342,7 +353,9 @@ async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datet
     )
     if token.purpose in AGENT_PURPOSES and token.agent_id is not None:
         stmt = stmt.join(ModelToken, ModelToken.id == ToolEvent.token_id).where(
-            ToolEvent.agent_id == token.agent_id, ModelToken.purpose.in_(AGENT_PURPOSES)
+            ToolEvent.agent_id == token.agent_id,
+            ModelToken.purpose.in_(AGENT_PURPOSES),
+            ModelToken.outside.is_(token.outside),
         )
     else:
         stmt = stmt.where(ToolEvent.token_id == token.id)

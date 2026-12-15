@@ -80,7 +80,9 @@ async def knowledge_search(request: Request, db: Db) -> JSONResponse:
             )
         )
     )
-    recent = await knowledge_calls_last_minute(db, token.owner_id, token.agent_id)
+    recent = await knowledge_calls_last_minute(
+        db, token.owner_id, token.agent_id, outside=token.outside
+    )
     if recent >= KNOWLEDGE_MINUTE_LIMIT:
         db.add(_event(token, status="refused"))
         await db.commit()

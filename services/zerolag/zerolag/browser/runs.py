@@ -532,9 +532,10 @@ async def start(
         )
         if int(active or 0) >= MAX_ACTIVE:
             return {"ok": False, "error": TOO_MANY}
-        # The run's own model token: an agent's run spends from the agents' share (the
-        # Assistant's, like the Assistant, from the owner's cap only). It ends with the run
-        # (revoked) and at the latest at its minutes plus 5.
+        # The run's own model token: the job token's purpose and outside flag, so an agent's
+        # or an outside task's run spends from the agents' share (the Assistant's chat run,
+        # like the Assistant, from the owner's cap only). It ends with the run (revoked) and
+        # at the latest at its minutes plus 5.
         if token.purpose in AGENT_PURPOSES:
             plaintext, row_t = await issue_token(
                 db,
@@ -544,6 +545,7 @@ async def start(
                 agent_id=token.agent_id,
                 long_running=token.long_running,
                 expires_at=_token_end(settings),
+                outside=token.outside,
             )
         else:
             plaintext, row_t = await issue_token(

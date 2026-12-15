@@ -474,6 +474,7 @@ class JobContext:
     thread_id: str
     agent_id: str
     kind: str
+    outside: bool = False  # an outside caller's task (the job row's flag)
 
     @property
     def settings(self) -> Any:
@@ -500,7 +501,9 @@ class JobContext:
 
 
 def _ctx(app: Any, job: AssistantJob) -> JobContext:
-    return JobContext(app, job.id, job.owner_id, job.thread_id, job.agent_id, job.kind)
+    return JobContext(
+        app, job.id, job.owner_id, job.thread_id, job.agent_id, job.kind, bool(job.outside)
+    )
 
 
 async def call_tool(
@@ -564,6 +567,7 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
             max_tool_calls=MAX_TOOL_CALLS,
             long_running=True,  # all of the Assistant's tokens: the counts are per agent
             expires_at=_now() + TOKEN_LIFETIME,
+            outside=job.outside,  # counted apart from the owner's own work
         )
         if job.token_id:
             await _revoke(db, job.token_id)
@@ -620,6 +624,8 @@ async def start_job(
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
         raise LookupError(f"no job kind {kind}")
+    if outside and agent_id is None and kind != ASSISTANT_KIND:
+        raise ValueError("an outside job without an AI employee is Delegate's (kind assistant)")
     settings = app.state.settings
     limits = limits or Limits(max_usd=settings.assistant_job_usd)
     async with _sm(app)() as db:

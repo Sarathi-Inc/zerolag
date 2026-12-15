@@ -488,15 +488,11 @@ async def with_memory(ctx: jobs.JobContext, tools: list[jobs.JobTool]) -> tuple[
 
 async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     tools = base_tools(ctx.app)
-    async with ctx.app.state.sessionmaker() as db:
-        outside = await db.scalar(
-            select(AssistantThread.outside).where(AssistantThread.id == ctx.thread_id)
-        )
-    if outside:  # an outside task (a personal token's): it can't offer the person a card
+    if ctx.outside:  # an outside task (a personal token's): it can't offer the person a card
         tools = [t for t in tools if t.name != PROPOSE_EMPLOYEE]
     tools, section = await with_memory(ctx, tools)
     return jobs.JobSpec(
-        system_prompt=system_prompt(section),
+        system_prompt=system_prompt(section, outside=ctx.outside),
         tools=tools,
         wrap_result=wrap_result,
         around_tool=around_tool,

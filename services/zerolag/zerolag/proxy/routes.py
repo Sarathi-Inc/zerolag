@@ -124,7 +124,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
     if (
         token.purpose in AGENT_PURPOSES
         and token.agent_id is not None
-        and await requests_last_minute(db, token.agent_id, now)
+        and await requests_last_minute(db, token.agent_id, now, outside=token.outside)
         >= (settings.task_rpm_limit if token.long_running else settings.agent_rpm_limit)
     ):
         return anthropic_error(
