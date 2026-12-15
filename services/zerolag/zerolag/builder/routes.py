@@ -18,7 +18,7 @@ from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.roster import roster, week_start
-from zerolag.builder.tools import latest_version
+from zerolag.builder.tools import NO_SHARED_EMPLOYEE, latest_version
 from zerolag.employees.identity import activate
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
@@ -51,6 +51,8 @@ Json = Annotated[None, Depends(require_json)]
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 UNTITLED = "New agent"
+# The usage summary's account-wide figures, hidden from a collaborator.
+ACCOUNT_FIGURES = ("accountSpentUsd", "capUsd", "agentSpentUsd", "agentCapUsd")
 APPROVED_MESSAGE = "This plan is already approved."
 NO_TIER_MESSAGE = "That model size isn't available right now."
 NO_PLAN_MESSAGE = "There's no plan to approve yet."
@@ -131,9 +133,13 @@ def _start_from(text: str):
     return start
 
 
-async def _turn(request: Request, scope: OwnerScope, project: Project, text: str) -> None:
+async def _turn(
+    request: Request, scope: OwnerScope, project: Project, text: str, collaborator: bool = False
+) -> None:
     try:
-        await run_turn(request.app, scope.db, project, text, _start_from(text))
+        await run_turn(
+            request.app, scope.db, project, text, _start_from(text), collaborator=collaborator
+        )
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await _retitle(scope.db, project)
@@ -195,8 +201,8 @@ async def get_project(access: Agent) -> dict[str, Any]:
 
 @router.get("/{project_id}/usage")
 async def project_usage(access: Agent, request: Request, days: Days = 30) -> dict[str, Any]:
-    # The owner's usage: a collaborator's turns are spent on the owner's account.
-    return await usage_summary(
+    # The owner's usage (a collaborator's turns are spent on the owner's account).
+    out = await usage_summary(
         access.scope.db,
         access.owner,
         request.app.state.catalog,
@@ -204,6 +210,9 @@ async def project_usage(access: Agent, request: Request, days: Days = 30) -> dic
         days,
         access.project.id,
     )
+    if access.role == "collaborator":  # this agent's figures only, never the account's
+        out["today"].update(dict.fromkeys(ACCOUNT_FIGURES))
+    return out
 
 
 @router.get("/{project_id}/versions")
@@ -256,7 +265,7 @@ async def send_message(
     _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
     project = access.project
-    await _turn(request, access.scope, project, body.text)
+    await _turn(request, access.scope, project, body.text, access.role == "collaborator")
     return await _draft(access.scope.db, project)
 
 
@@ -277,6 +286,12 @@ async def approve_project(
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
     latest = await latest_version(db, project.id)
+    if (
+        access.role == "collaborator"
+        and latest is not None
+        and latest.data.get("template") == EMPLOYEE
+    ):  # an AI employee can't be shared yet: only its owner may activate one
+        raise HTTPException(status_code=403, detail=NO_SHARED_EMPLOYEE)
     if (
         project.status == "ready"
         and latest is not None

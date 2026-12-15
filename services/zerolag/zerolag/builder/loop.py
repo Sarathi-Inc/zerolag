@@ -85,9 +85,13 @@ async def run_turn(
     project: Project,
     user_text: str,
     on_message: Callable[[Project], None] | None = None,
+    *,
+    collaborator: bool = False,
 ) -> Project:
     """`on_message` makes further changes to the project that are committed together with
-    the person's message (before the builder is called)."""
+    the person's message (before the builder is called). `collaborator`: the person is a
+    collaborator on the owner's agent (the builder's tools keep the owner's other knowledge
+    and apps from them)."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -101,7 +105,7 @@ async def run_turn(
             snapshot = {a.key: getattr(project, a.key) for a in Project.__mapper__.column_attrs}
             user_message = ui_message("user", user_text)
             try:
-                await _run(app, db, project, user_text, user_message, on_message)
+                await _run(app, db, project, user_text, user_message, on_message, collaborator)
                 await db.commit()
             except Exception:
                 log.exception("builder turn failed for project %s", project.id)
@@ -189,6 +193,7 @@ async def _run(
     user_text: str,
     user_message: dict[str, Any],
     on_message: Callable[[Project], None] | None,
+    collaborator: bool = False,
 ) -> None:
     """Unexpected exceptions propagate to `run_turn`, which handles them."""
     project.messages = _mark_answer(list(project.messages), user_text)
@@ -238,7 +243,14 @@ async def _run(
                         if ended:
                             results.append(_tool_result(b.id, _SKIPPED, is_error=True))
                             continue
-                        outcome = await dispatch(b.name, b.input, db=db, project=project, app=app)
+                        outcome = await dispatch(
+                            b.name,
+                            b.input,
+                            db=db,
+                            project=project,
+                            app=app,
+                            collaborator=collaborator,
+                        )
                         results.append(_tool_result(b.id, outcome.result, outcome.is_error))
                         if outcome.messages:
                             _say(project, *outcome.messages)
