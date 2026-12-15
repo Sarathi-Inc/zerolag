@@ -101,7 +101,7 @@ async def _builder_tokens(app, oid) -> list[ModelToken]:
 # --- whose turn it was ------------------------------------------------------------------------
 
 
-async def test_collaborator_turn_spend_carries_actor_and_agent(app, upstream_mock):
+async def test_collaborator_turn_spend_carries_actor_and_agent(app, upstream_mock, kdb):
     Script(
         upstream_mock,
         _msg([tool("ask_question", QUESTION)]),
@@ -121,7 +121,7 @@ async def test_collaborator_turn_spend_carries_actor_and_agent(app, upstream_moc
 # --- the refusal ------------------------------------------------------------------------------
 
 
-async def test_used_up_allowance_refuses_the_collaborator_not_the_owner(app, upstream_mock):
+async def test_used_up_allowance_refuses_the_collaborator_not_the_owner(app, upstream_mock, kdb):
     Script(upstream_mock, _msg([tool("ask_question", QUESTION)]))
     owner, _oid, helper, _hid, pid = await _shared(app)
     r = await owner.put(f"/api/projects/{pid}/sharing/allowance", json={"helperAllowanceUsd": "0"})

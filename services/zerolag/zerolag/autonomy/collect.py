@@ -22,12 +22,12 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from zerolag.assistant.models import AssistantJob, AssistantStep, on_helper_thread
+from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread, on_helper_thread
 from zerolag.autonomy import history
 from zerolag.autonomy.models import AgentAutonomy, AgentRun
 from zerolag.builder.models import Project
@@ -134,7 +134,7 @@ async def _move_mark(db: AsyncSession, project_id: str, owner_id: str, mark: str
 async def refused_in(db: AsyncSession, job: AssistantJob) -> int:
     """The agent's actions declined while `job` ran that belong to it: of the agent's jobs
     running when an action was declined, the one that started last (a job still running
-    counts as running)."""
+    counts as running). Collaborators' helper jobs and their declined cards are left out."""
     started = _utc(job.created_at)
     ended = _utc(job.ended_at) if job.ended_at is not None else None
     later = aliased(AssistantJob)
@@ -149,12 +149,17 @@ async def refused_in(db: AsyncSession, job: AssistantJob) -> int:
             ),
             later.created_at <= Approval.decided_at,
             or_(later.ended_at.is_(None), later.ended_at >= Approval.decided_at),
+            # a collaborator's test running meanwhile isn't one of the agent's own jobs
+            ~exists().where(
+                AssistantThread.id == later.thread_id, AssistantThread.helper_user_id.is_not(None)
+            ),
         )
         .exists()
     )
     where = [
         Approval.agent_id == job.agent_id,
         Approval.status == "rejected",
+        Approval.requested_by.is_(None),  # a declined helper card isn't the agent's own
         Approval.decided_at >= started,
         ~newer_running,
     ]

@@ -218,7 +218,8 @@ async def spent_this_month(db: AsyncSession, owner_id: str, now: datetime) -> De
 
 
 async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
-    """Model plus tool spend since 00:00 UTC from deployed agents' and AI employees' tokens."""
+    """Model plus tool spend since 00:00 UTC from deployed agents' and AI employees' tokens,
+    leaving out collaborators' (the agent's helper allowance holds those)."""
     now = now.astimezone(UTC)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1)
@@ -231,6 +232,7 @@ async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> D
             .where(
                 table.owner_id == owner_id,
                 ModelToken.purpose.in_(SHARE_PURPOSES),
+                ModelToken.actor_user_id.is_(None),  # collaborators' tests: their allowance
                 table.created_at >= start,
                 table.created_at < end,
             )
