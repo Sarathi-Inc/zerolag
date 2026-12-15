@@ -28,6 +28,10 @@ loop evals run their cases one at a time (about 10–15 min a run).
 | 12 workers, test Postgres | 3 min 36 s (the slowest files set the floor) |
 | 16 workers, test Postgres | hung at 98% on one test (hence the timeout) |
 | One at a time, test Postgres, cheaper cleanup | 11 min 51 s |
+| **After the change** (`scripts/check py`, 2 runs) | **3 min 14 s, 3 min 25 s** (3076 passed) |
+
+After the change the template tests (about 7 min, unchanged) are the largest step of
+`scripts/check py` (about 11 min in all).
 
 The dev Postgres runs with defaults (100 connections, 32 taken by the stack; 64 locks per
 transaction): 8 workers hit connection timeouts once, 12 ran out of lock memory once. Emptying all 42
