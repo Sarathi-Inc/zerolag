@@ -23,7 +23,7 @@ only the rules and the map.
 - Capability levels: `docs/agent-builder-capability-levels.md` is the single source of truth for
   the levels' order, scope and status; change it first. Levels 1–7 are built
   (Level 5: AI employees with apps, browser, approvals, routines, and the Assistant, shown as Delegate; since 2026-12-15 employees also take tasks
-  from outside software over REST, with their own keys, and actions still wait for approval;
+  from outside software over REST, with their own keys, and actions still wait for approval; your own AI tools reach them, and Delegate, through the MCP server at `/mcp` with a personal token;
   Level 6: memory — the Assistant and AI employees remember you; deployed chat agents
   remember each of their users).
   Level 7: agents learn from feedback — saved tests, versions with one-click revert, the feedback

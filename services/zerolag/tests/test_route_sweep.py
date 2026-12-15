@@ -364,7 +364,7 @@ async def _create_personal_token(client: httpx.AsyncClient):
     token_id = r.json()["token"]["id"]
 
     async def verify(client_a: httpx.AsyncClient) -> None:
-        listed = (await client_a.get("/api/personal-tokens")).json()
+        listed = (await client_a.get("/api/personal-tokens")).json()["tokens"]
         assert [t["id"] for t in listed] == [token_id]  # not revoked
 
     return token_id, verify

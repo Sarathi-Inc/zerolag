@@ -46,6 +46,11 @@ function Row({ t, now }: { t: ThreadSummary; now: Date }) {
         </span>
         <span className="flex flex-wrap items-center gap-2">
           <StateChip state={t.state} />
+          {t.outside ? (
+            <span className="inline-flex h-[22px] items-center rounded-full bg-surface-muted px-2 text-[12px] font-medium text-muted">
+              {t.source || "From outside"}
+            </span>
+          ) : null}
           {t.private ? (
             <span className="inline-flex h-[22px] items-center rounded-full bg-surface-muted px-2 text-[12px] font-medium text-muted">
               Private

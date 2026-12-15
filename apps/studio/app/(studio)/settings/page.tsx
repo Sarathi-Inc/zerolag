@@ -282,6 +282,19 @@ export default function Page() {
           </Link>
         ) : null}
 
+        <Link
+          href="/settings/personal-access"
+          className="flex items-center justify-between rounded-card border border-border bg-surface p-5 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+        >
+          <span>
+            <span className="block text-xl font-semibold text-text">Personal access</span>
+            <span className="mt-1 block text-[13px] text-muted">
+              Tokens that let your own AI tools reach your AI employees and Delegate.
+            </span>
+          </span>
+          <ChevronRight className="size-5 text-muted" aria-hidden="true" />
+        </Link>
+
         <Section id="timezone-h" title="Time zone" description="The one time zone for every agent: schedules and dates use it.">
           <TimezoneSetting />
         </Section>

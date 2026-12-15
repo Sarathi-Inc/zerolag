@@ -22,7 +22,8 @@ TOOLS = "Agents that search the web, read pages, fetch public data, calculate an
 CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
 USE = (
     "Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key. "
-    "AI employees can take tasks from your own software over a REST API, MCP or A2A, with their own keys."
+    "AI employees can take tasks from your own software over a REST API, MCP or A2A, with their own keys, "
+    "and your own AI tools reach them, and Delegate, through Zerolag's MCP server with a personal token."
 )
 HISTORY = "Every run is recorded with its cost."
 MEMORY = (

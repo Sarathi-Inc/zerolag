@@ -144,6 +144,31 @@ async def test_list_employees_shows_only_the_tokens_scope(running):
     assert names == ["Sales helper", "Bookkeeper", "Out of reach"]
 
 
+async def test_one_bad_plan_does_not_break_list_employees(running):
+    from sqlalchemy import update
+
+    from zerolag.builder.models import PrdVersion
+
+    app = running
+    owner, _ = await _owner(app)
+    good = await _employee(app, owner, _named("Good one"))
+    bad = await _employee(app, owner, _named("Broken plan"))
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(PrdVersion)
+            .where(PrdVersion.project_id == bad.project_id)
+            .values(data={"employee": {"role": "not a role"}})
+        )
+        await db.commit()
+    _row, plaintext = await _token(app, owner)
+    async with session(app, plaintext) as mcp:
+        r = await mcp.call_tool("list_employees", {})
+    assert not r.is_error, r.content
+    roles = {e["name"]: e["role"] for e in r.structured_content["result"]}
+    assert roles == {"Good one": "Keep the inbox short", "Broken plan": ""}
+    assert good.id
+
+
 async def test_ask_employee_by_slug_or_name_then_get_task(running):
     app = running
     owner, _ = await _owner(app)
@@ -307,6 +332,7 @@ async def test_the_minute_limit_counts_by_token(running, client):
         assert r.status_code == 200
     r = await client.post("/mcp", json=LIST, headers=RPC | _auth(one))
     assert (r.status_code, r.json()) == (429, {"detail": TOO_FAST_TOKEN})
+    assert int(r.headers["Retry-After"]) > 0
     r = await client.post("/mcp", json=LIST, headers=RPC | _auth(two))
     assert r.status_code == 200
 

@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Tool as MCPTool
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -110,7 +110,7 @@ async def _role(app: FastAPI, employee: Employee) -> str:
     async with app.state.sessionmaker() as db:
         try:
             plan = await load_plan(db, employee.project_id, employee.prd_version)
-        except NotAnEmployee:
+        except (NotAnEmployee, ValidationError):
             return ""
     return plan.role.goals[0][:ROLE_MAX]
 

@@ -553,6 +553,39 @@ curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/
 - **Not supported**, each with a plain sentence as the answer: streaming, subscribing to a task,
   and creating or deleting push-notification configs.
 
+### Your own AI tools (personal tokens)
+
+A personal token lets your own AI tools (Claude Code, Cursor and other MCP clients) reach your
+AI employees, and optionally Delegate, through one MCP server at `$BASE/mcp`. Keys belong to one
+employee; a token belongs to you.
+
+- **Make one** in Settings, then Personal access. Name it, choose All AI employees or pick some,
+  decide on the Delegate switch (off by default) and when it expires: 30 days, 90 days (the
+  default) or a date within a year. The token (`zlp_…`) is shown once: "Copy it now: it won't be
+  shown again."
+- **Claude Code config**, with your token in place of the placeholder:
+
+```json
+{"mcpServers": {"zerolag": {"type": "http",
+                            "url": "http://localhost:8000/mcp",
+                            "headers": {"Authorization": "Bearer <your token>"}}}}
+```
+
+- **Tools:** `list_employees` (name, slug, role and status of the employees the token reaches),
+  `ask_employee(employee, input, data?)` (by slug or name), `get_task(task_id)` and
+  `cancel_task(task_id)`. Only the token that started a task can read, cancel or reply to it.
+- **Delegate switch:** with it on, `ask_delegate(input)` and `reply(task_id, input)` appear.
+  Anything you could ask Delegate, the token can ask; actions still wait for your approval. It
+  can't create new employees, and it has no memory (it neither reads nor saves any). When
+  Delegate needs an answer, the task ends `succeeded` with a `question`; answer it with `reply`,
+  which continues on the same thread as a new task.
+- **Expiry and revoke:** an expired or revoked token is refused at once. Revoking cancels its
+  tasks still waiting to start; tasks already running carry on.
+- **Limits:** 60 requests a minute and 20 new tasks an hour per token. Outside work has its own
+  per-minute budget, separate from your own, so the two don't crowd each other out.
+- **Spend** counts toward the agents' share of your daily cap. Approval cards, Work and Delegate
+  history say "From outside · <token name>".
+
 ### Memory
 
 The Assistant and your AI employees share one memory about you, so you say a preference once

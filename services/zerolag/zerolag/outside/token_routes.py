@@ -65,13 +65,14 @@ def _expiry(body: TokenBody) -> datetime:
 
 
 @router.get("")
-async def list_tokens(db: Db, owner: Owner) -> list[dict[str, Any]]:
+async def list_tokens(request: Request, db: Db, owner: Owner) -> dict[str, Any]:
     rows = await db.scalars(
         select(PersonalToken)
         .where(PersonalToken.owner_id == owner.id, PersonalToken.revoked_at.is_(None))
         .order_by(PersonalToken.created_at, PersonalToken.id)
     )
-    return [_token(t) for t in rows]
+    base = request.app.state.settings.public_base_url.rstrip("/")
+    return {"tokens": [_token(t) for t in rows], "base_url": base}
 
 
 @router.post("", status_code=201)

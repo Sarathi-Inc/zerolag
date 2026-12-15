@@ -124,7 +124,9 @@ async def test_a_token_is_shown_once_stored_hashed_and_expires(app, owner):
     async with app.state.sessionmaker() as db:
         row = await db.get(PersonalToken, made["id"])
     assert row.token_hash == hash_token(plaintext) and row.owner_id == owner_id
-    listed = (await c.get(URL)).json()
+    page = (await c.get(URL)).json()
+    assert page["base_url"] == app.state.settings.public_base_url.rstrip("/")
+    listed = page["tokens"]
     assert [t["id"] for t in listed] == [made["id"]]
     assert plaintext not in str(listed) and row.token_hash not in str(listed)
     assert "plaintext" not in listed[0] and "token_hash" not in listed[0]
@@ -146,7 +148,7 @@ async def test_a_token_is_shown_once_stored_hashed_and_expires(app, owner):
         r = await c.post(URL, json={**_body(), "name": bad})
         assert r.status_code == 422 and isinstance(r.json()["detail"], str), bad
     assert (await c.delete(f"{URL}/{made['id']}")).status_code == 204
-    assert made["id"] not in [t["id"] for t in (await c.get(URL)).json()]
+    assert made["id"] not in [t["id"] for t in (await c.get(URL)).json()["tokens"]]
 
 
 async def test_expiry_must_be_future_and_within_a_year(app, owner):
@@ -163,7 +165,7 @@ async def test_expiry_must_be_future_and_within_a_year(app, owner):
         assert r.status_code == 422, extra
         detail = r.json()["detail"]
         assert isinstance(detail, str) and detail.endswith("."), extra
-    assert (await c.get(URL)).json() == []
+    assert (await c.get(URL)).json()["tokens"] == []
     r = await c.post(URL, json={**_body(), "expires_at": _iso_in(364)})
     assert r.status_code == 201, r.text
     a_date = (datetime.now(UTC) + timedelta(days=9)).date().isoformat()
@@ -346,10 +348,10 @@ async def test_another_owner_gets_404_on_every_token_route(app, two_owners):
     (a, _emp_a), (b, _emp_b) = two_owners
     r = await a.post(URL, json=_body())
     made = r.json()["token"]
-    assert (await b.get(URL)).json() == []
+    assert (await b.get(URL)).json()["tokens"] == []
     r = await b.delete(f"{URL}/{made['id']}")
     assert r.status_code == 404 and r.json()["detail"] == NOT_FOUND
-    assert [t["id"] for t in (await a.get(URL)).json()] == [made["id"]]
+    assert [t["id"] for t in (await a.get(URL)).json()["tokens"]] == [made["id"]]
     await _auth(app, (await a.post(URL, json=_body())).json()["plaintext"])  # A's still work
     async with app.state.sessionmaker() as db:
         row = await db.get(PersonalToken, made["id"])

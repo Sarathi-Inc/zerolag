@@ -285,15 +285,7 @@ async def list_threads(
             )
         )
         latest = {tid: (status, bool(flag)) for tid, status, flag in found.all()}
-    outside_ids = [t.id for t in rows if t.outside]
-    sources: dict[str, str] = {}
-    if outside_ids:
-        named = await db.execute(
-            select(EmployeeTask.thread_id, PersonalToken.name)
-            .join(PersonalToken, PersonalToken.id == EmployeeTask.token_id)
-            .where(EmployeeTask.thread_id.in_(outside_ids))
-        )
-        sources = {tid: FROM_OUTSIDE + name for tid, name in named.all()}
+    sources = await _sources(db, [t.id for t in rows if t.outside])
     threads = []
     for t in rows:
         status, asked_question = latest.get(t.id, (None, False))
@@ -325,6 +317,18 @@ async def create_thread(request: Request, db: Db, owner: Owner, body: MessageBod
     return {"thread_id": thread.id, "job_id": job_id}
 
 
+async def _sources(db: Db, outside_ids: list[str]) -> dict[str, str]:
+    """ "From outside · <token name>" by thread id, for the outside threads among `outside_ids`."""
+    if not outside_ids:
+        return {}
+    named = await db.execute(
+        select(EmployeeTask.thread_id, PersonalToken.name)
+        .join(PersonalToken, PersonalToken.id == EmployeeTask.token_id)
+        .where(EmployeeTask.thread_id.in_(outside_ids))
+    )
+    return {tid: FROM_OUTSIDE + name for tid, name in named.all()}
+
+
 @router.get("/threads/{thread_id}")
 async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
     thread = await _thread(db, owner, thread_id)
@@ -354,6 +358,12 @@ async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> 
         "jobs": count,
         "private": thread.private,
         "read_outside_data": thread.read_outside_data,
+        "outside": thread.outside,
+        "source": (
+            (await _sources(db, [thread.id])).get(thread.id) or FROM_OUTSIDE.removesuffix(" · ")
+            if thread.outside
+            else None
+        ),
         "messages": [_msg(r, settings) for r in rows],
         "job": _job(await _latest_job(db, thread.id)),
     }

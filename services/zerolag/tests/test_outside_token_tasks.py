@@ -325,6 +325,8 @@ async def test_work_recent_tasks_and_delegate_history_name_the_token(running_app
         assert row["outside"] is True and row["source"] == "From outside · Claude Code"
         assert row["title"] == "From outside: Plan my week."
         assert all(t["source"] is None for t in threads if t["id"] != on_delegate.thread_id)
+        shown = (await c.get(f"/api/assistant/threads/{on_delegate.thread_id}")).json()
+        assert shown["outside"] is True and shown["source"] == "From outside · Claude Code"
     finally:
         await c.aclose()
 
