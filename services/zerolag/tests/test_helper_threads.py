@@ -452,7 +452,7 @@ async def test_helper_knowledge_write_waits_for_approval(mapp, kdb):
     data = {"base": "Clients", "title": "Acme", "text": "Acme buys fabric every March."}
     out = await et.knowledge_write(_ctx(mapp, thread, job_id), data)
     result = out.result["result"]
-    assert result["status"] == "approval_required" and result["message"] == svc.MSG_WAITING
+    assert result["status"] == "approval_required" and result["message"] == svc.MSG_WAITING_OWNER
     from zerolag.connections.models import Approval
 
     approval = await _row(mapp, Approval, result["approval_id"])

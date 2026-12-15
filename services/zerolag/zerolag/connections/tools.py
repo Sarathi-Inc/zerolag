@@ -538,12 +538,19 @@ def _shape(ok: bool, risk: str, status: str = "ok", **kw: Any) -> ToolResult:
     return ToolResult(ok=True, result={"ok": ok, **kw, "risk": risk, "note": NOTE}, status=status)
 
 
-def _waiting(approval_id: str, **kw: Any) -> dict:
+def _helper(token: ModelToken) -> bool:
+    """A collaborator's test of an AI employee (the token carries them as its actor): every
+    action in the owner's apps, read or write, waits for the owner. No standing permission
+    and no read shortcut applies."""
+    return getattr(token, "actor_user_id", None) is not None
+
+
+def _waiting(approval_id: str, token: ModelToken, **kw: Any) -> dict:
     return {
         "ok": False,
         "status": "approval_required",
         "approval_id": approval_id,
-        "message": approvals.MSG_WAITING,
+        "message": approvals.MSG_WAITING_OWNER if _helper(token) else approvals.MSG_WAITING,
         **kw,
     }
 
@@ -664,6 +671,7 @@ async def _ask(
                 summary=summary[:500],
                 items=items,
                 settings=request.app.state.settings,
+                requested_by=getattr(token, "actor_user_id", None),
             )
             approval_id = approval.id
             await db.commit()
@@ -687,8 +695,9 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
     if isinstance(gated, _Refusal):
         return await refuse(gated.sentence, gated.outcome, gated.risk)
     risk = gated.risk
+    helper = _helper(token)
     standing = False
-    if risk != "read":
+    if risk != "read" and not helper:
         async with sm() as db:
             standing = await approvals.allowed_by_standing(
                 db, token.owner_id, token.agent_id, app_slug, action, risk
@@ -696,14 +705,14 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
     # 5. the per-agent rate limit. Refused calls count too: an agent can't probe the gate free.
     if await _admit(request, token) is None:
         return await refuse(TOO_FAST, risk=risk)
-    if risk != "read" and not standing:
-        # 6a. the owner decides in Studio; the agent waits
+    if helper or (risk != "read" and not standing):
+        # 6a. the owner decides in Studio; the agent waits (a collaborator's test: always)
         label = _label(gated.info)
         asked = await _ask(request, token, label, [ItemIn(app_slug, action, risk, args, label)])
         if isinstance(asked, ApprovalError):
             return await refuse(str(asked), risk=risk)
         await _audit(request, token, app_slug, action, risk, "pending", started, args)
-        return ToolResult(ok=True, result=_waiting(asked), status="pending")
+        return ToolResult(ok=True, result=_waiting(asked, token), status="pending")
     # 6b. execute: a read, or a write/send the owner always allows for this agent
     ok, out = await execute(
         sm, token.owner_id, gated.conn, gated.provider, action, args, app=request.app
@@ -750,8 +759,10 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
                 status=g.outcome,
             )
         gated.append(g)
-    reads = [i for i, g in enumerate(gated) if g.risk == "read"]
-    asks = [i for i, g in enumerate(gated) if g.risk != "read"]
+    # A collaborator's test runs nothing at once: every action, reads too, waits for the owner.
+    helper = _helper(token)
+    reads = [] if helper else [i for i, g in enumerate(gated) if g.risk == "read"]
+    asks = [i for i, g in enumerate(gated) if helper or g.risk != "read"]
     # 5. the rate limit: each read the batch will run counts (and is recorded) as an app call
     read_events = await _admit(request, token, reads=len(reads))
     if read_events is None:
@@ -816,7 +827,7 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
         )
     return ToolResult(
         ok=True,
-        result=_waiting(approval_id, counts=counts, reads=cap_entries(ran), note=NOTE),
+        result=_waiting(approval_id, token, counts=counts, reads=cap_entries(ran), note=NOTE),
         status="pending",
     )
 

@@ -45,6 +45,7 @@ from zerolag.assistant.prompt import MAX_PLAN_STEPS, system_prompt
 from zerolag.browser import runs as browser_runs
 from zerolag.browser import tools as browser_tools
 from zerolag.browser.models import BrowserRun
+from zerolag.connections import approvals
 from zerolag.connections import tools as app_tools
 from zerolag.knowledge import tool as knowledge_tool
 from zerolag.memory import tools as memory
@@ -343,6 +344,15 @@ async def _posted_approval(ctx: jobs.JobContext, approval_id: str) -> bool:
     return any(b.get("approval_id") == approval_id for b in await _job_messages(ctx, "approval"))
 
 
+async def _on_helper_thread(ctx: jobs.JobContext) -> bool:
+    """The job runs in a collaborator's helper thread (their test of an AI employee)."""
+    async with ctx.app.state.sessionmaker() as db:
+        helper = await db.scalar(
+            select(AssistantThread.helper_user_id).where(AssistantThread.id == ctx.thread_id)
+        )
+    return helper is not None
+
+
 async def around_tool(ctx: jobs.JobContext, name: str, data: dict, run) -> jobs.ToolOutcome:
     if name not in (SHARE_PLAN, *NO_PLAN_NEEDED) and await _plan(ctx) is None:
         return jobs.ToolOutcome(dict(PLAN_FIRST_RESULT))  # refused: never run
@@ -353,7 +363,11 @@ async def around_tool(ctx: jobs.JobContext, name: str, data: dict, run) -> jobs.
     approval_id = inner.get("approval_id")
     if inner.get("status") == "approval_required" and isinstance(approval_id, str):
         if not await _posted_approval(ctx, approval_id):  # a repeat ask shares one card
-            await ctx.post("approval", {"approval_id": approval_id})
+            card: dict[str, Any] = {"approval_id": approval_id}
+            if await _on_helper_thread(ctx):
+                # Only the owner answers it: the collaborator's chat says so.
+                card["text"] = approvals.MSG_WAITING_OWNER
+            await ctx.post("approval", card)
         outcome.wait = jobs.Wait(APPROVAL, approval_id)
         return outcome
     run_id = inner.get("run_id")

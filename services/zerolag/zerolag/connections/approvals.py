@@ -44,6 +44,8 @@ RISKS = ("read", "write", "send", "delete", "pay")
 STANDING_RISKS = ("write", "send")
 
 MSG_WAITING = "Waiting for your approval in Zerolag."
+# What a collaborator testing an AI employee sees: only the owner answers approvals.
+MSG_WAITING_OWNER = "Waiting for the owner to approve."
 MSG_REJECTED = "You declined this action."
 MSG_EXPIRED = "That approval expired."
 MSG_TOO_MANY_PENDING = "This agent has too many approvals waiting."
@@ -190,11 +192,14 @@ async def create(
     settings: Settings | None = None,
     now: datetime | None = None,
     expires_at: datetime | None = None,
+    requested_by: str | None = None,
 ) -> Approval:
     """A new pending approval, or the existing pending one for the same actions and args.
 
     `expires_at` overrides the TTL (a browser step expires at its run's deadline). Approvals
     with a browser step are never matched to an existing one: each run waits on its own.
+    `requested_by`: the collaborator whose test asked (None: the owner's own). It is part of
+    the match, so a collaborator's card and the owner's are never the same card.
     """
     if not items:
         raise ApprovalError(MSG_NO_ITEMS)
@@ -221,7 +226,13 @@ async def create(
     )
     if not any(_browser_step(i) for i in items):
         existing = await db.scalar(
-            select(Approval).where(live, Approval.dedupe_key == key).order_by(Approval.created_at)
+            select(Approval)
+            .where(
+                live,
+                Approval.dedupe_key == key,
+                Approval.requested_by.is_not_distinct_from(requested_by),
+            )
+            .order_by(Approval.created_at)
         )
         if existing is not None:
             return existing
@@ -233,6 +244,7 @@ async def create(
         owner_id=owner_id,
         agent_id=agent_id,
         token_id=token_id,
+        requested_by=requested_by,
         summary=summary,
         status="pending",
         dedupe_key=key,
