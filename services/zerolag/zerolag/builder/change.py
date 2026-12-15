@@ -1,5 +1,7 @@
 """Helpers for changing a built agent: is it one, what plan is approved, is a change waiting."""
 
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,3 +61,61 @@ async def held_for_deploy(db: AsyncSession, project_id: str) -> bool:
         return False
     current = await current_build(db, project_id)
     return current is not None and runtime.deployed_build_id != current.id
+
+
+async def change_view(db: AsyncSession, project: Project, settings: Any) -> dict[str, Any] | None:
+    """Where a change to a built agent is, for the chat: waiting for approval, building,
+    failed, or built and not deployed yet (checking, stable or unstable); None otherwise."""
+    from zerolag.versions.rebuild_check import check_json  # imports the check's run machinery
+    from zerolag.versions.store import current_build, current_version
+
+    if not await has_ready_build(db, project.id):
+        return None
+    runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
+    deployed = runtime is not None and runtime.deployed_status == "running"
+
+    def view(phase: str, **over: Any) -> dict[str, Any]:
+        base: dict[str, Any] = {
+            "phase": phase,
+            "version": None,
+            "warnings": [],
+            "error": None,
+            "checked": False,
+            "deployed": deployed,
+        }
+        return {**base, **over}
+
+    if await waiting_change(db, project.id) is not None:
+        return view("waiting")
+    latest = await db.scalar(
+        select(Build)
+        .where(Build.project_id == project.id, Build.candidate.is_(False))
+        .order_by(Build.created_at.desc())
+        .limit(1)
+    )
+    current = await current_build(db, project.id)
+    if latest is not None and latest.status == "building":
+        return view("building")
+    if (
+        latest is not None
+        and latest.status == "build_failed"
+        and latest.prd_version > (current.prd_version if current else 0)
+    ):
+        return view("failed", error=latest.error)
+    version = await current_version(db, project.id)
+    if (
+        version is None
+        or version.kind != "plan"
+        or version.number <= 1
+        or version.build_id is None
+        or (deployed and runtime is not None and runtime.deployed_build_id == version.build_id)
+    ):
+        return None
+    check = check_json(version, settings)
+    if check is None or check["status"] == "failed":
+        return view("stable", version=version.number)
+    if check["status"] in ("pending", "running"):
+        return view("checking", version=version.number)
+    if check["warnings"]:
+        return view("unstable", version=version.number, warnings=check["warnings"], checked=True)
+    return view("stable", version=version.number, checked=True)

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
-from zerolag.builder.change import has_ready_build, is_built_agent, waiting_change
+from zerolag.builder.change import change_view, has_ready_build, is_built_agent, waiting_change
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
@@ -96,7 +96,7 @@ async def _knowledge_missing(
     return await missing_names(db, owner_id, names)
 
 
-async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
+async def _draft(db: AsyncSession, project: Project, settings: Any) -> dict[str, Any]:
     latest = await latest_version(db, project.id)
     await db.refresh(project)  # onupdate columns are expired by a flush
     return {
@@ -112,6 +112,7 @@ async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
         "createdAt": _iso(project.created_at),
         "updatedAt": _iso(project.updated_at),
         "build": await build_summary(db, project.id),
+        "change": await change_view(db, project, settings),
     }
 
 
@@ -150,7 +151,7 @@ async def create_project(
     await scope.db.commit()  # run_turn works on a committed project
     if prompt:
         await _turn(request, scope, project, prompt)
-    return await _draft(scope.db, project)
+    return await _draft(scope.db, project, request.app.state.settings)
 
 
 @router.get("")
@@ -189,8 +190,8 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
 
 
 @router.get("/{project_id}")
-async def get_project(project_id: str, scope: Scope) -> dict[str, Any]:
-    return await _draft(scope.db, await scope.get(Project, project_id))
+async def get_project(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+    return await _draft(scope.db, await scope.get(Project, project_id), request.app.state.settings)
 
 
 @router.get("/{project_id}/usage")
@@ -255,7 +256,7 @@ async def send_message(
 ) -> dict[str, Any]:
     project = await scope.get(Project, project_id)
     await _turn(request, scope, project, body.text)
-    return await _draft(scope.db, project)
+    return await _draft(scope.db, project, request.app.state.settings)
 
 
 @router.post("/{project_id}/approve")
@@ -288,7 +289,7 @@ async def approve_project(
             await start_build(request.app, db, project, latest.version, keep_status=True)
         except BuildConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return await _draft(db, project)
+        return await _draft(db, project, request.app.state.settings)
     if (
         project.status == "ready"
         and latest is not None
@@ -317,7 +318,7 @@ async def approve_project(
             from zerolag.autonomy import pools  # pools run agents, which import this module
 
             pools.after_plan_version(request.app, project.id, project.owner_id)
-        return await _draft(db, project)
+        return await _draft(db, project, request.app.state.settings)
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:
@@ -328,7 +329,7 @@ async def approve_project(
         await start_build(request.app, db, project, latest.version)
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await _draft(db, project)
+    return await _draft(db, project, request.app.state.settings)
 
 
 async def _override_tier(

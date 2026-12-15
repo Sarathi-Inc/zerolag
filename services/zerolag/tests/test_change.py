@@ -1,8 +1,14 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+
 from zerolag.accounts.models import User
+from zerolag.assistant.runtime import seal
 from zerolag.builder.change import (
+    change_view,
     has_ready_build,
     held_for_deploy,
     is_built_agent,
@@ -159,3 +165,169 @@ async def test_retitle_keeps_a_built_agents_title(app):
         await s.commit()
         await _retitle(s, q)
         assert q.title == "Fresh"
+
+
+@pytest.fixture(autouse=True)
+def _key(app):
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+
+
+async def _view(app, s, p):
+    await s.refresh(p)
+    return await change_view(s, p, app.state.settings)
+
+
+async def _built(s, p, o, n=2, kind="plan", **version):
+    """Builds 1..n with versions 1..n; the latest is current. Returns the builds."""
+    builds = []
+    for i in range(1, n + 1):
+        b = await _build(s, p, o, n=i)
+        builds.append(b)
+        v = AgentVersion(
+            project_id=p.id,
+            owner_id=o,
+            number=i,
+            build_id=b.id,
+            kind=kind,
+            summary="s",
+            **(version if i == n else {}),
+        )
+        s.add(v)
+        await s.flush()
+        p.current_version_id = v.id
+    return builds
+
+
+async def test_change_view_none_before_the_first_build(app):
+    async with app.state.sessionmaker() as s:
+        p, _o = await _project(s, "conversing")
+        await s.commit()
+        assert await _view(app, s, p) is None
+
+
+async def test_change_view_waiting(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, n=1)
+        _prd(s, p, o, 1, {"tools": []}, True)
+        _prd(s, p, o, 2, {"tools": []}, False)
+        await s.commit()
+        v = await _view(app, s, p)
+        assert v["phase"] == "waiting"
+        assert v["version"] is None and v["warnings"] == [] and v["error"] is None
+        assert v["checked"] is False and v["deployed"] is False
+
+
+async def test_change_view_building(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, n=1)
+        await _build(s, p, o, status="building", n=2)
+        await s.commit()
+        assert (await _view(app, s, p))["phase"] == "building"
+
+
+async def test_change_view_failed_shows_the_error(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, n=1)
+        b = await _build(s, p, o, status="build_failed", n=2)
+        b.error = "The tests did not pass."
+        await s.commit()
+        v = await _view(app, s, p)
+        assert (v["phase"], v["error"]) == ("failed", "The tests did not pass.")
+
+
+async def test_change_view_an_old_failed_build_is_not_a_failed_change(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _build(s, p, o, status="build_failed", n=1)
+        await _built(s, p, o, n=2)
+        await s.commit()
+        assert (await _view(app, s, p))["phase"] != "failed"
+
+
+async def test_change_view_checking(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, check_status="pending")
+        await s.commit()
+        v = await _view(app, s, p)
+        assert (v["phase"], v["version"], v["checked"]) == ("checking", 2, False)
+
+
+async def test_change_view_unstable_lists_warnings(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        sealed = seal({"warnings": ["core", "quality"], "scorecard": {}}, app.state.settings)
+        await _built(s, p, o, check_status="done", check_ciphertext=sealed)
+        await s.commit()
+        v = await _view(app, s, p)
+        assert (v["phase"], v["warnings"], v["checked"]) == ("unstable", ["core", "quality"], True)
+
+
+async def test_change_view_stable_checked(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        sealed = seal({"warnings": [], "scorecard": {}}, app.state.settings)
+        await _built(s, p, o, check_status="done", check_ciphertext=sealed)
+        await s.commit()
+        v = await _view(app, s, p)
+        assert (v["phase"], v["checked"], v["warnings"]) == ("stable", True, [])
+
+
+async def test_change_view_stable_unchecked_when_the_check_failed(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, check_status="failed")
+        await s.commit()
+        v = await _view(app, s, p)
+        assert (v["phase"], v["checked"]) == ("stable", False)
+
+
+async def test_change_view_stable_unchecked_when_there_was_no_check(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o)
+        await s.commit()
+        v = await _view(app, s, p)
+        assert (v["phase"], v["checked"]) == ("stable", False)
+
+
+async def test_change_view_none_once_deployed(app):
+    async with app.state.sessionmaker() as s:
+        p = await _two_builds_pinned(s, 2)
+        assert await _view(app, s, p) is None
+
+
+async def test_change_view_none_for_the_first_version(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, n=1)
+        await s.commit()
+        assert await _view(app, s, p) is None
+
+
+async def test_change_view_deployed_flag(app):
+    async with app.state.sessionmaker() as s:
+        p = await _two_builds_pinned(s, 1)
+        v = await _view(app, s, p)
+        assert v["deployed"] is True and v["phase"] == "stable"
+
+
+async def test_the_draft_payload_has_change(app):
+    from test_generate_build import _login
+
+    c, owner = await _login(app)
+    async with app.state.sessionmaker() as s:
+        p = Project(owner_id=owner, title="T", prompt="p", status="ready")
+        s.add(p)
+        await s.flush()
+        await _built(s, p, owner)
+        await s.commit()
+        pid = p.id
+    r = await c.get(f"/api/projects/{pid}")
+    assert r.status_code == 200
+    assert r.json()["change"]["phase"] == "stable"

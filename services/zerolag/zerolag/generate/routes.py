@@ -69,7 +69,7 @@ async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) 
         await start_build(request.app, db, project, version)
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await draft(db, project)
+    return await draft(db, project, request.app.state.settings)
 
 
 @router.post("/{project_id}/rebuild-template")
@@ -97,5 +97,5 @@ async def rebuild_template(
         await start_build(request.app, db, project, prd_version, slots)
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    out = await draft(db, project)
+    out = await draft(db, project, request.app.state.settings)
     return {**out, "warning": warning} if warning else out
