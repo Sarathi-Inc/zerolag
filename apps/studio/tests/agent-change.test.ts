@@ -4,6 +4,7 @@ import {
   canChat,
   changeCard,
   deployCard,
+  deployEnd,
   warningSentence,
   type DraftChange,
 } from "@/lib/agent-change";
@@ -100,9 +101,45 @@ describe("deployCard", () => {
     expect(deployCard("deploying", true)).toEqual({ tone: "progress", text: "Redeploying…", lines: [], action: null });
     expect(deployCard("deploying", false)).toEqual({ tone: "progress", text: "Deploying…", lines: [], action: null });
   });
-  it("offers the button again when it failed", () => {
-    const text = "The redeploy didn't finish. The previous version is still live.";
-    expect(deployCard("failed", true)).toEqual({ tone: "problem", text, lines: [], action: "redeploy" });
-    expect(deployCard("failed", false)).toMatchObject({ tone: "problem", text, action: "deploy" });
+  it("keeps the previous version live when the redeploy failed before replacing it", () => {
+    expect(deployCard({ live: "previous", error: "Zerolag couldn't build your agent's image — try again." }, true)).toEqual({
+      tone: "problem",
+      text: "The redeploy didn't finish. The previous version is still live.",
+      lines: ["Zerolag couldn't build your agent's image — try again."],
+      action: "redeploy",
+    });
+  });
+  it("says the agent is down when the new container failed", () => {
+    expect(deployCard({ live: "none", error: "Your agent didn't start." }, true)).toEqual({
+      tone: "problem",
+      text: "The redeploy didn't finish, and the agent isn't running now.",
+      lines: ["Your agent didn't start."],
+      action: "redeploy",
+    });
+  });
+  it("says deploy for a first deploy", () => {
+    expect(deployCard({ live: "none", error: "Your agent didn't start." }, false)).toEqual({
+      tone: "problem",
+      text: "The deploy didn't finish.",
+      lines: ["Your agent didn't start."],
+      action: "deploy",
+    });
+    expect(deployCard({ live: "none", error: null }, false).lines).toEqual([]);
+  });
+});
+
+describe("deployEnd", () => {
+  it("is done when it runs with no error", () => {
+    expect(deployEnd({ status: "running", error: null })).toBeNull();
+  });
+  it("keeps the previous version when it runs with an error", () => {
+    expect(deployEnd({ status: "running", error: "Couldn't build." })).toEqual({ live: "previous", error: "Couldn't build." });
+  });
+  it("is down when it failed", () => {
+    expect(deployEnd({ status: "failed", error: "Didn't start." })).toEqual({ live: "none", error: "Didn't start." });
+    expect(deployEnd({ status: "failed", error: null })).toEqual({ live: "none", error: null });
+  });
+  it("is down when it stopped with an error", () => {
+    expect(deployEnd({ status: "stopped", error: "It stopped." })).toEqual({ live: "none", error: "It stopped." });
   });
 });

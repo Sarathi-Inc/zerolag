@@ -32,7 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
 import { askPrefill } from "@/lib/builder-ask";
-import { BUILT_CHANGE_PLACEHOLDER, canChat, changeCard, deployCard } from "@/lib/agent-change";
+import { BUILT_CHANGE_PLACEHOLDER, canChat, changeCard, deployCard, deployEnd, type DeployEnd } from "@/lib/agent-change";
 import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, isActiveEmployeePlan } from "@/lib/employees";
 
 const FAILED = "Something went wrong — try again.";
@@ -298,17 +298,23 @@ function DraftView({
     };
   }, [changePhase, watching, initial.id]);
 
-  /** the deploy of the change: running, or ended failed; null before one starts */
-  const [deployState, setDeployState] = useState<"deploying" | "failed" | null>(null);
+  /** the deploy of the change: running, or ended without finishing; null before one starts */
+  const [deployState, setDeployState] = useState<"deploying" | DeployEnd | null>(null);
+  /** the server accepted the deploy: only then is the deployment it reports this deploy's */
+  const [deployAccepted, setDeployAccepted] = useState(false);
   const deployFlight = useRef(false);
-  const wasDeployed = draft.change?.deployed ?? false;
+  /** whether the agent was live when this deploy started: a failed redeploy can take it down */
+  const [deployedAtStart, setDeployedAtStart] = useState(false);
+  const wasDeployed = deployState ? deployedAtStart : (draft.change?.deployed ?? false);
   /** Starts the deploy; its image build and container swap go on server side, so it's polled. */
   async function deployChange() {
     if (deployFlight.current) return;
     deployFlight.current = true;
+    setDeployedAtStart(wasDeployed);
     setDeployState("deploying");
     try {
       await deployProject(draft.id);
+      setDeployAccepted(true);
     } catch (e) {
       toast(detailOf(e));
       setDeployState(null);
@@ -317,7 +323,7 @@ function DraftView({
   }
 
   useEffect(() => {
-    if (deployState !== "deploying") return;
+    if (!deployAccepted) return;
     let live = true;
     let failures = 0;
     let timer: ReturnType<typeof setTimeout>;
@@ -331,13 +337,15 @@ function DraftView({
           if (!live) return;
           if (now) setDraft(now);
           deployFlight.current = false;
-          setDeployState(dep.status === "failed" ? "failed" : null);
+          setDeployAccepted(false);
+          setDeployState(deployEnd(dep));
           return;
         }
       } catch {
         if (!live) return;
         if (++failures > POLL_RETRIES) {
           deployFlight.current = false;
+          setDeployAccepted(false);
           setDeployState(null);
           return;
         }
@@ -349,7 +357,7 @@ function DraftView({
       live = false;
       clearTimeout(timer);
     };
-  }, [deployState, initial.id]);
+  }, [deployAccepted, initial.id]);
 
   const card = deployState ? deployCard(deployState, wasDeployed) : changeCard(draft.change);
 

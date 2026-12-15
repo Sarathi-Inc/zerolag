@@ -68,15 +68,32 @@ export function changeCard(c: DraftChange | null): ChangeCard | null {
   }
 }
 
-/** The card while a deploy of the change runs, or after it ended `failed`. */
-export function deployCard(state: "deploying" | "failed", wasDeployed: boolean): ChangeCard {
+/** How a deploy that stopped running ended: the previous version still serves, or nothing does. */
+export type DeployEnd = { live: "previous" | "none"; error: string | null };
+
+/** How the deploy ended, from the deployment the server reports once it's no longer
+ *  `deploying`; null when it finished. The server clears `error` when a deploy starts, so an
+ *  error read after the deploy was accepted is this deploy's. */
+export function deployEnd(dep: { status: string; error: string | null }): DeployEnd | null {
+  if (dep.status === "failed") return { live: "none", error: dep.error };
+  if (!dep.error) return null;
+  return { live: dep.status === "running" ? "previous" : "none", error: dep.error };
+}
+
+/** The card while a deploy of the change runs, or after it ended without finishing. */
+export function deployCard(state: "deploying" | DeployEnd, wasDeployed: boolean): ChangeCard {
   if (state === "deploying") {
     return { tone: "progress", text: wasDeployed ? "Redeploying…" : "Deploying…", lines: [], action: null };
   }
+  const text = !wasDeployed
+    ? "The deploy didn't finish."
+    : state.live === "previous"
+      ? "The redeploy didn't finish. The previous version is still live."
+      : "The redeploy didn't finish, and the agent isn't running now.";
   return {
     tone: "problem",
-    text: "The redeploy didn't finish. The previous version is still live.",
-    lines: [],
+    text,
+    lines: state.error ? [state.error] : [],
     action: wasDeployed ? "redeploy" : "deploy",
   };
 }
