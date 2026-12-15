@@ -106,6 +106,23 @@ async def test_plan_data_reads_the_approved_plan_while_a_change_waits(app):
         assert plan_tools(await plan_data(s, p.id)) == []
 
 
+async def test_plan_data_reads_the_current_builds_plan_when_a_newer_one_failed(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        _prd(s, p, o, 1, {"tools": []}, True)
+        _prd(s, p, o, 2, {"tools": ["web_search"]}, True)
+        b1 = await _build(s, p, o, n=1)
+        await _build(s, p, o, "build_failed", n=2)
+        v1 = AgentVersion(
+            project_id=p.id, owner_id=o, number=1, build_id=b1.id, kind="plan", summary="s"
+        )
+        s.add(v1)
+        await s.flush()
+        p.current_version_id = v1.id
+        await s.commit()
+        assert plan_tools(await plan_data(s, p.id)) == []
+
+
 async def _two_builds_pinned(s, deployed):
     p, o = await _project(s)
     b1 = await _build(s, p, o, n=1)

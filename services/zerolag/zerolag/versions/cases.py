@@ -62,9 +62,21 @@ def check_case(raw: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
 
 
 async def plan_data(db: AsyncSession, project_id: str) -> dict[str, Any]:
-    """The agent's approved plan (PRD data) while a change waits, else its latest; {} when none."""
+    """The agent's current plan (PRD data): the current build's plan, else the latest
+    approved one (a waiting change or a failed one's plan is not current), else the latest;
+    {} when none."""
     from zerolag.builder.change import latest_approved  # change imports the versions store
+    from zerolag.versions.store import current_build  # store imports this module
 
+    build = await current_build(db, project_id)
+    if build is not None:
+        data = await db.scalar(
+            select(PrdVersion.data).where(
+                PrdVersion.project_id == project_id, PrdVersion.version == build.prd_version
+            )
+        )
+        if isinstance(data, dict):
+            return data
     approved = await latest_approved(db, project_id)
     if approved is not None:
         return approved.data if isinstance(approved.data, dict) else {}
