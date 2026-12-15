@@ -104,7 +104,8 @@ async def change_view(db: AsyncSession, project: Project, settings: Any) -> dict
         return view("failed", error=latest.error)
     version = await current_version(db, project.id)
     if (
-        version is None
+        project.status != "ready"  # deploy needs a ready agent: never offer one it refuses
+        or version is None
         or version.kind != "plan"
         or version.number <= 1
         or version.build_id is None
@@ -112,6 +113,8 @@ async def change_view(db: AsyncSession, project: Project, settings: Any) -> dict
     ):
         return None
     check = check_json(version, settings)
+    if check is not None and check["status"] == "pending" and not settings.rebuild_check_on_build:
+        check = None  # checks are off: it never starts
     if check is None or check["status"] == "failed":
         return view("stable", version=version.number)
     if check["status"] in ("pending", "running"):

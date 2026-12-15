@@ -267,12 +267,34 @@ async def test_change_view_an_old_failed_build_is_not_a_failed_change(app):
 
 
 async def test_change_view_checking(app):
+    app.state.settings = app.state.settings.model_copy(update={"rebuild_check_on_build": True})
     async with app.state.sessionmaker() as s:
         p, o = await _project(s)
         await _built(s, p, o, check_status="pending")
         await s.commit()
         v = await _view(app, s, p)
         assert (v["phase"], v["version"], v["checked"]) == ("checking", 2, False)
+
+
+async def test_change_view_a_pending_check_is_stable_when_checks_are_off(app):
+    assert app.state.settings.rebuild_check_on_build is False  # the tests' default
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await _built(s, p, o, check_status="pending")
+        await s.commit()
+        v = await _view(app, s, p)
+        assert (v["phase"], v["version"], v["checked"]) == ("stable", 2, False)
+
+
+async def test_change_view_offers_no_deploy_unless_the_agent_is_ready(app):
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s, "build_failed")
+        await _built(s, p, o)
+        await s.commit()
+        assert await _view(app, s, p) is None
+        p.status = "ready"
+        await s.commit()
+        assert (await _view(app, s, p))["phase"] == "stable"
 
 
 async def test_change_view_unstable_lists_warnings(app):
