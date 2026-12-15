@@ -23,3 +23,24 @@ def test_the_api_pins_the_docker_runtime():
 
 def test_postgres_listens_on_this_machine_only():
     assert compose()["services"]["postgres"]["ports"] == ["127.0.0.1:5432:5432"]
+
+
+def test_testdb_listens_on_this_machine_only():
+    assert compose()["services"]["testdb"]["ports"] == ["127.0.0.1:5433:5432"]
+
+
+def test_testdb_keeps_nothing_and_skips_disk_syncs():
+    svc = compose()["services"]["testdb"]
+    cmd = " ".join(svc["command"])
+    for flag in (
+        "fsync=off",
+        "synchronous_commit=off",
+        "full_page_writes=off",
+        "max_connections=400",
+        "max_locks_per_transaction=512",
+        "shared_buffers=1GB",
+    ):
+        assert flag in cmd
+    assert "volumes" not in svc  # data lives on tmpfs only
+    assert svc["tmpfs"] == ["/var/lib/postgresql/data:size=4g"]
+    assert svc["environment"]["POSTGRES_DB"] == "zerolag_test"
