@@ -6,7 +6,7 @@ from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.accounts.admin import disabled_sentence
+from zerolag.accounts.admin import DISABLED, disabled_sentence
 from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
@@ -21,12 +21,17 @@ LIMIT_HEADER = "x-zerolag-limit"
 
 LimitCode = Literal["daily_limit", "monthly_limit", "agent_share_limit", "account_disabled"]
 
-DISABLED = "This account is disabled."
 _DAILY = "You've reached your daily spending limit of "
 _MONTHLY = "You've reached your monthly spending limit of "
 _SHARE = "Deployed agents have used their share of today's limit "
-# Every refusal sentence starts with one of these (the amounts and times come after).
-LIMIT_PREFIXES = (_DAILY, _MONTHLY, _SHARE, DISABLED)
+# Every refusal sentence starts with its prefix (the amounts and times come after).
+_PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
+    (_DAILY, "daily_limit"),
+    (_MONTHLY, "monthly_limit"),
+    (_SHARE, "agent_share_limit"),
+    (DISABLED, "account_disabled"),
+)
+LIMIT_PREFIXES = tuple(prefix for prefix, _ in _PREFIX_CODES)
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -85,6 +90,22 @@ def with_contact(sentence: str, code: str, settings: Settings) -> str:
 def is_limit_refusal(text: str | None) -> bool:
     """Whether `text` is a spending refusal (any of them, with or without the contact)."""
     return isinstance(text, str) and text.startswith(LIMIT_PREFIXES)
+
+
+def limit_code(text: str | None) -> LimitCode | None:
+    """The refusal's code from its sentence, or None when `text` isn't a refusal. For stored
+    public sentences the Studio shows with the contact (`with_contact`)."""
+    if isinstance(text, str):
+        for prefix, code in _PREFIX_CODES:
+            if text.startswith(prefix):
+                return code
+    return None
+
+
+def studio_sentence(text: str, settings: Settings) -> str:
+    """A stored sentence as the Studio shows it: a spending refusal gains the contact."""
+    code = limit_code(text)
+    return text if code is None else with_contact(text, code, settings)
 
 
 def effective_cap(user: User, settings: Settings) -> Decimal:

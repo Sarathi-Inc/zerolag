@@ -11,12 +11,14 @@ from zerolag.proxy.limits import (
     agent_spent_today,
     effective_cap,
     is_limit_refusal,
+    limit_code,
     limit_refusal,
     renews_in,
     requests_last_minute,
     spend_refusal,
     spent_this_month,
     spent_today,
+    studio_sentence,
     with_contact,
 )
 from zerolag.proxy.metering import UsageEvent
@@ -358,6 +360,31 @@ def test_is_limit_refusal():
         assert is_limit_refusal(text)
     for text in (None, "", "Something went wrong.", "Too many requests for this agent."):
         assert not is_limit_refusal(text)
+
+
+def test_limit_code_and_studio_sentence():
+    daily = "You've reached your daily spending limit of $1.00. It renews at …"
+    assert limit_code(daily) == "daily_limit"
+    assert limit_code("You've reached your monthly spending limit of $1.00.") == "monthly_limit"
+    assert limit_code("Deployed agents have used their share of today's limit ($1.00).") == (
+        "agent_share_limit"
+    )
+    assert limit_code("This account is disabled.") == "account_disabled"
+    assert limit_code("The page didn't load.") is None and limit_code(None) is None
+    boss = _limits(admin_emails=CONTACT)
+    assert studio_sentence(daily, boss) == f"{daily} To raise it, contact {CONTACT}."
+    assert studio_sentence("This account is disabled.", boss) == (
+        f"This account is disabled. Contact {CONTACT}."
+    )
+    assert studio_sentence("The page didn't load.", boss) == "The page didn't load."
+    assert studio_sentence(daily, _limits()) == daily
+
+
+def test_disabled_sentence_shares_the_prefix():
+    from zerolag.accounts.admin import disabled_sentence
+
+    assert is_limit_refusal(disabled_sentence(_limits(admin_emails=CONTACT)))
+    assert is_limit_refusal(disabled_sentence(_limits()))
 
 
 # --- the gateways, the builder and /api/usage/today -------------------------------------------
