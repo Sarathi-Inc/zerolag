@@ -20,6 +20,7 @@ from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.roster import roster, week_start
 from zerolag.builder.tools import NO_SHARED_EMPLOYEE, latest_version
 from zerolag.employees.identity import activate
+from zerolag.employees.models import Employee
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
     BuildConflict,
@@ -36,6 +37,7 @@ from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.sharing.access import Agent
+from zerolag.sharing.models import ProjectCollaborator
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
 
@@ -134,11 +136,22 @@ def _start_from(text: str):
 
 
 async def _turn(
-    request: Request, scope: OwnerScope, project: Project, text: str, collaborator: bool = False
+    request: Request,
+    scope: OwnerScope,
+    project: Project,
+    text: str,
+    author_email: str | None = None,
 ) -> None:
+    """`author_email`: a collaborator's turn (their email is kept on their message)."""
     try:
         await run_turn(
-            request.app, scope.db, project, text, _start_from(text), collaborator=collaborator
+            request.app,
+            scope.db,
+            project,
+            text,
+            _start_from(text),
+            collaborator=author_email is not None,
+            author_email=author_email,
         )
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -162,12 +175,48 @@ async def create_project(
 @router.get("")
 async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     projects = await scope.list(Project, order_by=Project.updated_at.desc())
+    return await _rows(scope.db, user, projects)
+
+
+@router.get("/shared")
+async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
+    """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
+    each with its owner's email. An AI employee, or an agent whose owner is disabled, is left
+    out (`sharing.access`)."""
+    db = scope.db
+    found = (
+        await db.execute(
+            select(Project, User.email)
+            .join(ProjectCollaborator, ProjectCollaborator.project_id == Project.id)
+            .join(User, User.id == Project.owner_id)
+            .where(
+                ProjectCollaborator.user_id == user.id,
+                Project.kind == "agent",
+                User.disabled_at.is_(None),
+                ~select(Employee.project_id).where(Employee.project_id == Project.id).exists(),
+            )
+            .order_by(Project.updated_at.desc())
+        )
+    ).all()
+    owners = {p.id: email for p, email in found}
+    rows: list[dict[str, Any]] = []
+    for owner_id in dict.fromkeys(p.owner_id for p, _ in found):
+        mine = [p for p, _ in found if p.owner_id == owner_id]
+        rows += await _rows(db, user, mine, owner_id)
+    order = {p.id: i for i, (p, _) in enumerate(found)}
+    rows.sort(key=lambda r: order[r["id"]])
+    return [{**r, "ownerEmail": owners[r["id"]]} for r in rows]
+
+
+async def _rows(
+    db: AsyncSession, user: User, projects: list[Project], owner_id: str | None = None
+) -> list[dict[str, Any]]:
+    """The Agents list's rows; `owner_id` is the projects' owner (the signed-in person's own
+    by default)."""
     ids = [p.id for p in projects]
-    deployed = await _deployments(scope.db, ids)
+    deployed = await _deployments(db, ids)
     # The Agents list's numbers (job line, version, saved tests, this week, needs you).
-    extra = await roster(
-        scope.db, scope.owner_id, ids, week_start(user.timezone, datetime.now(UTC))
-    )
+    extra = await roster(db, owner_id or user.id, ids, week_start(user.timezone, datetime.now(UTC)))
     return [
         {
             "id": p.id,
@@ -196,7 +245,10 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
 
 @router.get("/{project_id}")
 async def get_project(access: Agent) -> dict[str, Any]:
-    return await _draft(access.scope.db, access.project)
+    """The project, with what the signed-in person may do on it (`access`)."""
+    out = await _draft(access.scope.db, access.project)
+    out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
+    return out
 
 
 @router.get("/{project_id}/usage")
@@ -265,7 +317,8 @@ async def send_message(
     _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
     project = access.project
-    await _turn(request, access.scope, project, body.text, access.role == "collaborator")
+    author = access.user.email if access.role == "collaborator" else None
+    await _turn(request, access.scope, project, body.text, author)
     return await _draft(access.scope.db, project)
 
 

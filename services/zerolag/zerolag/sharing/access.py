@@ -60,6 +60,12 @@ async def owner_only_access(access: Annotated[AgentAccess, Depends(agent_access)
     return access
 
 
+def actor_of(access: AgentAccess) -> str:
+    """Who did it, as recorded on feedback, saved cases, Changes lines and improvements:
+    "owner" or "collaborator" (a collaborator's action is never recorded as the owner's)."""
+    return access.role
+
+
 Agent = Annotated[AgentAccess, Depends(agent_access)]
 OwnerAgent = Annotated[AgentAccess, Depends(owner_only_access)]
 

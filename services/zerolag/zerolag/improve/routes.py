@@ -33,7 +33,7 @@ from zerolag.improve import run as improve_run
 from zerolag.improve import start as start_mod
 from zerolag.improve.models import Improvement
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent
+from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of
 from zerolag.versions import runs
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import AgentVersion
@@ -140,7 +140,11 @@ async def _approve_blocked(db: Any, settings: Any, row: Improvement) -> str | No
     return None
 
 
-async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[str, Any]:
+async def _json(
+    request: Request, scope: OwnerScope, row: Improvement, collaborator: bool = False
+) -> dict[str, Any]:
+    """The improvement for the Studio; `collaborator`: shown to one of the agent's
+    collaborators, who can't approve it (only the owner can)."""
     db, settings = scope.db, request.app.state.settings
     error = row.error
     results: list[Any] = []
@@ -199,7 +203,7 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         "results": results,
         "feedback": feedback,
         "error": error,
-        "canApprove": row.status == "review" and blocked is None,
+        "canApprove": row.status == "review" and blocked is None and not collaborator,
         "approveBlocked": blocked,
         "canRetry": _retryable(row, card) and row.attempt < MAX_ATTEMPTS,
         "trigger": row.trigger,
@@ -275,11 +279,12 @@ async def start_improvement(
     scope, project = access.scope, access.project
     await scope.db.commit()
     try:
-        started = await start_mod.start(request.app, project.id, "owner")
+        # A collaborator's improvement is theirs: like the owner's, it waits for the owner.
+        started = await start_mod.start(request.app, project.id, actor_of(access))
     except start_mod.Refused as e:
         raise HTTPException(status_code=e.status, detail=e.sentence) from None
     row = await scope.get(Improvement, started.id)
-    out = await _json(request, scope, row)
+    out = await _json(request, scope, row, access.role == "collaborator")
     await scope.db.commit()
     return out
 
@@ -314,7 +319,9 @@ async def latest_improvement(access: Agent, request: Request) -> dict[str, Any]:
     ) or 0
     open_ = any(r.status in ("running", "review") for r in rows)
     out = {
-        "improvement": await _json(request, scope, latest) if latest is not None else None,
+        "improvement": await _json(request, scope, latest, access.role == "collaborator")
+        if latest is not None
+        else None,
         "waitingFixes": waiting,
         "suggest": waiting >= SUGGEST_AT and not open_,
     }
@@ -328,7 +335,7 @@ async def get_improvement(iid: str, access: Agent, request: Request) -> dict[str
     row = await _improvement(scope, project, iid)
     if improve_run.end_if_interrupted(row):
         await scope.db.commit()
-    out = await _json(request, scope, row)
+    out = await _json(request, scope, row, access.role == "collaborator")
     await scope.db.commit()
     return out
 
@@ -383,17 +390,18 @@ async def retry_improvement(
         row.attempt += 1
         row.status, row.stage, row.error, row.finished_at = "running", None, None, None
         row.builder_request = None  # a new attempt: an old request mustn't show under it
-        # The owner's Retry makes it the owner's: it waits for them and never releases by
-        # itself. A removal of an unused rule keeps its trigger (it always asks anyway).
+        # The owner's (or a collaborator's) Retry makes it theirs: it waits for the owner and
+        # never releases by itself. A removal of an unused rule keeps its trigger (it always
+        # asks anyway).
         if row.trigger != "tidy":
-            row.trigger = "owner"
+            row.trigger = actor_of(access)
         row.ask_reason = None
         await db.commit()
     except BaseException:
         runs.release(project.id)
         raise
     improve_run.start(app, row.id, project.id)
-    out = await _json(request, scope, row)
+    out = await _json(request, scope, row, access.role == "collaborator")
     await db.commit()
     return out
 
@@ -461,6 +469,6 @@ async def discard_improvement(
     )
     await db.commit()
     await _write_back(request, moved)
-    out = await _json(request, scope, row)
+    out = await _json(request, scope, row, access.role == "collaborator")
     await db.commit()
     return out

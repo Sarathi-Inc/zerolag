@@ -20,7 +20,7 @@ from zerolag.feedback import sorter, store, sync
 from zerolag.feedback.models import STATUSES, FeedbackItem
 from zerolag.runtime import activity
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import Agent, AgentAccess
+from zerolag.sharing.access import Agent, AgentAccess, actor_of
 from zerolag.versions import cases as saved
 
 router = APIRouter(prefix="/api/projects", tags=["feedback"])
@@ -89,7 +89,9 @@ async def rate_run(
         raise HTTPException(status_code=409, detail=str(e)) from None
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # one writer at a time: the cap holds
-    item = await store.owner_item(db, pid, body.run_id)
+    # A collaborator's rating is theirs: it never counts as the owner's own.
+    source = actor_of(access)
+    item = await store.owner_item(db, pid, body.run_id, source)
     resort = False
     if item is None:
         if not await store.make_room(db, pid):
@@ -97,7 +99,7 @@ async def rate_run(
         item = FeedbackItem(
             project_id=pid,
             owner_id=owner_id,
-            source="owner",
+            source=source,
             origin=body.origin,
             run_id=body.run_id,
             rating=body.rating,
@@ -302,7 +304,7 @@ async def accept_feedback(
         if draft is None:
             raise HTTPException(status_code=409, detail=NO_DRAFT)
         try:
-            await store.add_as_test(db, settings, project, item, draft)
+            await store.add_as_test(db, settings, project, item, draft, actor=actor_of(access))
         except saved.CaseRefused as e:
             raise HTTPException(status_code=409, detail=str(e)) from None
     except ConnectionsError as e:

@@ -14,7 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
 from zerolag.builder.models import PrdVersion, Project
-from zerolag.builder.prd import APP_TOOLS, BUILDER_TOOLS, Prd, PrdView, diff_fields, tier_for
+from zerolag.builder.prd import (
+    APP_TOOLS,
+    BROWSER_TOOLS,
+    BUILDER_TOOLS,
+    Prd,
+    PrdView,
+    diff_fields,
+    tier_for,
+)
 from zerolag.connections.models import Connection
 from zerolag.employees.models import Employee
 from zerolag.employees.plan import EMPLOYEE
@@ -320,14 +328,15 @@ def _plan_apps(data: dict[str, Any] | None) -> set[str]:
 
 
 def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
-    """The new plan names a company knowledge base, an app or an app tool the previous plan
-    didn't: only the owner may give the agent those."""
+    """The new plan names a company knowledge base, an app, an app tool or a browser tool the
+    previous plan didn't: only the owner may give the agent those."""
     had = {name_key(n) for n in _plan_knowledge(previous)}
     names = prd.knowledge.company_knowledge if prd.knowledge else []
     if any(name_key(n) not in had for n in names):
         return True
     had_tools = set((previous or {}).get("tools") or [])
-    if any(t in APP_TOOLS and t not in had_tools for t in prd.tools):
+    owners = (*APP_TOOLS, *BROWSER_TOOLS)  # the owner's apps and browser sessions
+    if any(t in owners and t not in had_tools for t in prd.tools):
         return True
     apps = {g.app for g in prd.employee.apps} if prd.employee else set()
     return not apps <= _plan_apps(previous)

@@ -333,11 +333,11 @@ async def _apply(
     elif verdict["label"] == "duplicate":
         item.status = "duplicate"
     elif verdict["label"] == "fix" and draft is not None:
-        if item.source == "owner" and item.origin in OWNER_ADDS:
+        if item.source in ("owner", "collaborator") and item.origin in OWNER_ADDS:
             await _add_for_owner(db, settings, project, item, draft)
         else:
-            # Callers' items, and runs the owner rated from Activity (content written by
-            # outside callers), wait for the owner to accept.
+            # Callers' items, and runs the owner (or a collaborator) rated from Activity
+            # (content written by outside callers), wait for the owner to accept.
             item.status = "case_waiting"
 
 
@@ -347,7 +347,14 @@ async def _add_for_owner(
     try:
         async with db.begin_nested():  # a refused add leaves nothing half-written
             row = await versions_store.add_saved_case(
-                db, settings, project, item.owner_id, "feedback", draft, ADDED_SUMMARY
+                db,
+                settings,
+                project,
+                item.owner_id,
+                "feedback",
+                draft,
+                ADDED_SUMMARY,
+                actor=item.source,  # the owner, or the collaborator who rated it
             )
     except saved.CaseRefused as e:
         item.status_note = str(e)

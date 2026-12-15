@@ -57,12 +57,13 @@ async def add_saved_case(
     case: dict[str, Any],
     summary: str | None,
     pool: str | None = None,
+    actor: str = "owner",
 ) -> SavedCase:
     """Add one valid case to the agent's saved set and note it in the Changes list (not when
     `summary` is None: the caller notes a batch once). Locks the
     project row so the cap and the duplicate check hold; raises `CaseRefused` (a plain sentence)
-    when the set is full or already has the case. `pool` defaults by `cases.pool_for`. The
-    caller commits."""
+    when the set is full or already has the case. `pool` defaults by `cases.pool_for`;
+    `actor` is who added it (its Changes line). The caller commits."""
     await db.refresh(project, with_for_update=True)
     if await saved.count(db, project.id) >= saved.MAX_SAVED_CASES:
         raise CaseRefused(saved.OVER_CAP)
@@ -70,7 +71,7 @@ async def add_saved_case(
         raise CaseRefused(saved.DUPLICATE)
     row = await saved.add_case(db, settings, project.id, owner_id, source, case, pool)
     if summary is not None:
-        await record_change(db, project.id, owner_id, "case_added", summary)
+        await record_change(db, project.id, owner_id, "case_added", summary, actor=actor)
     return row
 
 

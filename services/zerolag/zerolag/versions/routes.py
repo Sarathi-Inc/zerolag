@@ -20,7 +20,7 @@ from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent
+from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
 from zerolag.versions import revert as reverting
@@ -198,8 +198,17 @@ async def add_case(
     project, plan = await _saved_project(access)
     case = _checked(body, plan)
     try:
+        who = actor_of(access)  # a collaborator's case is theirs (`autonomy.decide` asks)
         row = await store.add_saved_case(
-            db, settings, project, project.owner_id, "owner", case, "Added a saved test case."
+            db,
+            settings,
+            project,
+            project.owner_id,
+            who,
+            case,
+            "Added a saved test case.",
+            None,
+            who,
         )
     except saved.CaseRefused as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
@@ -244,9 +253,16 @@ async def edit_case(
     except ConnectionsError as e:
         raise _plain(e) from None
     row.case_hash = digest
+    # A collaborator's edit makes the case theirs; the owner's own edit of a collaborator's
+    # case makes it the owner's.
+    who = actor_of(access)
+    if who == "collaborator":
+        row.source = "collaborator"
+    elif row.source == "collaborator":
+        row.source = "owner"
     await db.flush()
     await store.record_change(
-        db, project.id, project.owner_id, "case_edited", "Edited a saved test case."
+        db, project.id, project.owner_id, "case_edited", "Edited a saved test case.", actor=who
     )
     await db.commit()
     await db.refresh(row)
@@ -264,7 +280,12 @@ async def remove_case(case_id: str, access: Agent) -> Response:
     row = await _saved_case(scope, project, case_id)
     await db.delete(row)
     await store.record_change(
-        db, project.id, project.owner_id, "case_removed", "Removed a saved test case."
+        db,
+        project.id,
+        project.owner_id,
+        "case_removed",
+        "Removed a saved test case.",
+        actor=actor_of(access),
     )
     await db.commit()
     return Response(status_code=204)

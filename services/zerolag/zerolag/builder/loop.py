@@ -62,6 +62,13 @@ class TurnError(Exception):
         super().__init__(self.message)
 
 
+# A collaborator's turn refused by the owner's spending limit: never the owner's amount or
+# admin contact.
+OWNER_LIMIT_MESSAGE = (
+    "This agent's owner has reached their spending limit for today. Try again later."
+)
+
+
 class BusyError(TurnError):
     message = "The builder is still working on your last message."
 
@@ -87,11 +94,13 @@ async def run_turn(
     on_message: Callable[[Project], None] | None = None,
     *,
     collaborator: bool = False,
+    author_email: str | None = None,
 ) -> Project:
     """`on_message` makes further changes to the project that are committed together with
     the person's message (before the builder is called). `collaborator`: the person is a
     collaborator on the owner's agent (the builder's tools keep the owner's other knowledge
-    and apps from them)."""
+    and apps from them, and the owner's limit stays theirs). `author_email`: who wrote the
+    message, kept on it (a collaborator's; the owner's messages carry none)."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -104,6 +113,8 @@ async def run_turn(
                 raise WrongStateError()
             snapshot = {a.key: getattr(project, a.key) for a in Project.__mapper__.column_attrs}
             user_message = ui_message("user", user_text)
+            if author_email is not None:
+                user_message["author"] = author_email
             try:
                 await _run(app, db, project, user_text, user_message, on_message, collaborator)
                 await db.commit()
@@ -268,7 +279,10 @@ async def _run(
                         _say(project, ui_message("assistant", GAVE_UP_MESSAGE))
                     return
     except anthropic.RateLimitError:
-        _say(project, ui_message("assistant", await _cap_message(app, db, project.owner_id)))
+        message = await _cap_message(app, db, project.owner_id)
+        if collaborator and message != ERROR_MESSAGE:  # the owner's limit stays theirs
+            message = OWNER_LIMIT_MESSAGE
+        _say(project, ui_message("assistant", message))
     except anthropic.APIError:
         log.warning("builder model call failed for project %s", project.id, exc_info=True)
         _say(project, ui_message("assistant", ERROR_MESSAGE))
