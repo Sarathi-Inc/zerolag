@@ -2,8 +2,9 @@
 model sees has changed since, and `--rerun-failed` re-runs only the latest run's failures.
 
 A pass is keyed by the case, the model, whether it builds, and a fingerprint of the source that
-shapes the conversation (builder, tools, model catalog, eval driver and scoring, models config;
-templates and the generator too when building). Any edit to those files misses the cache."""
+shapes the conversation (builder, tools, model catalog, employee plans, generator, gateway,
+config, eval driver and scoring, models config; templates too when building). Any edit to
+those files misses the cache."""
 
 import hashlib
 import json
@@ -19,15 +20,17 @@ _INPUTS = (
     ("service", "zerolag/builder", "**/*.py"),
     ("service", "zerolag/tools", "**/*.py"),
     ("service", "zerolag/models_catalog", "**/*.py"),
+    # limits and checks the builder prompt renders or the plan is validated with
+    ("service", "zerolag/employees", "**/*.py"),
+    ("service", "zerolag/generate", "**/*.py"),
+    ("service", "zerolag/proxy", "**/*.py"),
+    ("service", "zerolag", "config.py"),
     ("service", "zerolag/evals", "driver.py"),
     ("service", "zerolag/evals", "cases.py"),
     ("service", "zerolag/evals", "scoring.py"),
     ("repo", "config", "models.yaml"),
 )
-_BUILD_INPUTS = (
-    ("service", "zerolag/generate", "**/*.py"),
-    ("repo", "templates", "**/*"),
-)
+_BUILD_INPUTS = (("repo", "templates", "**/*"),)
 
 
 def slug(model: str) -> str:

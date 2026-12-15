@@ -75,6 +75,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def updated_passes(
+    passes: set[str],
+    ran: list[EvalCase],
+    failures: dict[str, list[str]],
+    model: str,
+    build: bool,
+    fingerprint: str,
+) -> set[str]:
+    """The cache after a run: a case that passed is added, one that failed is removed, so a
+    pass is reused only while it is the latest result for those inputs."""
+    out = set(passes)
+    for c in ran:
+        key = case_key(c, model, build, fingerprint)
+        if failures[c.id]:
+            out.discard(key)
+        else:
+            out.add(key)
+    return out
+
+
 def split_cached(
     cases: list[EvalCase],
     model: str,
@@ -243,7 +263,9 @@ async def run(args: argparse.Namespace) -> int:
         )
     )
     print(f"results: {out}")
-    passes |= {case_key(c, model, args.build, fingerprint) for c in to_run if not ran[c.id][1]}
+    passes = updated_passes(
+        passes, to_run, {i: f for i, (_, f) in ran.items()}, model, args.build, fingerprint
+    )
     save_passes(PASS_CACHE, passes)
     return 0 if summary.ok else 1
 

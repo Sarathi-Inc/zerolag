@@ -171,3 +171,56 @@ async def test_run_cases_below_1_runs_one_at_a_time():
 
     assert await loop.run_cases(["a", "b"], one, 0) == ["a", "b"]
     assert most == 1
+
+
+async def test_a_case_waits_only_for_its_own_improvement(monkeypatch):
+    import asyncio
+
+    from zerolag.improve import run as improve_run
+
+    mine = asyncio.create_task(asyncio.sleep(0.05))
+    other = asyncio.create_task(asyncio.sleep(5))
+    monkeypatch.setattr(improve_run, "_tasks", {"prj_mine": mine, "prj_other": other})
+    monkeypatch.setattr(improve_run, "_deciding_ids", set())
+
+    async def drop_when_done():
+        await mine
+        improve_run._tasks.pop("prj_mine", None)
+
+    asyncio.create_task(drop_when_done())
+    await asyncio.wait_for(loop.wait_for_improvement("prj_mine", "imp_mine", 2.0, poll=0.01), 1.0)
+    assert not other.done()  # another case's improvement still runs
+    other.cancel()
+
+
+async def test_a_case_timeout_never_cancels_other_improvements(monkeypatch):
+    import asyncio
+
+    from zerolag.improve import run as improve_run
+
+    mine = asyncio.create_task(asyncio.sleep(5))
+    other = asyncio.create_task(asyncio.sleep(5))
+    monkeypatch.setattr(improve_run, "_tasks", {"prj_mine": mine, "prj_other": other})
+    monkeypatch.setattr(improve_run, "_deciding_ids", set())
+    with pytest.raises(TimeoutError):
+        await loop.wait_for_improvement("prj_mine", "imp_mine", 0.05, poll=0.01)
+    assert not mine.cancelled() and not other.cancelled()
+    mine.cancel()
+    other.cancel()
+
+
+async def test_a_case_also_waits_while_its_proposal_is_decided(monkeypatch):
+    import asyncio
+
+    from zerolag.improve import run as improve_run
+
+    monkeypatch.setattr(improve_run, "_tasks", {})
+    monkeypatch.setattr(improve_run, "_deciding_ids", {"imp_mine"})
+
+    async def decided():
+        await asyncio.sleep(0.05)
+        improve_run._deciding_ids.discard("imp_mine")
+
+    t = asyncio.create_task(decided())
+    await loop.wait_for_improvement("prj_mine", "imp_mine", 2.0, poll=0.01)
+    assert t.done()

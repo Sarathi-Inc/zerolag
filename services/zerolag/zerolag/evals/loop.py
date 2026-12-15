@@ -21,6 +21,7 @@ import logging
 import os
 import secrets
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -328,10 +329,25 @@ async def _spent(app: Any, owner_id: str) -> Decimal:
     return Decimal(total)
 
 
+async def wait_for_improvement(
+    project_id: str, improvement_id: str, timeout: float, poll: float = 0.5
+) -> None:
+    """Wait for this case's own improvement, its run and then its decision, without awaiting
+    the tasks themselves. `improve_run.wait_idle()` gathers every improvement in the process,
+    so with cases running side by side one case's timeout would cancel the others' runs.
+    Raises TimeoutError and cancels nothing."""
+    from zerolag.improve import run as improve_run
+
+    end = time.monotonic() + timeout
+    while project_id in improve_run._tasks or improve_run.deciding(improvement_id):
+        if time.monotonic() >= end:
+            raise TimeoutError(f"the improvement didn't finish in {timeout:.0f} s")
+        await asyncio.sleep(poll)
+
+
 async def run_case(app: Any, case: LoopCase) -> LoopOutcome:
     """One fresh owner and agent; never raises (a failure is an `error` outcome)."""
     from zerolag.feedback import store as feedback_store
-    from zerolag.improve import run as improve_run
     from zerolag.improve import start as improve_start
     from zerolag.improve.models import Improvement
 
@@ -342,7 +358,7 @@ async def run_case(app: Any, case: LoopCase) -> LoopOutcome:
         project_id = await maker(app, case, owner_id)
         await _tests(app, case, project_id, owner_id)
         row = await improve_start.start(app, project_id, "fixes")
-        await asyncio.wait_for(improve_run.wait_idle(), CASE_TIMEOUT_S)
+        await wait_for_improvement(project_id, row.id, CASE_TIMEOUT_S)
         async with app.state.sessionmaker() as s:
             done = await s.get(Improvement, row.id)
             assert done is not None
