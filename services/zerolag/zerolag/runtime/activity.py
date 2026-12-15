@@ -33,6 +33,7 @@ from fastapi import Path as PathParam
 from sqlalchemy import select
 
 from zerolag.builder.models import Project
+from zerolag.proxy.limits import json_for_collaborator
 from zerolag.proxy.tokens import hash_token
 from zerolag.runtime import agents, preview
 from zerolag.runtime.models import AgentRuntime
@@ -304,13 +305,23 @@ router = APIRouter(prefix="/api/projects", tags=["activity"])
 RunId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 
 
-async def _owned(access: Agent) -> Project:
-    """The owner or a collaborator (who acts as the owner); anyone else gets a 404."""
+async def _owned(request: Request, access: Agent) -> Project:
+    """The owner or a collaborator (who acts as the owner); anyone else gets a 404. A
+    collaborator's view hides the owner's spending refusals (`_seen`)."""
+    request.state.collaborator = access.role == "collaborator"
     await access.scope.db.commit()  # hold no connection while the agent answers
     return access.project
 
 
 Owned = Annotated[Project, Depends(_owned)]
+
+
+def _seen(request: Request, out: dict[str, Any]) -> dict[str, Any]:
+    """Runs and tasks as the person sees them: a collaborator gets the owner's spending
+    refusals (a deployed agent's "share of today's limit") as `OWNER_LIMIT_MESSAGE`."""
+    if getattr(request.state, "collaborator", False):
+        return json_for_collaborator(out)
+    return out
 
 
 @router.get("/{project_id}/runs")
@@ -337,7 +348,7 @@ async def list_runs(
     page = _page(src.kind, runs, _cursor(data.get("next_cursor")))
     if _leaks(src, page):
         return _page(src.kind, [], None, UNREADABLE_MESSAGE)
-    return page
+    return _seen(request, page)
 
 
 @router.get("/{project_id}/runs/{run_id}")
@@ -354,7 +365,7 @@ async def get_run(run_id: RunId, request: Request, project: Owned) -> dict[str, 
     run = clean_run(data, DETAIL_FIELD_MAX, detail=True) if status == 200 else None
     if run is None or run["id"] != run_id or _leaks(src, run):
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE)
-    return run
+    return _seen(request, run)
 
 
 # --- one run with its conversation, for feedback ----------------------------------------------
@@ -674,7 +685,7 @@ async def list_tasks(
     page = _tasks_page(src.kind, tasks, _cursor(data.get("next_cursor")))
     if _leaks(src, page):
         return _tasks_page(src.kind, [], None, UNREADABLE_MESSAGE)
-    return page
+    return _seen(request, page)
 
 
 @router.get("/{project_id}/tasks/{task_id}")
@@ -707,4 +718,4 @@ async def get_task(task_id: TaskId, request: Request, project: Owned) -> dict[st
     }
     if _leaks(src, out):
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE)
-    return out
+    return _seen(request, out)

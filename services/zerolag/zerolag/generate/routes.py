@@ -78,7 +78,7 @@ async def rebuild_template(
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:
         slots, warning, prd_version = await plan_template_rebuild(db, project.id)
-        await start_build(request.app, db, project, prd_version, slots, actor_of(access))
+        await start_build(request.app, db, project, prd_version, slots, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     out = await draft(db, project, access.role == "collaborator")

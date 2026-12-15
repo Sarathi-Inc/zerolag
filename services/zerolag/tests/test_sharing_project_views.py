@@ -2,6 +2,7 @@
 shared with them, and a collaborator's actions recorded as theirs (never auto-released)."""
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -21,6 +22,8 @@ from test_generate_build import _login, _project
 from test_improve_api import FIXED, REGRESSED, _url
 from test_improve_run import FakeRuns, _items, _old_stamp, _setup
 from test_prd import prd_data
+from test_runtime_activity import task_agent  # noqa: F401  (fixture)
+from test_runtime_preview import agents  # noqa: F401  (fixture)
 from test_sharing_routes import _join
 from test_sharing_routes_open import EDITED_CASE, KNOWS_HR, NEW_CASE, _learning, _tool, _tooled
 
@@ -627,5 +630,79 @@ async def test_stored_refusals_are_hidden_from_a_collaborator(app, monkeypatch):
         got = (await client.get(f"/api/projects/{pid}/cases/runs/{rid}")).json()
         assert got["error"] == expected
         assert (await client.get(_url(pid, f"/{iid}"))).json()["error"] == expected
+    await owner.aclose()
+    await helper.aclose()
+
+
+# --- the owner's limit in a collaborator's Test and Activity views ----------------------------
+
+SHARE_REFUSAL = (
+    "Deployed agents have used their share of today's limit ($0.50). It renews at 00:00 UTC "
+    "on 16 Dec (in 3 h 12 m). To raise it, contact admin@example.com."
+)
+
+
+def test_refusals_inside_other_text_are_hidden():
+    from zerolag.proxy.limits import for_collaborator, json_for_collaborator
+
+    wrapped = f"The model call failed (429): {REFUSAL}"
+    assert for_collaborator(wrapped) == f"The model call failed (429): {OWNER_LIMIT_MESSAGE}"
+    assert for_collaborator("All fine.") == "All fine."
+    raw = json.dumps({"error": wrapped, "n": 1})
+    assert json.loads(for_collaborator(raw))["error"].endswith(OWNER_LIMIT_MESSAGE)
+    assert json_for_collaborator({"a": [SHARE_REFUSAL, 2]}) == {"a": [OWNER_LIMIT_MESSAGE, 2]}
+
+
+async def test_collaborator_test_run_at_the_owners_cap_hides_the_limit(
+    app,
+    upstream_mock,
+    fake_target,
+    agents,  # noqa: F811
+):
+    from test_runtime_preview import Upstream as PreviewUpstream
+    from test_runtime_preview import _ready_project
+
+    PreviewUpstream(upstream_mock)
+    owner, oid = await _login(app)
+    pid, _bid = await _ready_project(app, oid)
+    helper, _hid = await _join(app, owner, pid)
+    assert (await helper.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+    await _spent(app, oid)
+    seen = await helper.post(f"/api/projects/{pid}/preview/runs", json={"input": "refund"})
+    assert OWNER_LIMIT_MESSAGE in seen.text, seen.text
+    assert "$" not in seen.text
+    mine = await owner.post(f"/api/projects/{pid}/preview/runs", json={"input": "refund"})
+    assert "$1.00" in mine.text and OWNER_LIMIT_MESSAGE not in mine.text
+    await owner.aclose()
+    await helper.aclose()
+
+
+async def test_collaborator_activity_and_task_events_hide_the_limit(
+    app,
+    task_agent,  # noqa: F811
+):
+    from test_runtime_activity import sse, task_dict
+    from test_runtime_preview import _ready_task_project
+
+    owner, oid = await _login(app)
+    pid, _ = await _ready_task_project(app, oid)
+    helper, _hid = await _join(app, owner, pid)
+    failed = f"The model call failed (429): {SHARE_REFUSAL}"
+    task_agent.tasks = [task_dict(1, status="failed", error=failed)]
+    task_agent.events = sse([(1, "error", json.dumps({"error": failed}))])
+    assert (await owner.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+    paths = (
+        f"/api/projects/{pid}/tasks",
+        f"/api/projects/{pid}/tasks/task_1",
+        f"/api/projects/{pid}/preview/tasks/task_1",
+        f"/api/projects/{pid}/preview/tasks/task_1/events",
+    )
+    for path in paths:
+        seen = await helper.get(path)
+        assert seen.status_code == 200, (path, seen.text)
+        assert OWNER_LIMIT_MESSAGE in seen.text and "$0.50" not in seen.text, (path, seen.text)
+        assert "admin@example.com" not in seen.text
+        mine = await owner.get(path)
+        assert "$0.50" in mine.text, (path, mine.text)
     await owner.aclose()
     await helper.aclose()
