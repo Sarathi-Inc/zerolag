@@ -1,24 +1,26 @@
 """/api/projects/{id}/changes: an agent's versions and Changes list, and one-click revert.
 
-Owner-scoped through `OwnerScope`: another person's project is a 404.
+Open to the agent's collaborators (acting as the owner, `sharing.access`) except revert,
+which is the owner's; a stranger's request is a 404.
 """
 
 import logging
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
-from zerolag.builder.routes import Json
+from zerolag.builder.routes import CurrentUser, Json
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
 from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
 from zerolag.runtime.models import AgentRuntime
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.scoped import OwnerScope
+from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
 from zerolag.versions import revert as reverting
@@ -27,8 +29,6 @@ from zerolag.versions.models import AgentVersion, CaseRun, SavedCase
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["versions"])
-
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
 
 def _iso(value: Any) -> str | None:
@@ -118,20 +118,20 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
 
 
 @router.get("/{project_id}/changes")
-async def get_changes(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
-    return await _changes(scope, await scope.get(Project, project_id), request.app.state.settings)
+async def get_changes(access: Agent, request: Request) -> dict[str, Any]:
+    return await _changes(access.scope, access.project, request.app.state.settings)
 
 
 @router.post("/{project_id}/changes/revert")
 async def revert(
-    project_id: str, body: RevertBody, request: Request, scope: Scope, _json: Json
+    _user: CurrentUser, _json: Json, access: OwnerAgent, body: RevertBody, request: Request
 ) -> dict[str, Any]:
     """Make an earlier version the current one: pin it, redeploy it when the agent is
     deployed, and note it in the Changes list. An AI employee reverts only to a version on
     the plan version it runs (its learned rules); it is never deployed, and its jobs read the
     pinned rules."""
-    app = request.app
-    project = await scope.get(Project, project_id)  # 404 for another owner's agent
+    app, scope, project_id = request.app, access.scope, access.project.id
+    project = access.project
     await scope.db.commit()  # revert_to locks the project in its own transaction
     try:
         await reverting.revert_to(app, project.id, body.version, "owner", None)
@@ -161,10 +161,10 @@ def _case_json(row: SavedCase, settings: Any) -> dict[str, Any]:
     }
 
 
-async def _saved_project(scope: OwnerScope, project_id: str) -> tuple[Project, dict[str, Any]]:
-    """The owned project and its latest plan; 409 unless it is a chat or io agent or an AI
+async def _saved_project(access: AgentAccess) -> tuple[Project, dict[str, Any]]:
+    """The agent and its latest plan; 409 unless it is a chat or io agent or an AI
     employee."""
-    project = await scope.get(Project, project_id)
+    scope, project = access.scope, access.project
     plan = await saved.plan_data(scope.db, project.id)
     if plan.get("template") not in saved.SAVED_TEMPLATES:
         raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
@@ -179,8 +179,9 @@ def _checked(body: CaseBody, plan: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/{project_id}/cases")
-async def list_cases(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
-    project, _plan = await _saved_project(scope, project_id)
+async def list_cases(access: Agent, request: Request) -> dict[str, Any]:
+    scope = access.scope
+    project, _plan = await _saved_project(access)
     settings = request.app.state.settings
     rows = await saved.list_rows(scope.db, project.id)
     try:
@@ -191,10 +192,10 @@ async def list_cases(project_id: str, request: Request, scope: Scope) -> dict[st
 
 @router.post("/{project_id}/cases", status_code=201)
 async def add_case(
-    project_id: str, body: CaseBody, request: Request, scope: Scope, _json: Json
+    _user: CurrentUser, _json: Json, access: Agent, body: CaseBody, request: Request
 ) -> dict[str, Any]:
-    db, settings = scope.db, request.app.state.settings
-    project, plan = await _saved_project(scope, project_id)
+    db, settings = access.scope.db, request.app.state.settings
+    project, plan = await _saved_project(access)
     case = _checked(body, plan)
     try:
         row = await store.add_saved_case(
@@ -221,10 +222,16 @@ async def _saved_case(scope: OwnerScope, project: Project, case_id: str) -> Save
 
 @router.put("/{project_id}/cases/{case_id}")
 async def edit_case(
-    project_id: str, case_id: str, body: CaseBody, request: Request, scope: Scope, _json: Json
+    case_id: str,
+    _user: CurrentUser,
+    _json: Json,
+    access: Agent,
+    body: CaseBody,
+    request: Request,
 ) -> dict[str, Any]:
+    scope = access.scope
     db, settings = scope.db, request.app.state.settings
-    project, plan = await _saved_project(scope, project_id)
+    project, plan = await _saved_project(access)
     row = await _saved_case(scope, project, case_id)
     case = _checked(body, plan)
     await db.refresh(project, with_for_update=True)
@@ -250,9 +257,10 @@ async def edit_case(
 
 
 @router.delete("/{project_id}/cases/{case_id}", status_code=204)
-async def remove_case(project_id: str, case_id: str, scope: Scope) -> Response:
+async def remove_case(case_id: str, access: Agent) -> Response:
+    scope = access.scope
     db = scope.db
-    project, _plan = await _saved_project(scope, project_id)
+    project, _plan = await _saved_project(access)
     row = await _saved_case(scope, project, case_id)
     await db.delete(row)
     await store.record_change(
@@ -273,12 +281,12 @@ NOT_CURRENT = "An AI employee's saved tests run on its current version."
 # Declared before `/cases/{case_id}` routes, which only take PUT and DELETE.
 @router.post("/{project_id}/cases/runs", status_code=202)
 async def start_run(
-    project_id: str, body: RunBody, request: Request, scope: Scope, _json: Json
+    _user: CurrentUser, _json: Json, access: Agent, body: RunBody, request: Request
 ) -> dict[str, str]:
     """Run the saved set on a version in the background; poll the run for the results. An
     AI employee's run replays its cases on its current version, never a build."""
-    app, db = request.app, scope.db
-    project, plan = await _saved_project(scope, project_id)
+    app, db = request.app, access.scope.db
+    project, plan = await _saved_project(access)
     version = await db.scalar(
         select(AgentVersion).where(
             AgentVersion.project_id == project.id, AgentVersion.number == body.version
@@ -338,8 +346,8 @@ async def _run_json(scope: OwnerScope, request: Request, run: CaseRun) -> dict[s
 
 
 @router.get("/{project_id}/cases/runs/latest")
-async def get_latest_run(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
-    project = await scope.get(Project, project_id)
+async def get_latest_run(access: Agent, request: Request) -> dict[str, Any]:
+    scope, project = access.scope, access.project
     run = await scope.db.scalar(
         select(CaseRun)
         .where(CaseRun.project_id == project.id)
@@ -352,8 +360,8 @@ async def get_latest_run(project_id: str, request: Request, scope: Scope) -> dic
 
 
 @router.get("/{project_id}/cases/runs/{run_id}")
-async def get_run(project_id: str, run_id: str, request: Request, scope: Scope) -> dict[str, Any]:
-    project = await scope.get(Project, project_id)
+async def get_run(run_id: str, access: Agent, request: Request) -> dict[str, Any]:
+    scope, project = access.scope, access.project
     run = await scope.get(CaseRun, run_id)
     if run.project_id != project.id:
         raise HTTPException(status_code=404, detail="Not found")

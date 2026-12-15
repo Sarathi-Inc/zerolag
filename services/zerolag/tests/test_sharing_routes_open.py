@@ -1,6 +1,7 @@
 """Collaborators can build, test and read activity on an agent shared with them; strangers
 still get 404, and every cost lands on the owner."""
 
+import asyncio
 import json
 
 import pytest
@@ -22,6 +23,8 @@ from zerolag.builder.tools import dispatch
 from zerolag.connections.models import Connection
 from zerolag.employees.models import Employee
 from zerolag.generate.models import Build
+from zerolag.ids import new_id
+from zerolag.improve import run as improve_run
 from zerolag.proxy.metering import UsageEvent
 from zerolag_knowledge.models import KnowledgeBase
 
@@ -326,3 +329,272 @@ async def test_collaborator_can_keep_the_plans_knowledge(kdb, app):
         }
     )
     assert not (await _tool(kdb, "submit_prd", more, collaborator=False, app=app)).is_error
+
+
+# --- the remaining agent routes: learning, knowledge, deploy and autonomy -------------------
+
+NEW_CASE = {
+    "example": 0,
+    "input": "Where is my order?",
+    "checks": [{"kind": "contains", "value": "order"}],
+}
+EDITED_CASE = {**NEW_CASE, "input": "Where is my parcel?"}
+FILES = object()  # marker: send a multipart upload
+
+# Open to collaborators. Paths use {pid}, {case}, {fid}, {iid}, {run}, filled per project.
+ALLOWED = [
+    # versions and saved tests
+    ("GET", "/api/projects/{pid}/changes", None),
+    ("GET", "/api/projects/{pid}/cases", None),
+    ("POST", "/api/projects/{pid}/cases", {"case": NEW_CASE}),
+    ("PUT", "/api/projects/{pid}/cases/{case}", {"case": EDITED_CASE}),
+    ("DELETE", "/api/projects/{pid}/cases/{case}", None),
+    ("POST", "/api/projects/{pid}/cases/runs", {"version": 99}),
+    ("GET", "/api/projects/{pid}/cases/runs/latest", None),
+    ("GET", "/api/projects/{pid}/cases/runs/{run}", None),
+    # feedback
+    ("POST", "/api/projects/{pid}/feedback", {"runId": "r9", "rating": "up", "from": "test"}),
+    ("GET", "/api/projects/{pid}/feedback", None),
+    ("POST", "/api/projects/{pid}/feedback/{fid}/accept", {}),
+    ("POST", "/api/projects/{pid}/feedback/{fid}/dismiss", {}),
+    ("POST", "/api/projects/{pid}/feedback/{fid}/label", {"label": "preference"}),
+    ("POST", "/api/projects/{pid}/feedback/{fid}/sort", {}),
+    ("POST", "/api/projects/{pid}/feedback/{fid}/save-preference", {}),
+    # improvements (not approve)
+    ("POST", "/api/projects/{pid}/improvements", {}),
+    ("GET", "/api/projects/{pid}/improvements/latest", None),
+    ("GET", "/api/projects/{pid}/improvements/{iid}", None),
+    ("POST", "/api/projects/{pid}/improvements/{iid}/retry", {}),
+    ("POST", "/api/projects/{pid}/improvements/{iid}/discard", {}),
+    # this agent's knowledge: read and search
+    ("GET", "/api/knowledge/agents/{pid}", None),
+    ("POST", "/api/knowledge/agents/{pid}/search", {"query": "refund"}),
+]
+OWNER_ONLY = [
+    ("POST", "/api/projects/{pid}/changes/revert", {"version": 99}),
+    ("POST", "/api/projects/{pid}/improvements/{iid}/approve", {}),
+    # deploy
+    ("POST", "/api/projects/{pid}/deploy", {}),
+    ("POST", "/api/projects/{pid}/deployment/webhook-secret", {}),
+    ("GET", "/api/projects/{pid}/deployment", None),
+    ("POST", "/api/projects/{pid}/undeploy", {}),
+    ("GET", "/api/projects/{pid}/package.zip", None),
+    # autonomy
+    ("GET", "/api/projects/{pid}/autonomy", None),
+    ("PUT", "/api/projects/{pid}/autonomy", {"mode": "off"}),
+    ("POST", "/api/projects/{pid}/autonomy/prepare", {}),
+    # attaching, detaching and uploading knowledge
+    ("PUT", "/api/knowledge/agents/{pid}/connections/{kb}", {"enabled": True}),
+    ("PUT", "/api/knowledge/agents/{pid}/documents/doc_missing", {"enabled": False}),
+    ("POST", "/api/knowledge/agents/{pid}/documents", FILES),
+]
+# Sharing management: owner-only except a collaborator removing themselves; tested in
+# test_sharing_routes.py.
+SHARING = [
+    ("POST", "/api/projects/{pid}/invite-links", {}),
+    ("GET", "/api/projects/{pid}/sharing", None),
+    ("DELETE", "/api/projects/{pid}/invite-links/lnk_x", None),
+    ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
+]
+# Never shared: the agent's app permissions key on the signed-in person (the owner's apps).
+NOT_SHARED = [
+    ("GET", "/api/agents/{pid}/permissions", None),
+    ("DELETE", "/api/agents/{pid}/permissions/gmail/send", None),
+]
+
+
+def _ids(routes):
+    return [f"{m} {p.split('{pid}', 1)[1] or '/'} ({p.split('/')[2]})" for m, p, _ in routes]
+
+
+async def _send(client, method: str, url: str, body):
+    if body is FILES:
+        return await client.post(url, files=[("files", ("notes.exe", b"x", "text/plain"))])
+    return await _call(client, method, url, body)
+
+
+async def _learning(app) -> dict[str, str]:
+    """A shared chat agent with a saved case, a finished case run, a thumbs-up feedback item,
+    a version with no build, a failed improvement and an unattached company knowledge base."""
+    from zerolag.feedback import store as feedback_store
+    from zerolag.feedback.models import FeedbackItem
+    from zerolag.improve.models import Improvement
+    from zerolag.versions import cases as saved
+    from zerolag.versions.models import AgentVersion, CaseRun, SavedCase
+
+    settings = app.state.settings
+    owner, oid, helper, hid, pid = await _shared(app)
+    async with app.state.sessionmaker() as s:
+        case = SavedCase(
+            project_id=pid,
+            owner_id=oid,
+            source="owner",
+            case_ciphertext=saved.seal_case(NEW_CASE | {"input": "Seeded"}, settings),
+            case_hash=saved.case_hash(NEW_CASE | {"input": "Seeded"}),
+        )
+        run = CaseRun(project_id=pid, owner_id=oid, version_number=1, status="done")
+        item = FeedbackItem(
+            project_id=pid,
+            owner_id=oid,
+            source="owner",
+            origin="test",
+            run_id="r1",
+            rating="up",
+            content_ciphertext=feedback_store.seal_content(
+                {"correction": None, "input": "i", "output": "o", "history": [], "userId": None},
+                settings,
+            ),
+        )
+        build_id = await s.scalar(select(Build.id).where(Build.project_id == pid))
+        version = AgentVersion(
+            project_id=pid, owner_id=oid, number=1, build_id=build_id, kind="plan", summary="v1"
+        )
+        kb = KnowledgeBase(id=new_id("kb"), account_id=oid, name="HR policies", level="company")
+        s.add_all([case, run, item, version, kb])
+        await s.flush()
+        imp = Improvement(
+            project_id=pid, owner_id=oid, status="failed", base_version_id=version.id, error="x"
+        )
+        s.add(imp)
+        await s.commit()
+        ids = {"case": case.id, "run": run.id, "fid": item.id, "iid": imp.id, "kb": kb.id}
+    return {
+        "owner": owner,
+        "oid": oid,
+        "helper": helper,
+        "hid": hid,
+        "pid": pid,
+        **ids,
+    }
+
+
+@pytest.fixture
+def _key(app):
+    """Saved cases and feedback are sealed, so these tests' app has a key."""
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+
+
+def _fill(path: str, seed: dict) -> str:
+    return path.format(**{k: v for k, v in seed.items() if isinstance(v, str)})
+
+
+@pytest.mark.parametrize(("method", "path", "body"), ALLOWED, ids=_ids(ALLOWED))
+async def test_collaborator_works_on_the_agents_learning(
+    app, kdb, upstream_mock, _key, method, path, body
+):
+    # Two identical agents: the collaborator acts on one, the owner on the other.
+    mine, theirs = await _learning(app), await _learning(app)
+    as_helper = await _send(theirs["helper"], method, _fill(path, theirs), body)
+    as_owner = await _send(mine["owner"], method, _fill(path, mine), body)
+    await asyncio.wait_for(improve_run.wait_idle(), 30)  # a started improvement ends here
+    assert as_owner.status_code not in (403, 404) or as_owner.json()["detail"] not in (
+        "Not found",
+        "Only the agent's owner can do that.",
+    ), as_owner.text
+    assert as_helper.status_code == as_owner.status_code, (as_helper.text, as_owner.text)
+    if as_helper.status_code >= 400:
+        assert as_helper.json() == as_owner.json()
+
+
+@pytest.mark.parametrize(("method", "path", "body"), OWNER_ONLY, ids=_ids(OWNER_ONLY))
+async def test_owner_only_routes_refuse_a_collaborator(
+    app, kdb, upstream_mock, _key, method, path, body
+):
+    seed = await _learning(app)
+    url = _fill(path, seed)
+    r = await _send(seed["helper"], method, url, body)
+    assert (r.status_code, r.json()) == (403, {"detail": "Only the agent's owner can do that."})
+    as_owner = await _send(seed["owner"], method, url, body)
+    assert as_owner.status_code not in (403, 404) or as_owner.json()["detail"] != "Not found", (
+        as_owner.text
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"), ALLOWED + OWNER_ONLY, ids=_ids(ALLOWED + OWNER_ONLY)
+)
+async def test_stranger_gets_404_on_the_remaining_routes(
+    app, kdb, upstream_mock, _key, method, path, body
+):
+    seed = await _learning(app)
+    stranger, _ = await _login(app)
+    r = await _send(stranger, method, _fill(path, seed), body)
+    assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
+
+
+@pytest.mark.parametrize(("method", "path", "body"), NOT_SHARED, ids=_ids(NOT_SHARED))
+async def test_agent_app_permissions_stay_the_owners(app, kdb, _key, method, path, body):
+    seed = await _learning(app)
+    r = await _send(seed["helper"], method, _fill(path, seed), body)
+    assert r.status_code == 404
+
+
+async def test_collaborators_case_is_the_owners(app, kdb, _key):
+    from zerolag.versions.models import SavedCase
+
+    seed = await _learning(app)
+    r = await seed["helper"].post(f"/api/projects/{seed['pid']}/cases", json={"case": NEW_CASE})
+    assert r.status_code == 201, r.text
+    async with app.state.sessionmaker() as s:
+        row = await s.get(SavedCase, r.json()["id"])
+    assert row.owner_id == seed["oid"]
+
+
+async def test_collaborator_sees_only_this_agents_knowledge(app, kdb, _key):
+    seed = await _learning(app)
+    owner, helper, pid = seed["owner"], seed["helper"], seed["pid"]
+    async with app.state.sessionmaker() as s:
+        s.add(
+            KnowledgeBase(id=new_id("kb"), account_id=seed["oid"], name="Manuals", level="company")
+        )
+        await s.commit()
+    r = await owner.put(
+        f"/api/knowledge/agents/{pid}/connections/{seed['kb']}", json={"enabled": True}
+    )
+    assert r.status_code == 200, r.text
+    mine = (await owner.get(f"/api/knowledge/agents/{pid}")).json()
+    assert [k["name"] for k in mine["connected"]] == ["HR policies"]
+    assert [k["name"] for k in mine["available"]] == ["Manuals"]
+    seen = await helper.get(f"/api/knowledge/agents/{pid}")
+    assert seen.status_code == 200, seen.text
+    seen = seen.json()
+    assert seen["connected"] == mine["connected"]
+    assert seen["own"] == mine["own"]
+    assert seen["available"] == []
+    assert "Manuals" not in json.dumps(seen)
+
+
+def _resolve(app, method: str, url: str) -> tuple[str, str] | None:
+    """The app route (method, path template) a request would reach, as the router picks it."""
+    from starlette.routing import Match
+    from test_route_sweep import _walk
+
+    scope = {"type": "http", "method": method, "path": url}
+    for route in _walk(app.routes):
+        if not hasattr(route, "matches"):
+            continue
+        match, _ = route.matches(scope)
+        if match == Match.FULL:
+            return method, route.path
+    return None
+
+
+async def test_every_agent_route_is_classified(app):
+    from test_route_sweep import _api_routes
+
+    agent_routes = {
+        (m, p)
+        for m, p in _api_routes(app)
+        if "{project_id}" in p or p.startswith(("/api/agents/{agent_id}", "/api/knowledge/agents/"))
+    }
+    seed = {k: f"x_{k}" for k in ("pid", "case", "fid", "iid", "run", "kb")}
+    classified = {_resolve(app, m, f"/api/projects/p1{p}") for m, p, _ in ROUTES}
+    for listed in (ALLOWED, OWNER_ONLY, SHARING, NOT_SHARED):
+        classified |= {_resolve(app, m, _fill(p, seed)) for m, p, _ in listed}
+    unclassified = sorted(agent_routes - classified)
+    assert not unclassified, f"classify these for collaborators: {unclassified}"

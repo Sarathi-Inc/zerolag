@@ -1,20 +1,21 @@
 """/api/projects/{id}/improvements: start an improvement, follow it, and approve, retry or
 discard its proposal.
 
-Owner-scoped through `OwnerScope`: another person's project or improvement is a 404. Every
-write is committed before the response is sent.
+Open to the agent's collaborators, who act as the owner (`sharing.access`), except approve,
+which is the owner's; a stranger's project or improvement is a 404. Every write is committed
+before the response is sent.
 """
 
 import logging
 from datetime import UTC, datetime
-from typing import Annotated, Any, NoReturn
+from typing import Any, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from zerolag.builder.models import Project
-from zerolag.builder.routes import Json
+from zerolag.builder.routes import CurrentUser, Json
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
@@ -31,7 +32,8 @@ from zerolag.improve import release as release_mod
 from zerolag.improve import run as improve_run
 from zerolag.improve import start as start_mod
 from zerolag.improve.models import Improvement
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.scoped import OwnerScope
+from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent
 from zerolag.versions import runs
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import AgentVersion
@@ -40,8 +42,6 @@ from zerolag.versions.routes import _changes
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/projects", tags=["improve"])
-
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
 MAX_ATTEMPTS = 3
 SUGGEST_AT = 3  # waiting fixes before Studio suggests an improvement
@@ -222,11 +222,11 @@ async def _improvement(scope: OwnerScope, project: Project, iid: str) -> Improve
     return row
 
 
-async def _locked(scope: OwnerScope, project_id: str, iid: str) -> tuple[Project, Improvement]:
+async def _locked(access: AgentAccess, iid: str) -> tuple[Project, Improvement]:
     """The project, locked (a build or another approval starting now waits), and the
     improvement as it now is."""
+    scope, project = access.scope, access.project
     db = scope.db
-    project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)
     row = await _improvement(scope, project, iid)
     await db.refresh(row)
@@ -269,10 +269,10 @@ async def _cap_reached(scope: OwnerScope, request: Request, owner_id: str) -> st
 
 @router.post("/{project_id}/improvements", status_code=202)
 async def start_improvement(
-    project_id: str, request: Request, scope: Scope, _json_body: Json
+    _user: CurrentUser, _json_body: Json, access: Agent, request: Request
 ) -> dict[str, Any]:
     """Start an improvement in the background; poll it for its progress and proposal."""
-    project = await scope.get(Project, project_id)  # another person's agent is a 404
+    scope, project = access.scope, access.project
     await scope.db.commit()
     try:
         started = await start_mod.start(request.app, project.id, "owner")
@@ -285,9 +285,9 @@ async def start_improvement(
 
 
 @router.get("/{project_id}/improvements/latest")
-async def latest_improvement(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+async def latest_improvement(access: Agent, request: Request) -> dict[str, Any]:
+    scope, project = access.scope, access.project
     db = scope.db
-    project = await scope.get(Project, project_id)
     rows = list(
         await db.scalars(
             select(Improvement).where(
@@ -323,10 +323,8 @@ async def latest_improvement(project_id: str, request: Request, scope: Scope) ->
 
 
 @router.get("/{project_id}/improvements/{iid}")
-async def get_improvement(
-    project_id: str, iid: str, request: Request, scope: Scope
-) -> dict[str, Any]:
-    project = await scope.get(Project, project_id)
+async def get_improvement(iid: str, access: Agent, request: Request) -> dict[str, Any]:
+    scope, project = access.scope, access.project
     row = await _improvement(scope, project, iid)
     if improve_run.end_if_interrupted(row):
         await scope.db.commit()
@@ -337,14 +335,15 @@ async def get_improvement(
 
 @router.post("/{project_id}/improvements/{iid}/retry", status_code=202)
 async def retry_improvement(
-    project_id: str, iid: str, request: Request, scope: Scope, _json_body: Json
+    iid: str, _user: CurrentUser, _json_body: Json, access: Agent, request: Request
 ) -> dict[str, Any]:
     """Try the proposal again: the improver sees what the last attempt broke."""
+    scope = access.scope
     app, db = request.app, scope.db
-    project, row = await _locked(scope, project_id, iid)
+    project, row = await _locked(access, iid)
     if improve_run.end_if_interrupted(row):
         await db.commit()
-        project, row = await _locked(scope, project_id, iid)
+        project, row = await _locked(access, iid)
     if not _retryable(row, _scorecard(app.state.settings, row)):
         raise HTTPException(status_code=409, detail=NOT_RETRYABLE)
     if row.attempt >= MAX_ATTEMPTS:
@@ -401,19 +400,19 @@ async def retry_improvement(
 
 @router.post("/{project_id}/improvements/{iid}/approve")
 async def approve_improvement(
-    project_id: str,
     iid: str,
-    request: Request,
-    scope: Scope,
+    _user: CurrentUser,
     _json_body: Json,
+    access: OwnerAgent,
+    request: Request,
     body: ApproveBody | None = None,
 ) -> dict[str, Any]:
     """Make the candidate the agent's next version, redeploy it when the agent is deployed,
     and move the feedback it fixes to live. An AI employee's next version is its base plan
     version with the new rules; it is never deployed (`improve.release`)."""
+    scope, project, project_id = access.scope, access.project, access.project.id
     app, db = request.app, scope.db
-    project = await scope.get(Project, project_id)
-    row = await _improvement(scope, project, iid)  # another person's proposal is a 404
+    row = await _improvement(scope, project, iid)  # another agent's proposal is a 404
     employee = await _employee_base(db, row) is not None
     await db.commit()
     try:
@@ -437,16 +436,17 @@ async def approve_improvement(
 
 @router.post("/{project_id}/improvements/{iid}/discard")
 async def discard_improvement(
-    project_id: str,
     iid: str,
-    request: Request,
-    scope: Scope,
+    _user: CurrentUser,
     _json_body: Json,
+    access: Agent,
+    request: Request,
     body: DiscardBody | None = None,
 ) -> dict[str, Any]:
     """Drop the proposal; its feedback goes back to the inbox."""
+    scope = access.scope
     db = scope.db
-    _project, row = await _locked(scope, project_id, iid)
+    _project, row = await _locked(access, iid)
     if row.status not in ("review", "failed"):
         raise HTTPException(status_code=409, detail=NOT_DISCARDABLE)
     reason = (body.reason.strip() or None) if body and body.reason else None

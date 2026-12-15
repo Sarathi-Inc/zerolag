@@ -2,6 +2,9 @@
 (connections and document switches) and a "try it" search.
 
 Everything is scoped to the signed-in owner; anything that belongs to someone else is a 404.
+An agent's checklist is also open to its collaborators, who act as the owner: they read and
+search it but see none of the owner's other knowledge, and only the owner attaches, detaches
+or uploads (`sharing.access`).
 Uploads are multipart (the JSON-only CSRF guard does not apply; the session cookie is
 SameSite=Lax) and are streamed to disk, never read whole into memory."""
 
@@ -35,6 +38,7 @@ from zerolag.knowledge.models import (
 from zerolag.knowledge.retrieval import retrieve_passages
 from zerolag.knowledge.scope import delete_kb, ensure_agent_kb, scope_for_agent
 from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import AgentById, OwnerAgentById
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
 from zerolag_knowledge.scope import Scope as DocScope
@@ -42,6 +46,7 @@ from zerolag_knowledge.scope import Scope as DocScope
 router = APIRouter(prefix="/api/knowledge")
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
+CurrentUser = Annotated[User, Depends(current_user)]
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_DOCUMENTS = 200
@@ -124,15 +129,6 @@ async def _kb(scope: OwnerScope, kb_id: str, *, level: str | None = "company") -
     if kb is None:
         raise _404()
     return kb
-
-
-async def _agent(scope: OwnerScope, agent_id: str) -> Project:
-    project = await scope.db.scalar(
-        select(Project).where(Project.id == agent_id, Project.owner_id == scope.owner_id)
-    )
-    if project is None:
-        raise _404()
-    return project
 
 
 async def _document(scope: OwnerScope, document_id: str) -> Document:
@@ -598,8 +594,8 @@ def _with_switches(docs: list[dict], switches: dict[str, bool]) -> list[dict]:
 
 
 @router.get("/agents/{agent_id}")
-async def agent_checklist(agent_id: str, scope: Scope, request: Request) -> dict:
-    await _agent(scope, agent_id)
+async def agent_checklist(access: AgentById, request: Request) -> dict:
+    scope, agent_id = access.scope, access.project.id
     db, settings = scope.db, request.app.state.settings
     switches = await _switches(db, agent_id)
 
@@ -630,12 +626,11 @@ async def agent_checklist(agent_id: str, scope: Scope, request: Request) -> dict
             )
         ).all()
     }
+    where = [KnowledgeBase.account_id == scope.owner_id, KnowledgeBase.level == "company"]
+    if access.role != "owner":  # the owner's other knowledge stays private
+        where.append(KnowledgeBase.id.in_(list(connections)))
     companies = list(
-        await db.scalars(
-            select(KnowledgeBase)
-            .where(KnowledgeBase.account_id == scope.owner_id, KnowledgeBase.level == "company")
-            .order_by(KnowledgeBase.name)
-        )
+        await db.scalars(select(KnowledgeBase).where(*where).order_by(KnowledgeBase.name))
     )
     counts = await _counts(db, [k.id for k in companies])
     connected, available = [], []
@@ -663,13 +658,13 @@ async def agent_checklist(agent_id: str, scope: Scope, request: Request) -> dict
 
 @router.put("/agents/{agent_id}/connections/{kb_id}")
 async def set_connection(
-    agent_id: str,
     kb_id: str,
-    scope: Scope,
+    _user: CurrentUser,
     _json: Annotated[None, Depends(require_json)],
+    access: OwnerAgentById,
     body: Enabled,
 ) -> dict:
-    await _agent(scope, agent_id)
+    scope, agent_id = access.scope, access.project.id
     kb = await _kb(scope, kb_id)  # company bases only
     await scope.db.execute(
         insert(AgentConnection)
@@ -683,13 +678,13 @@ async def set_connection(
 
 @router.put("/agents/{agent_id}/documents/{document_id}")
 async def set_document_switch(
-    agent_id: str,
     document_id: str,
-    scope: Scope,
+    _user: CurrentUser,
     _json: Annotated[None, Depends(require_json)],
+    access: OwnerAgentById,
     body: Enabled,
 ) -> dict:
-    await _agent(scope, agent_id)
+    scope, agent_id = access.scope, access.project.id
     doc = await _document(scope, document_id)
     await scope.db.execute(
         insert(DocumentSwitch)
@@ -705,9 +700,9 @@ async def set_document_switch(
 
 @router.post("/agents/{agent_id}/documents", status_code=202, dependencies=[Multipart])
 async def upload_agent_documents(
-    agent_id: str, scope: Scope, request: Request, files: list[UploadFile]
+    access: OwnerAgentById, request: Request, files: list[UploadFile]
 ) -> list[dict]:
-    await _agent(scope, agent_id)
+    scope, agent_id = access.scope, access.project.id
     spooled = await _spool_all(
         request, files
     )  # types and sizes first: a bad upload creates nothing
@@ -724,14 +719,14 @@ async def upload_agent_documents(
 
 @router.post("/agents/{agent_id}/search")
 async def search(
-    agent_id: str,
-    scope: Scope,
-    request: Request,
+    _user: CurrentUser,
     _json: Annotated[None, Depends(require_json)],
+    access: AgentById,
+    request: Request,
     body: Query,
 ) -> dict:
     """What the agent would find for a question, with citations. No model call."""
-    await _agent(scope, agent_id)
+    scope, agent_id = access.scope, access.project.id
     db = scope.db
     agent_scope = await scope_for_agent(db, agent_id)
     if not agent_scope.document_ids:

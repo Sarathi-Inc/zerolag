@@ -1,29 +1,30 @@
 """/api/projects/{id}/feedback: the owner's own ratings from the Try and Runs tabs (chat
 and io agents), and from an AI employee's chat and routine runs.
 
-Owner-scoped through `OwnerScope`: another person's project is a 404.
+Open to the agent's collaborators, who act as the owner (`sharing.access`); a stranger's
+request is a 404.
 """
 
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 
 from zerolag.builder.models import Project
-from zerolag.builder.routes import Json
+from zerolag.builder.routes import CurrentUser, Json
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import feedback as employee_feedback
 from zerolag.feedback import sorter, store, sync
 from zerolag.feedback.models import STATUSES, FeedbackItem
 from zerolag.runtime import activity
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.scoped import OwnerScope
+from zerolag.sharing.access import Agent, AgentAccess
 from zerolag.versions import cases as saved
 
 router = APIRouter(prefix="/api/projects", tags=["feedback"])
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 CORRECTION_MAX = 2000
 
 
@@ -40,10 +41,10 @@ EMPLOYEE_ORIGINS = ("chat", "routine")  # an AI employee's; "test" and "activity
 
 @router.post("/{project_id}/feedback", status_code=201)
 async def rate_run(
-    project_id: str, body: FeedbackBody, request: Request, scope: Scope, _json: Json
+    _user: CurrentUser, _json: Json, access: Agent, body: FeedbackBody, request: Request
 ) -> dict[str, Any]:
+    scope, project, project_id = access.scope, access.project, access.project.id
     app, db, settings = request.app, scope.db, request.app.state.settings
-    project = await scope.get(Project, project_id)
     plan = await saved.plan_data(db, project.id)
     template = plan.get("template")
     if template not in saved.SAVED_TEMPLATES or (
@@ -166,8 +167,8 @@ class LabelBody(BaseModel):
     label: SETTABLE
 
 
-async def _inbox_project(scope: OwnerScope, project_id: str) -> tuple[Project, dict[str, Any]]:
-    project = await scope.get(Project, project_id)
+async def _inbox_project(access: AgentAccess) -> tuple[Project, dict[str, Any]]:
+    scope, project = access.scope, access.project
     plan = await saved.plan_data(scope.db, project.id)
     if plan.get("template") not in saved.SAVED_TEMPLATES:
         raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
@@ -225,14 +226,14 @@ def _cursor(value: str) -> tuple[datetime, str]:
 
 @router.get("/{project_id}/feedback")
 async def list_feedback(
-    project_id: str,
+    access: Agent,
     request: Request,
-    scope: Scope,
     status: Status | None = None,
     label: Label | None = None,
     cursor: Annotated[str | None, Query(max_length=100)] = None,
 ) -> dict[str, Any]:
-    project, _plan = await _inbox_project(scope, project_id)
+    scope = access.scope
+    project, _plan = await _inbox_project(access)
     db, settings = scope.db, request.app.state.settings
     where = [FeedbackItem.project_id == project.id]
     if status is not None:
@@ -281,9 +282,10 @@ async def list_feedback(
 
 @router.post("/{project_id}/feedback/{fid}/accept")
 async def accept_feedback(
-    project_id: str, fid: str, body: AcceptBody, request: Request, scope: Scope, _json: Json
+    fid: str, _user: CurrentUser, _json: Json, access: Agent, body: AcceptBody, request: Request
 ) -> dict[str, Any]:
-    project, plan = await _inbox_project(scope, project_id)
+    scope = access.scope
+    project, plan = await _inbox_project(access)
     item = await _item(scope, project, fid)
     db, settings = scope.db, request.app.state.settings
     if item.case_id is not None:
@@ -310,9 +312,10 @@ async def accept_feedback(
 
 @router.post("/{project_id}/feedback/{fid}/dismiss")
 async def dismiss_feedback(
-    project_id: str, fid: str, body: DismissBody, request: Request, scope: Scope, _json: Json
+    fid: str, _user: CurrentUser, _json: Json, access: Agent, body: DismissBody, request: Request
 ) -> dict[str, Any]:
-    project, _plan = await _inbox_project(scope, project_id)
+    scope = access.scope
+    project, _plan = await _inbox_project(access)
     item = await _item(scope, project, fid)
     if item.status in VERSION_STATUSES:  # undone by discarding the proposal or reverting
         raise HTTPException(status_code=409, detail=IN_A_VERSION)
@@ -322,9 +325,10 @@ async def dismiss_feedback(
 
 @router.post("/{project_id}/feedback/{fid}/label")
 async def relabel_feedback(
-    project_id: str, fid: str, body: LabelBody, request: Request, scope: Scope, _json: Json
+    fid: str, _user: CurrentUser, _json: Json, access: Agent, body: LabelBody, request: Request
 ) -> dict[str, Any]:
-    project, _plan = await _inbox_project(scope, project_id)
+    scope = access.scope
+    project, _plan = await _inbox_project(access)
     item = await _item(scope, project, fid)
     item.label, item.label_reason, item.duplicate_of = body.label, None, None
     if item.case_id is None:  # a case already added stays added; nothing is ever auto-added here
@@ -339,9 +343,10 @@ async def relabel_feedback(
 
 @router.post("/{project_id}/feedback/{fid}/sort")
 async def sort_feedback(
-    project_id: str, fid: str, request: Request, scope: Scope, _json: Json
+    fid: str, _user: CurrentUser, _json: Json, access: Agent, request: Request
 ) -> dict[str, Any]:
-    project, _plan = await _inbox_project(scope, project_id)
+    scope = access.scope
+    project, _plan = await _inbox_project(access)
     item = await _item(scope, project, fid)
     if item.rating != "down":
         raise HTTPException(status_code=409, detail=UP_NOT_SORTED)
@@ -362,9 +367,10 @@ async def sort_feedback(
 
 @router.post("/{project_id}/feedback/{fid}/save-preference")
 async def save_preference(
-    project_id: str, fid: str, request: Request, scope: Scope, _json: Json
+    fid: str, _user: CurrentUser, _json: Json, access: Agent, request: Request
 ) -> dict[str, Any]:
-    project, plan = await _inbox_project(scope, project_id)
+    scope = access.scope
+    project, plan = await _inbox_project(access)
     if plan.get("template") == "employee":
         raise HTTPException(status_code=409, detail=EMPLOYEE_NO_PREFERENCE)
     item = await _item(scope, project, fid)

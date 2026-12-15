@@ -68,3 +68,20 @@ async def is_employee_project(db: AsyncSession, project_id: str) -> bool:
     return (
         await db.scalar(select(Employee.project_id).where(Employee.project_id == project_id))
     ) is not None
+
+
+# Routes keyed by `{agent_id}` (the knowledge checklist): the same rules under that name.
+async def agent_access_by_id(
+    agent_id: str, db: Db, user: Annotated[User, Depends(current_user)]
+) -> AgentAccess:
+    return await agent_access(agent_id, db, user)
+
+
+async def owner_only_access_by_id(
+    access: Annotated[AgentAccess, Depends(agent_access_by_id)],
+) -> AgentAccess:
+    return await owner_only_access(access)
+
+
+AgentById = Annotated[AgentAccess, Depends(agent_access_by_id)]
+OwnerAgentById = Annotated[AgentAccess, Depends(owner_only_access_by_id)]
