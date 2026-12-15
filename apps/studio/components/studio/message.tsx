@@ -8,6 +8,7 @@ export function Message({
   children,
   continued = false,
   initial = "A",
+  author,
 }: {
   role: "user" | "assistant";
   children: ReactNode;
@@ -15,18 +16,21 @@ export function Message({
   continued?: boolean;
   /** user avatar letter */
   initial?: string;
+  /** a builder message a collaborator wrote: their email, shown above it */
+  author?: string;
 }) {
   if (role === "user") {
     return (
       <div data-testid="message" data-role="user" className="flex justify-end gap-3">
         <div className="max-w-[min(560px,85%)] rounded-card bg-primary-soft px-4 py-3 text-[15px] leading-6 whitespace-pre-wrap text-text">
+          {author ? <p className="mb-1 truncate text-xs font-medium text-muted">From {author}</p> : null}
           {children}
         </div>
         <span
           aria-hidden="true"
           className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[13px] font-semibold text-primary-ink"
         >
-          {initial}
+          {author ? author.charAt(0).toUpperCase() : initial}
         </span>
       </div>
     );

@@ -56,7 +56,7 @@ from zerolag.improve.improver import (
     propose,
     shown_failures,
 )
-from zerolag.improve.models import Improvement
+from zerolag.improve.models import PEOPLE, Improvement
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
@@ -189,7 +189,7 @@ async def _fail(
             row.finished_at = datetime.now(UTC)
             if builder_request is not None:
                 row.builder_request = builder_request
-                if row.trigger != "owner":
+                if row.trigger not in PEOPLE:  # the agent started it by itself
                     name = (
                         await s.scalar(select(Project.title).where(Project.id == row.project_id))
                         or "Your agent"

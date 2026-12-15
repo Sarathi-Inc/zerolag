@@ -14,12 +14,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
 from zerolag.builder.models import PrdVersion, Project
-from zerolag.builder.prd import BUILDER_TOOLS, Prd, PrdView, diff_fields, tier_for
+from zerolag.builder.prd import (
+    APP_TOOLS,
+    BROWSER_TOOLS,
+    BUILDER_TOOLS,
+    Prd,
+    PrdView,
+    diff_fields,
+    tier_for,
+)
 from zerolag.connections.models import Connection
 from zerolag.employees.models import Employee
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.ids import new_id
-from zerolag.knowledge.plan import list_for_builder
+from zerolag.knowledge.plan import list_for_builder, name_key
 
 PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
 WAITING_FOR_ANSWER = "Waiting for the person's answer."
@@ -30,6 +38,10 @@ STAYS_EMPLOYEE = (
     'This is an AI employee already: keep template "employee" and change its employee '
     "settings instead."
 )
+
+# A collaborator's turn (an agent shared with them) can't reach past the plan.
+OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge or apps."
+NO_SHARED_EMPLOYEE = "AI employees can't be shared yet."
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -297,7 +309,42 @@ async def is_employee(db: AsyncSession, project_id: str) -> bool:
     return found is not None
 
 
-async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any) -> Outcome:
+def _plan_knowledge(data: dict[str, Any] | None) -> list[str]:
+    """A stored plan's company knowledge base names."""
+    knowledge = (data or {}).get("knowledge")
+    names = knowledge.get("companyKnowledge") if isinstance(knowledge, dict) else None
+    return [n for n in names or [] if isinstance(n, str)]
+
+
+def _plan_apps(data: dict[str, Any] | None) -> set[str]:
+    """A stored plan's apps: an employee's granted apps."""
+    employee = (data or {}).get("employee")
+    apps = employee.get("apps") if isinstance(employee, dict) else None
+    return {
+        a["app"].strip().lower()
+        for a in apps or []
+        if isinstance(a, dict) and isinstance(a.get("app"), str)
+    }
+
+
+def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
+    """The new plan names a company knowledge base, an app, an app tool or a browser tool the
+    previous plan didn't: only the owner may give the agent those."""
+    had = {name_key(n) for n in _plan_knowledge(previous)}
+    names = prd.knowledge.company_knowledge if prd.knowledge else []
+    if any(name_key(n) not in had for n in names):
+        return True
+    had_tools = set((previous or {}).get("tools") or [])
+    owners = (*APP_TOOLS, *BROWSER_TOOLS)  # the owner's apps and browser sessions
+    if any(t in owners and t not in had_tools for t in prd.tools):
+        return True
+    apps = {g.app for g in prd.employee.apps} if prd.employee else set()
+    return not apps <= _plan_apps(previous)
+
+
+async def submit_prd(
+    data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
+) -> Outcome:
     employee = await is_employee(db, project.id)
     if project.status not in SUBMIT_STATES and not (employee and project.status == "ready"):
         return Outcome("A plan can't be submitted now: this plan is already approved.", True)
@@ -309,6 +356,11 @@ async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any)
         return Outcome(STAYS_EMPLOYEE, is_error=True, invalid=True)
 
     previous = await latest_version(db, project.id)
+    if collaborator:
+        if prd.template == EMPLOYEE:
+            return Outcome(NO_SHARED_EMPLOYEE, is_error=True)
+        if _adds_owner_things(previous.data if previous else None, prd):
+            return Outcome(OWNER_ADDS_ONLY, is_error=True)
     version = (previous.version if previous else 0) + 1
     changed = diff_fields(PrdView.model_validate(previous.data), prd) if previous else []
     tier = tier_for(prd, app.state.catalog, app.state.provider_keys)
@@ -333,23 +385,33 @@ async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any)
     )
 
 
-async def list_knowledge(data: Any, *, db: AsyncSession, project: Project) -> Outcome:
+async def list_knowledge(
+    data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
+) -> Outcome:
+    """The owner's company knowledge and this agent's own documents. A collaborator sees only
+    the company bases the latest plan already names."""
     if data not in (None, {}):
         return Outcome("list_knowledge takes no input.", is_error=True)
-    listed = await list_for_builder(db, project.owner_id, project.id)
+    only = None
+    if collaborator:
+        latest = await latest_version(db, project.id)
+        only = _plan_knowledge(latest.data if latest else None)
+    listed = await list_for_builder(db, project.owner_id, project.id, only)
     return Outcome(json.dumps(listed, ensure_ascii=False))
 
 
-async def list_connections(data: Any, *, db: AsyncSession, project: Project) -> Outcome:
+async def list_connections(
+    data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
+) -> Outcome:
     """The owner's connected apps: app name and status in words; never ids, labels, secrets
-    or config."""
+    or config. A collaborator sees only the apps the latest plan already uses."""
     if data not in (None, {}):
         return Outcome("list_connections takes no input.", is_error=True)
-    rows = await db.execute(
-        select(Connection.app, Connection.status)
-        .where(Connection.owner_id == project.owner_id)
-        .order_by(Connection.created_at)
-    )
+    stmt = select(Connection.app, Connection.status).where(Connection.owner_id == project.owner_id)
+    if collaborator:
+        latest = await latest_version(db, project.id)
+        stmt = stmt.where(Connection.app.in_(_plan_apps(latest.data if latest else None)))
+    rows = await db.execute(stmt.order_by(Connection.created_at))
     # App and status only: a label is what the person typed, which the builder doesn't need.
     listed = [{"app": app, "status": STATUS_WORDS.get(status, RECONNECT)} for app, status in rows]
     return Outcome(json.dumps({"connections": listed}, ensure_ascii=False))
@@ -365,18 +427,26 @@ STATUS_WORDS = {
 
 
 async def dispatch(
-    name: str, data: Any, *, db: AsyncSession, project: Project, app: Any
+    name: str,
+    data: Any,
+    *,
+    db: AsyncSession,
+    project: Project,
+    app: Any,
+    collaborator: bool = False,
 ) -> Outcome:
+    """`collaborator`: the turn is a collaborator's (an agent shared with them), who can't
+    see or add the owner's other knowledge bases or apps."""
     if name == "ask_question":
         return ask_question(data)
     if name == "show_summary":
         return show_summary(data)
     if name == "submit_prd":
-        return await submit_prd(data, db=db, project=project, app=app)
+        return await submit_prd(data, db=db, project=project, app=app, collaborator=collaborator)
     if name == "decline_out_of_scope":
         return decline_out_of_scope(data, app=app)
     if name == "list_knowledge":
-        return await list_knowledge(data, db=db, project=project)
+        return await list_knowledge(data, db=db, project=project, collaborator=collaborator)
     if name == "list_connections":
-        return await list_connections(data, db=db, project=project)
+        return await list_connections(data, db=db, project=project, collaborator=collaborator)
     return Outcome(f"There is no tool named '{name}'.", is_error=True)

@@ -2,10 +2,12 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Copy,
   FlaskConical,
+  LogOut,
   MessageSquare,
   MoreHorizontal,
   Pause,
@@ -15,7 +17,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { setAgentStatus, type Agent, type ProjectAgent } from "@/lib/data";
+import { errorMessage } from "@/lib/api";
+import { removeCollaborator, setAgentStatus, type Agent, type ProjectAccess, type ProjectAgent } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -36,6 +39,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useRefreshAgent } from "./agent-context";
 import { StatusChip } from "./status-chip";
 import { ProjectStatusChip } from "./agent-row";
+import { ConfirmDialog } from "./confirm-dialog";
+import { useSession } from "./session";
+import { ShareDialog } from "./share-dialog";
 
 export function BackToAgents() {
   return (
@@ -68,11 +74,56 @@ export function AgentTitle({ name, chip, description }: { name: string; chip: Re
   );
 }
 
+/** Sharing in an agent's header: Share for its owner; who shared it, and Leave, for a collaborator. */
+export function SharingActions({
+  access,
+  onShare,
+  onLeave,
+}: {
+  access: ProjectAccess | undefined;
+  onShare: () => void;
+  onLeave: () => void;
+}) {
+  if (access?.role === "collaborator") {
+    return (
+      <>
+        <span className="max-w-[260px] truncate text-[13px] text-muted">{`Shared by ${access.ownerEmail}`}</span>
+        <Button variant="secondary" onClick={onLeave}>
+          <LogOut aria-hidden="true" /> Leave
+        </Button>
+      </>
+    );
+  }
+  return (
+    <Button variant="secondary" onClick={onShare}>
+      <Share2 aria-hidden="true" /> Share
+    </Button>
+  );
+}
+
 /**
  * The header of an agent Zerolag built from a real project. Its Test and Deploy tabs are real;
- * the header's one action is back to its conversation.
+ * its actions are sharing and back to its conversation. (An AI employee has its own header:
+ * it can't be shared yet.)
  */
 export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: ProjectAgent }) {
+  const router = useRouter();
+  const me = useSession();
+  const [sharing, setSharing] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const access = project.draft.access;
+
+  async function leave() {
+    try {
+      await removeCollaborator(project.draft.id, me.id);
+    } catch (e) {
+      toast(errorMessage(e, "Zerolag couldn't take you off this agent — try again."));
+      return;
+    }
+    toast(`You left ${agent.name}`);
+    router.push("/agents");
+  }
+
   return (
     <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
       <div className="flex min-w-0 items-start gap-3">
@@ -84,12 +135,26 @@ export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: 
         />
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2 pl-12 lg:pl-0">
+        <SharingActions access={access} onShare={() => setSharing(true)} onLeave={() => setLeaving(true)} />
         <Button variant="secondary" asChild>
           <Link href={`/agents/new/${agent.id}`}>
             <MessageSquare aria-hidden="true" /> Open conversation
           </Link>
         </Button>
       </div>
+      {access?.role === "collaborator" ? (
+        <ConfirmDialog
+          open={leaving}
+          onOpenChange={setLeaving}
+          title={`Leave ${agent.name}?`}
+          description="You'll no longer see or change this agent. Its owner can invite you again."
+          confirmLabel="Leave"
+          destructive
+          onConfirm={leave}
+        />
+      ) : (
+        <ShareDialog projectId={project.draft.id} title={agent.name} open={sharing} onOpenChange={setSharing} />
+      )}
     </header>
   );
 }

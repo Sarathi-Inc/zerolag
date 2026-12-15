@@ -17,6 +17,7 @@ import {
   type LatestImprovement,
 } from "@/lib/data";
 import { inputPreview } from "@/components/studio/saved-tests";
+import { whoText } from "@/components/studio/project-feedback";
 import { Scorecard, warningsOf } from "@/components/studio/scorecard";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { builderAskPath } from "@/lib/builder-ask";
@@ -26,6 +27,9 @@ export const IMPROVE_POLL_MS = 3000;
 export const MAX_POLL_FAILURES = 30;
 export const MAX_SENTENCE = 200;
 export const MAX_REASON = 300;
+
+/** Shown to a collaborator in place of Approve. */
+export const OWNER_APPROVES = "Only the agent's owner can approve this change.";
 
 /** Chat and io agents and AI employees learn from feedback. */
 export const canImprove = (template: string) => template === "chat" || template === "io" || template === "employee";
@@ -236,7 +240,7 @@ function Results({ imp }: { imp: Improvement }) {
   );
 }
 
-function FeedbackBehind({ imp }: { imp: Improvement }) {
+function FeedbackBehind({ imp, collaborator = false }: { imp: Improvement; collaborator?: boolean }) {
   if (imp.feedback.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
@@ -245,7 +249,7 @@ function FeedbackBehind({ imp }: { imp: Improvement }) {
         {imp.feedback.map((i) => (
           <li key={i.id} className="flex flex-col gap-1 px-3 py-2 text-[13px]">
             <p className="text-muted">
-              <span className="font-medium text-text">{i.source === "owner" ? "You" : "A user"}</span>
+              <span className="font-medium text-text">{whoText(i, collaborator)}</span>
               {` · ${i.statusText}`}
             </p>
             {i.correction ? <p className="whitespace-pre-wrap text-text">{i.correction}</p> : null}
@@ -283,8 +287,9 @@ function DiscardBox({ disabled, onDiscard }: { disabled: boolean; onDiscard: (re
   );
 }
 
-/** Who started an improvement (in Changes and on the proposal). */
-export function triggerText(trigger: string | undefined): string {
+/** Who started an improvement (in Changes and on the proposal). `collaborator`: the reader is
+ *  one, so the owner's is "Started by the owner". */
+export function triggerText(trigger: string | undefined, collaborator = false): string {
   switch (trigger) {
     case "fixes":
       return "Started by itself: 3 or more fixes were waiting";
@@ -294,8 +299,10 @@ export function triggerText(trigger: string | undefined): string {
       return "Started by itself: it was doing worse on real runs";
     case "tidy":
       return "Started by itself: a rule nobody needed for 90 days";
+    case "collaborator":
+      return "Started by a collaborator";
     default:
-      return "Started by you";
+      return collaborator ? "Started by the owner" : "Started by you";
   }
 }
 
@@ -316,12 +323,16 @@ export interface ImprovePanelViewProps {
   employee?: boolean;
   /** the agent, for its builder chat ("Open the builder" on a builder request) */
   projectId?: string;
+  /** the reader is a collaborator: only the owner approves */
+  collaborator?: boolean;
 }
 
-/** What started an improvement the agent started by itself (nothing for the owner's own). */
-function ByItself({ imp }: { imp: Improvement }) {
-  if (!imp.trigger || imp.trigger === "owner") return null;
-  return <p className="text-[13px] text-muted">{triggerText(imp.trigger)}</p>;
+/** What started an improvement the agent started by itself, or a collaborator (nothing for the
+ *  owner's own). */
+function ByItself({ imp, collaborator = false }: { imp: Improvement; collaborator?: boolean }) {
+  // the owner's own needs no line for the owner; a collaborator is told it was the owner's
+  if (!imp.trigger || (imp.trigger === "owner" && !collaborator)) return null;
+  return <p className="text-[13px] text-muted">{triggerText(imp.trigger, collaborator)}</p>;
 }
 
 function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
@@ -332,7 +343,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         <h3 className="text-[15px] font-semibold text-text">A proposal is waiting for you</h3>
         <p className="font-mono text-[13px] text-text">{compareText(imp)}</p>
       </div>
-      <ByItself imp={imp} />
+      <ByItself imp={imp} collaborator={p.collaborator} />
       <div className="flex flex-col gap-1">
         <label htmlFor="imp-sentence" className="text-[13px] text-muted">
           {`What changes in the ${subject(!!p.employee)}'s behaviour`}
@@ -351,7 +362,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
       </div>
       {imp.scorecard ? <Scorecard card={imp.scorecard} /> : null}
       <Results imp={imp} />
-      <FeedbackBehind imp={imp} />
+      <FeedbackBehind imp={imp} collaborator={p.collaborator} />
       {warnings.length > 0 ? (
         <div role="status" className="flex flex-col gap-1 rounded-input border border-border bg-surface-muted px-3 py-2 text-[13px] text-text">
           <p className="font-medium">This change has warnings:</p>
@@ -368,7 +379,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        {warnings.length > 0 ? (
+        {p.collaborator ? null : warnings.length > 0 ? (
           <Button disabled={p.busy} onClick={() => p.onApprove(true)}>
             Approve anyway
           </Button>
@@ -384,7 +395,11 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         ) : null}
         <DiscardBox disabled={p.busy} onDiscard={p.onDiscard} />
       </div>
-      {!imp.canApprove && imp.approveBlocked ? <p className="text-[13px] text-danger">{imp.approveBlocked}</p> : null}
+      {p.collaborator ? (
+        <p className="text-[13px] text-muted">{OWNER_APPROVES}</p>
+      ) : !imp.canApprove && imp.approveBlocked ? (
+        <p className="text-[13px] text-danger">{imp.approveBlocked}</p>
+      ) : null}
     </div>
   );
 }
@@ -475,6 +490,7 @@ export function ImprovePanel({
   current,
   onChanges,
   employee = false,
+  collaborator = false,
 }: {
   projectId: string;
   /** the agent's current version from the Changes list; undefined while it loads */
@@ -482,6 +498,8 @@ export function ImprovePanel({
   onChanges: (c: Changes) => void;
   /** an AI employee: approve never deploys, and the copy names it */
   employee?: boolean;
+  /** the reader is a collaborator: no Approve */
+  collaborator?: boolean;
 }) {
   const [latest, setLatest] = useState<LatestImprovement | null>(null);
   const [edit, setEdit] = useState<{ key: string; text: string } | null>(null);
@@ -545,6 +563,7 @@ export function ImprovePanel({
   return (
     <ImprovePanelView
       employee={employee}
+      collaborator={collaborator}
       projectId={projectId}
       latest={latest}
       sentence={sentence}

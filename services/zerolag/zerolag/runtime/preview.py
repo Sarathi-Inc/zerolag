@@ -37,6 +37,7 @@ from sqlalchemy import select, update
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.generate.models import Build
+from zerolag.proxy.limits import for_collaborator, json_for_collaborator
 from zerolag.proxy.tokens import PREVIEW_TOKEN_TTL, ModelToken, issue_token, token_ttl
 from zerolag.runtime import agents
 from zerolag.runtime.models import AgentRuntime
@@ -49,7 +50,7 @@ from zerolag.runtime.target import (
     container_name,
     preview_volume_name,
 )
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.sharing.access import Agent
 
 log = logging.getLogger(__name__)
 
@@ -408,16 +409,17 @@ async def shutdown(app: FastAPI) -> None:
 
 router = APIRouter(prefix="/api/projects", tags=["preview"])
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 AgentId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 Text = Annotated[str, StringConstraints(min_length=1, max_length=INPUT_MAX)]
 
 
-async def _owned(project_id: str, scope: Scope) -> Project:
-    """Resolved before the body is validated, so another person's project is a 404 first."""
-    project = await scope.get(Project, project_id)
-    await scope.db.commit()  # hold no connection while the agent starts or answers
-    return project
+async def _owned(request: Request, access: Agent) -> Project:
+    """The owner or a collaborator (who acts as the owner). Resolved before the body is
+    validated, so a stranger's project is a 404 first. A collaborator's replies hide the
+    owner's spending refusals (`_seen`)."""
+    request.state.collaborator = access.role == "collaborator"
+    await access.scope.db.commit()  # hold no connection while the agent starts or answers
+    return access.project
 
 
 Owned = Annotated[Project, Depends(_owned)]
@@ -565,7 +567,18 @@ async def _proxy(
         content = r.json()
     except ValueError:
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE) from None
-    return JSONResponse(content, status_code=r.status_code)  # the agent's JSON, as is
+    # the agent's JSON, as is (a collaborator never sees the owner's limit in it)
+    return JSONResponse(_seen(request, content), status_code=r.status_code)
+
+
+def _collaborator(request: Request) -> bool:
+    return bool(getattr(request.state, "collaborator", False))
+
+
+def _seen(request: Request, content: Any) -> Any:
+    """The agent's reply as the person sees it: a collaborator gets the owner's spending
+    refusals (wrapped in the agent's own error sentence) as `OWNER_LIMIT_MESSAGE`."""
+    return json_for_collaborator(content) if _collaborator(request) else content
 
 
 @router.post("/{project_id}/preview/runs")
@@ -724,15 +737,38 @@ async def preview_task_events(task_id: AgentId, request: Request, project: Owned
             raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE) from None
         if _hides_secret(raw.decode(errors="replace"), session, key):
             raise HTTPException(status_code=502, detail=HIDDEN_MESSAGE)
-        return JSONResponse(content, status_code=upstream.status_code)
+        return JSONResponse(_seen(request, content), status_code=upstream.status_code)
 
     secrets_ = [x.encode() for x in (key, session.model_token) if x]
+    collaborator = _collaborator(request)
+
+    def shown(data: bytes) -> bytes:
+        """For a collaborator, whole lines with the owner's spending refusals hidden."""
+        if not collaborator:
+            return data
+        return (for_collaborator(data.decode(errors="replace")) or "").encode()
+
+    async def lines(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        """A collaborator's stream, passed on in whole lines (a refusal is never split)."""
+        if not collaborator:
+            async for chunk in chunks:
+                yield chunk
+            return
+        partial = b""
+        async for chunk in chunks:
+            partial += chunk
+            end = partial.rfind(b"\n") + 1
+            if end:
+                yield shown(partial[:end])
+                partial = partial[end:]
+        if partial:
+            yield shown(partial)
 
     async def relay() -> AsyncIterator[bytes]:
         held = b""  # a tail that could be the start of a secret, held until we know
         touched = time.monotonic()
         try:
-            async for chunk in upstream.aiter_raw():
+            async for chunk in lines(upstream.aiter_raw()):
                 data = held + chunk
                 if any(x in data for x in secrets_):
                     log.warning(

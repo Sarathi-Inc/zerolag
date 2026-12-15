@@ -46,6 +46,11 @@ export function checksSummary(c: Record<string, unknown>): string {
 export type PoolFilter = "all" | CasePool;
 
 /** Each pool's label in the saved tests. */
+/** Where a saved test came from, in words ("a collaborator" for someone the agent is shared with).
+ *  `collaborator`: the reader is one, so the owner's own tests read "the owner". */
+export const caseSourceText = (source: string, collaborator = false) =>
+  source === "collaborator" ? "a collaborator" : source === "owner" && collaborator ? "the owner" : source;
+
 export const POOL_LABEL: Record<CasePool, string> = { learn: "Learn", hidden: "Hidden", core: "Core" };
 
 export const HIDDEN_NOTE = "The improver never sees this test.";
@@ -135,6 +140,8 @@ export interface SavedTestsViewProps {
   onRun: () => void;
   /** an AI employee: its saved tests come from feedback, not builds */
   employee?: boolean;
+  /** the reader is a collaborator (who-did-what reads from their side) */
+  collaborator?: boolean;
   /** which pool is shown (default: all) */
   poolFilter?: PoolFilter;
   onPoolFilter?: (pool: PoolFilter) => void;
@@ -239,7 +246,7 @@ export function SavedTestsView(p: SavedTestsViewProps) {
                       ) : null}
                     </p>
                     <p className="text-[13px] text-muted">
-                      {checksSummary(c.case)} · {c.source}
+                      {checksSummary(c.case)} · {caseSourceText(c.source, p.collaborator)}
                     </p>
                     {c.pool === "hidden" ? <p className="text-[13px] text-muted">{HIDDEN_NOTE}</p> : null}
                   </div>
@@ -323,11 +330,13 @@ export function SavedTests({
   versions,
   current,
   employee = false,
+  collaborator = false,
 }: {
   projectId: string;
   versions: AgentVersion[];
   current: number | null;
   employee?: boolean;
+  collaborator?: boolean;
 }) {
   const [cases, setCases] = useState<SavedCase[] | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -437,6 +446,7 @@ export function SavedTests({
     <>
       <SavedTestsView
         employee={employee}
+        collaborator={collaborator}
         poolFilter={poolFilter}
         onPoolFilter={setPoolFilter}
         cases={cases}

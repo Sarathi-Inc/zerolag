@@ -26,7 +26,7 @@ def _no_build_run(monkeypatch):
     """Approve starts a background build; these tests cover the plan flow only (the build
     itself is tested in test_generate_build.py), so the build task does nothing."""
 
-    async def idle(app, project_id, build_id):
+    async def idle(app, project_id, build_id, actor="owner"):
         build_mod._running.discard(project_id)
 
     monkeypatch.setattr(build_mod, "run_build", idle)

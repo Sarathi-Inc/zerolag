@@ -150,6 +150,11 @@ describe("Feedback inbox", () => {
     expect(canSavePreference(pref, true, "chat")).toBe(true);
   });
 
+  it("never offers Save to their memory to a collaborator (owner-only)", () => {
+    const pref = item({ label: "preference", status: "preference", draft: null });
+    expect(html([pref], { collaborator: true })).not.toContain("Save to their memory");
+  });
+
   it("shows the server's status note, and hides Save once it says saved", () => {
     expect(html([item({ status: "dismissed", statusNote: "Not useful" })])).toContain("Not useful");
     const saved = item({ label: "preference", status: "preference", draft: null, statusNote: "Saved to their memory." });
