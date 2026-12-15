@@ -45,6 +45,8 @@ from zerolag.memory.routes import router as memory_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
+from zerolag.outside import routes as outside_routes
+from zerolag.outside.owner_routes import router as outside_owner_router
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
@@ -230,6 +232,7 @@ def create_app(
     app.state.agent_images = set()  # image tags built by this process
     preview.init_state(app)
     deploy.init_state(app)
+    outside_routes.init_state(app)
     browser_runs.init_state(app, settings)  # hidden without Browserbase keys
     app.state.assistant_model_caller = jobs.gateway_model_caller  # tests script the model
     # The tool gateway's client factory for internal calls (never honours env proxies) and
@@ -265,11 +268,13 @@ def create_app(
     app.include_router(browser_router)
     app.include_router(assistant_router)
     app.include_router(employees_router)
+    app.include_router(outside_owner_router)
     app.include_router(memory_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
     app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
+    app.include_router(outside_routes.router)  # public, outside /api: an employee key applies
 
     return app

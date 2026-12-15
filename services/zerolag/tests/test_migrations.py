@@ -255,6 +255,9 @@ def test_employees_migration_downgrades_and_upgrades() -> None:
         "employees",
         "employee_routines",
         "employee_scan_pages",
+        "employee_keys",
+        "employee_tasks",
+        "employee_task_events",
     }
     asyncio.run(
         run(

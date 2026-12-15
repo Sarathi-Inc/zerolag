@@ -32,6 +32,7 @@ from zerolag.connections.models import Approval, ApprovalItem, StandingPermissio
 from zerolag.connections.service import connection_for, provider_for
 from zerolag.http import require_json
 from zerolag.memory.store import propose_correction
+from zerolag.outside.models import EmployeeKey, EmployeeTask
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +106,23 @@ async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approva
     return {i for i in rows.all() if i}
 
 
+FROM_OUTSIDE = "From outside · "
+
+
+async def _sources(db: AsyncSession, approvals_: list[Approval]) -> dict[str, str]:
+    """For approvals an outside task's job asked for: "From outside · <key name>", one query."""
+    ids = [a.id for a in approvals_]
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(AssistantStep.approval_id, EmployeeKey.name)
+        .join(EmployeeTask, EmployeeTask.job_id == AssistantStep.job_id)
+        .join(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+        .where(AssistantStep.approval_id.in_(ids))
+    )
+    return {aid: FROM_OUTSIDE + name for aid, name in rows.all() if aid}
+
+
 def _agent_name(a: Approval, names: dict[str, str]) -> str:
     if a.agent_id is None:
         return DEV_TOKEN
@@ -142,7 +160,12 @@ def _item(item: ApprovalItem, settings, detail: bool) -> dict:
 
 
 def _dto(
-    a: Approval, names: dict[str, str], remembering: set[str], settings, detail: bool = False
+    a: Approval,
+    names: dict[str, str],
+    remembering: set[str],
+    settings,
+    detail: bool = False,
+    sources: dict[str, str] | None = None,
 ) -> dict:
     counts: dict[str, int] = {}
     for i in a.items:
@@ -161,6 +184,7 @@ def _dto(
         "decided_at": _iso(a.decided_at),
         "items": [_item(i, settings, detail) for i in a.items],
         "remembers": a.id in remembering,
+        "source": (sources or {}).get(a.id),
     }
 
 
@@ -195,7 +219,8 @@ async def list_approvals(
     names = await _agent_names(db, user.id, rows)
     remembering = await _remembering(db, user.id, rows)
     settings = request.app.state.settings
-    return {"approvals": [_dto(a, names, remembering, settings) for a in rows]}
+    sources = await _sources(db, rows)
+    return {"approvals": [_dto(a, names, remembering, settings, sources=sources) for a in rows]}
 
 
 @router.get("/approvals/count")
@@ -223,7 +248,8 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
     await db.refresh(a)
     names = await _agent_names(db, user.id, [a])
     remembering = await _remembering(db, user.id, [a])
-    return _dto(a, names, remembering, request.app.state.settings, detail=True)
+    sources = await _sources(db, [a])
+    return _dto(a, names, remembering, request.app.state.settings, detail=True, sources=sources)
 
 
 @router.get("/approvals/{approval_id}/items/{item_id}/screenshot")
@@ -317,7 +343,7 @@ async def decide(
     await db.refresh(a)
     names = await _agent_names(db, user.id, [a])
     remembering = await _remembering(db, user.id, [a])
-    dto = _dto(a, names, remembering, settings)
+    dto = _dto(a, names, remembering, settings, sources=await _sources(db, [a]))
     if a.status in RUNNABLE:
         # The session commits (and closes) before the response, so the runner sees the decision.
         background.add_task(run_approved, request.app, a.id)

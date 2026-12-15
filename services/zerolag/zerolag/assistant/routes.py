@@ -34,6 +34,7 @@ MSG_SESSION_ONLY = "Only you can use Delegate."
 MSG_NOT_FOUND = "That wasn't found."
 MSG_BUSY = jobs.THREAD_BUSY
 MSG_ROUTINE_THREAD = "This thread shows a routine's runs. Ask in the chat instead."
+MSG_OUTSIDE_THREAD = "This thread shows a task from outside Zerolag. Ask in the chat instead."
 MSG_ARCHIVED = "This conversation was closed. Reload to continue in the new one."
 JOB_KIND = "assistant"
 EMPLOYEE_JOB_KIND = "employee"  # a thread with an agent id is an AI employee's
@@ -356,6 +357,9 @@ async def send_message(
         # A routine's thread is read-only: only its runs post there, so a message can't
         # start a job that re-handles the routine's mail.
         raise HTTPException(status_code=409, detail=MSG_ROUTINE_THREAD)
+    if thread.outside:
+        # An outside task's thread is read-only too: its job answers the outside caller.
+        raise HTTPException(status_code=409, detail=MSG_OUTSIDE_THREAD)
     latest = await _latest_job(db, thread.id)
     if latest is not None and latest.status in ACTIVE:
         raise HTTPException(status_code=409, detail=MSG_BUSY)

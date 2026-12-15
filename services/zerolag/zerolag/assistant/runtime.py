@@ -60,6 +60,9 @@ SPEND_LIMIT = "This job reached its spending limit."
 TIME_LIMIT = "This job ran out of time."
 TOO_MANY_JOBS = "You already have 3 jobs running. Wait for one to finish."
 TOO_MANY_WAITING = "You have 20 jobs waiting for your answer. Answer or stop some first."
+# Internal: the outside layer turns both into a `queued` task.
+OUTSIDE_BUSY = "Outside tasks are using all their slots right now."
+OUTSIDE_WAITING_FULL = "Too many outside tasks are waiting for approval."
 NO_EMPLOYEE = "That AI employee isn't available."
 EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
@@ -82,7 +85,10 @@ def no_tool(name: str) -> str:
 # --- limits ---------------------------------------------------------------------------------
 
 MAX_RUNNING_JOBS = 3  # running, per owner: jobs waiting on an answer don't count
-MAX_WAITING_JOBS = 20  # waiting on an approval or a browser job, per owner
+MAX_WAITING_JOBS = 20  # waiting on an approval or a browser job, per owner (not outside)
+MAX_OUTSIDE_RUNNING = 2  # outside callers' jobs running, per owner (within the 3)
+MAX_OUTSIDE_WAITING_PER_AGENT = 10  # outside callers' jobs waiting, per AI employee
+MAX_OUTSIDE_WAITING = 20  # outside callers' jobs waiting, per owner
 MAX_STEPS = 40  # tool calls per job
 MAX_SECONDS = 30 * 60  # active time per job, waits excluded
 POLL_FAST_S = 3.0
@@ -225,6 +231,29 @@ async def prune_ticks(now: datetime) -> int:
     return len(ids)
 
 
+# (job id, event) -> None: told about outside jobs (`outside=True`) after each change is
+# committed: {"kind": "status", "status": ...} and {"kind": "tool_call", "name", "seq"}. May
+# hear an event twice (a step run again after a restart), never raises into the job.
+Observer = Callable[[str, dict], Awaitable[None]]
+_OBSERVERS: list[Observer] = []
+
+
+def register_observer(fn: Observer) -> None:
+    _OBSERVERS.append(fn)
+
+
+async def _notify(job_id: str, event: dict) -> None:
+    for observe in _OBSERVERS:
+        try:
+            await observe(job_id, event)
+        except Exception:
+            log.exception("a job observer failed")
+
+
+def _status(status: str) -> dict:
+    return {"kind": "status", "status": status}
+
+
 # --- the model ------------------------------------------------------------------------------
 
 
@@ -359,6 +388,28 @@ def enabled(app: Any) -> bool:
 
 def running(app: Any) -> bool:
     return _rt is not None and _rt.app is app
+
+
+def current_app() -> Any | None:
+    """The app whose jobs this process runs (for observers, which get only a job id)."""
+    return _rt.app if _rt is not None else None
+
+
+def run_detached(coro: Awaitable[Any]) -> None:
+    """Run `coro` on the running loop in a clean context (never inside the calling step's
+    workflow context), without waiting for it. Its failure is logged; a shutdown cancels it."""
+    import contextvars
+
+    async def logged() -> None:
+        try:
+            await coro
+        except Exception:
+            log.exception("a detached job task failed")
+
+    task = asyncio.get_running_loop().create_task(logged(), context=contextvars.Context())
+    if _rt is not None:
+        _rt.tasks.add(task)
+        task.add_done_callback(_rt.tasks.discard)
 
 
 class JobRefused(Exception):
@@ -542,6 +593,7 @@ async def start_job(
     model: str | None = None,
     one_per_thread: bool = False,
     agent_id: str | None = None,
+    outside: bool = False,
 ) -> str:
     """Create a job on a thread and start its workflow. `messages` are its first model
     messages (Anthropic shape, ending with the person's request). With `one_per_thread`, a
@@ -554,7 +606,12 @@ async def start_job(
 
     Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
     routines waiting overnight on cards never lock out the person. Waiting jobs have their
-    own cap: at MAX_WAITING_JOBS no new job starts."""
+    own cap: at MAX_WAITING_JOBS no new job starts.
+
+    `outside`: an outside caller's task. The thread must be an outside one (and an outside
+    job needs one), and the employee active. Outside jobs take at most MAX_OUTSIDE_RUNNING of
+    the running slots (OUTSIDE_BUSY), and have their own waiting caps (OUTSIDE_WAITING_FULL):
+    their waiting jobs never count toward the owner's MAX_WAITING_JOBS."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
@@ -565,15 +622,23 @@ async def start_job(
         # Counted under a per-owner lock, so two requests can't both take the third slot.
         key = f"assistant_jobs:{owner_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-        counts = dict(
-            (
-                await db.execute(
-                    select(AssistantJob.status, func.count())
-                    .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
-                    .group_by(AssistantJob.status)
+        rows = (
+            await db.execute(
+                select(
+                    AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id, func.count()
                 )
-            ).all()
-        )
+                .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
+                .group_by(AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id)
+            )
+        ).all()
+
+        def count(status: str, *, out: bool | None = None, agent: str | None = None) -> int:
+            return sum(
+                int(n)
+                for s, o, a, n in rows
+                if s == status and (out is None or o == out) and (agent is None or a == agent)
+            )
+
         status = None
         if agent_id is not None:
             from zerolag.employees.models import Employee
@@ -590,9 +655,11 @@ async def start_job(
                 AssistantThread.id == thread_id, AssistantThread.owner_id == owner_id
             )
         )
-        if thread is None or thread.agent_id != agent_id:
+        if thread is None or thread.agent_id != agent_id or thread.outside != outside:
             raise LookupError("no such thread for this owner and agent")
-        if thread.routine_id is not None and status != "active":
+        if outside and agent_id is None:
+            raise LookupError("an outside job needs an AI employee")
+        if (thread.routine_id is not None or outside) and status != "active":
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
             select(AssistantJob.id)
@@ -600,9 +667,17 @@ async def start_job(
             .limit(1)
         ):
             raise JobRefused(THREAD_BUSY)
-        if int(counts.get("running") or 0) >= MAX_RUNNING_JOBS:
+        if count("running") >= MAX_RUNNING_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
-        if int(counts.get("waiting") or 0) >= MAX_WAITING_JOBS:
+        if outside:
+            if count("running", out=True) >= MAX_OUTSIDE_RUNNING:
+                raise JobRefused(OUTSIDE_BUSY)
+            if (
+                count("waiting", out=True, agent=agent_id) >= MAX_OUTSIDE_WAITING_PER_AGENT
+                or count("waiting", out=True) >= MAX_OUTSIDE_WAITING
+            ):
+                raise JobRefused(OUTSIDE_WAITING_FULL)
+        elif count("waiting", out=False) >= MAX_WAITING_JOBS:
             raise JobRefused(TOO_MANY_WAITING)
         if agent_id is None:
             agent_id = (await ensure_identity(db, owner_id)).agent_id
@@ -619,11 +694,14 @@ async def start_job(
             input_json=seal(messages, settings),
             # Outside data carries over within a thread (memory's trust rule).
             read_outside_data=thread.read_outside_data,
+            outside=outside,
         )
         db.add(job)
         await db.flush()
         job_id = job.id
         await db.commit()
+    if outside:
+        await _notify(job_id, _status("running"))
     try:
         await _start_workflow(job_id)
     except Exception:
@@ -885,6 +963,13 @@ async def tool_call(job_id: str, seq: int) -> str:
             return "next"
         body = unseal(row.body_json, settings) or {}
         if row.status in ("done", "unknown"):
+            # Run again after a restart cut it off past its commit: tell the observers again.
+            if job.outside:
+                name, waiting = row.name, job.status == "waiting"
+                await db.rollback()  # the row lock: released before the observers run
+                await _notify(job_id, {"kind": "tool_call", "name": name, "seq": seq})
+                if waiting:
+                    await _notify(job_id, _status("waiting"))
             return body.get("flag", "next")
         spec = await _spec(app, job)
         if row.status == "started" and not _repeatable(spec, row.name):
@@ -894,10 +979,13 @@ async def tool_call(job_id: str, seq: int) -> str:
             await _charge(db, job_id, Decimal(0), 0.0, steps=1)
             await _mark_outside_data(db, job_id, job.thread_id, row.name)  # it may have read
             await db.commit()
+            if job.outside:
+                await _notify(job_id, {"kind": "tool_call", "name": row.name, "seq": seq})
             return "next"
         row.status = "started"
         await db.commit()  # before the tool runs: a crash from here on is seen above
         ctx, name, data = _ctx(app, job), row.name, body.get("input") or {}
+        outside = job.outside
     started = time.monotonic()
     outcome = await _run_tool(ctx, spec, name, data)
     seconds = time.monotonic() - started
@@ -928,11 +1016,16 @@ async def tool_call(job_id: str, seq: int) -> str:
         counts = 0 if tool is not None and not tool.counts else 1
         await _charge(db, job_id, outcome.cost_usd, seconds, steps=counts)
         await _mark_outside_data(db, job_id, ctx.thread_id, name)
+        waiting = False
         if outcome.wait is not None:
-            await db.execute(
-                update(AssistantJob)
-                .where(AssistantJob.id == job_id, AssistantJob.status == "running")
-                .values(status="waiting")
+            waiting = bool(
+                (
+                    await db.execute(
+                        update(AssistantJob)
+                        .where(AssistantJob.id == job_id, AssistantJob.status == "running")
+                        .values(status="waiting")
+                    )
+                ).rowcount
             )
         if outcome.final is not None:
             result: dict = {"text": outcome.final}
@@ -942,6 +1035,10 @@ async def tool_call(job_id: str, seq: int) -> str:
                 db, settings, ctx.thread_id, outcome.final_kind, result, job_id=job_id
             )
         await db.commit()
+    if outside:
+        await _notify(job_id, {"kind": "tool_call", "name": name, "seq": seq})
+        if waiting:
+            await _notify(job_id, _status("waiting"))
     return flag
 
 
@@ -1009,6 +1106,7 @@ async def wait_poll(job_id: str, seq: int, polls: int) -> str:
         body = unseal(row.body_json, settings) or {}
         wait = body.get("wait") or {}
         ctx = _ctx(app, job)
+        outside = job.outside
     poll = _WAITERS.get(wait.get("kind", ""))
     result: dict | None
     if poll is None:
@@ -1033,12 +1131,16 @@ async def wait_poll(job_id: str, seq: int, polls: int) -> str:
             .where(AssistantStep.job_id == job_id, AssistantStep.seq == seq)
             .values(body_json=seal(body, settings))
         )
-        await db.execute(
-            update(AssistantJob)
-            .where(AssistantJob.id == job_id, AssistantJob.status == "waiting")
-            .values(status="running")
-        )
+        resumed = (
+            await db.execute(
+                update(AssistantJob)
+                .where(AssistantJob.id == job_id, AssistantJob.status == "waiting")
+                .values(status="running")
+            )
+        ).rowcount
         await db.commit()
+    if outside and resumed:
+        await _notify(job_id, _status("running"))
     return "done"
 
 
@@ -1050,7 +1152,10 @@ async def finish(job_id: str, status: str, error: str | None) -> str:
 
 async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
     """End the job once: its status and sentence, an `error` message for the person, its
-    token revoked. Stopped or failed jobs cancel their pending approvals and browser jobs."""
+    token revoked. Stopped or failed jobs cancel their pending approvals and browser jobs.
+
+    An outside job's observers hear its end after the commit; called again on an ended job
+    (a step run again after a restart), they hear it again, so a crash never loses it."""
     from zerolag.browser import runs as browser_runs
 
     settings = app.state.settings
@@ -1059,8 +1164,15 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
         job = await db.scalar(
             select(AssistantJob).where(AssistantJob.id == job_id).with_for_update()
         )
-        if job is None or job.status not in ACTIVE:
+        if job is None:
             return
+        if job.status not in ACTIVE:
+            ended, outside = job.status, job.outside
+            await db.rollback()
+            if outside:
+                await _notify(job_id, _status(ended))
+            return
+        outside = job.outside
         job.status = status
         job.error = error if status == "error" else None
         job.ended_at = _now()
@@ -1099,6 +1211,8 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
     if _rt is not None:
         _rt.tokens.pop(job_id, None)
         _rt.specs.pop(job_id, None)
+    if outside:
+        await _notify(job_id, _status(status))
 
 
 async def _expire_job_approvals(db: AsyncSession, job: AssistantJob) -> None:
@@ -1238,7 +1352,9 @@ async def launch(
     # Register the job kinds (`assistant` and its waiters, `employee`).
     import zerolag.assistant.tools
     import zerolag.employees.routines
-    import zerolag.employees.spec  # noqa: F401
+    import zerolag.employees.spec
+    import zerolag.outside.tasks
+    import zerolag.outside.webhooks  # noqa: F401  (outside tasks' observer and ticks)
 
     loop = asyncio.get_running_loop()
     rt = _Runtime(app, poll_fast_s, poll_slow_s, poll_fast_for_s)

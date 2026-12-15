@@ -97,6 +97,7 @@ function HistoryRow({ a }: { a: Approval }) {
                 <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-[15px] text-text">
                   <span>
                     {a.agent_name} · {a.item_count} {a.item_count === 1 ? "action" : "actions"}
+                    {a.source ? ` · ${a.source}` : ""}
                   </span>
                   <span className="text-[13px] text-muted">{STATUS_WORDS[a.status]}</span>
                 </summary>

@@ -404,3 +404,43 @@ async def test_feedback_dismiss_is_visible_immediately(app):
         assert probed.result == "dismissed"
     finally:
         await c.aclose()
+
+
+async def test_outside_task_writes_are_visible_immediately(app):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from test_employees import _employee
+    from test_memory_jobs import _owner
+
+    from zerolag.outside import keys
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    owner, _ = await _owner(app)
+    employee = await _employee(app, owner)
+    async with app.state.sessionmaker() as db:
+        employee = await keys.enable(db, owner, employee.project_id, app.state.settings)
+        _key, plaintext = await keys.create_key(db, owner, employee.project_id, "Zapier")
+        await db.commit()
+    base = f"/employees/{employee.slug}/v1/tasks"
+    headers = {"Authorization": f"Bearer {plaintext}"}
+    probed = ProbeOnResponse(app)
+    c = _client(probed)
+
+    async def task_status(body: bytes) -> object:
+        async with _client(app) as raw:
+            r = await raw.get(f"{base}/{json.loads(body)['id']}", headers=headers)
+            return r.json().get("status")
+
+    try:
+        probed.arm("POST", base, task_status)
+        r = await c.post(base, json={"input": "Sort the leads."}, headers=headers)
+        assert r.status_code == 202, r.text
+        assert probed.result == "queued"  # the job runtime isn't running here
+        url = f"{base}/{r.json()['id']}/cancel"
+        probed.arm("POST", url, task_status)
+        assert (await c.post(url, headers=headers)).status_code == 200
+        assert probed.result == "cancelled"
+    finally:
+        await c.aclose()

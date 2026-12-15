@@ -43,6 +43,8 @@ export interface Approval {
   items: ApprovalItem[];
   /** asked for by the Assistant or an AI employee: a decline reason can be remembered */
   remembers?: boolean;
+  /** "From outside · <key name>" when an outside task's employee asked */
+  source?: string | null;
 }
 
 export interface Decision {
@@ -128,8 +130,13 @@ export const RISK_LABEL: Record<string, string> = {
 };
 export const riskLabel = (risk: string) => RISK_LABEL[risk] ?? "Action";
 
+/** A write to the employee's knowledge base: the app is Zerolag's own, not a connected one. */
+export const KNOWLEDGE_APP = "knowledge";
+export const isKnowledgeItem = (item: Partial<Pick<ApprovalItem, "app">>) => item.app === KNOWLEDGE_APP;
+
 /** "Gmail" from "gmail", "Google Calendar" from "google_calendar". */
 export function appName(slug: string): string {
+  if (slug === KNOWLEDGE_APP) return "Knowledge base";
   return slug
     .split(/[_\-\s]+/)
     .filter(Boolean)
@@ -201,7 +208,8 @@ export function applyEdits(
   return out;
 }
 
-/** A browser step is the exact click the person sees: never editable, never always-allowed. */
+/** A browser step is the exact click the person sees: never editable, never always-allowed.
+ * Knowledge-base writes are the same: the server refuses edits and "always allow" for them. */
 export const isBrowserItem = (item: Partial<Pick<ApprovalItem, "app">>) => item.app === "browser";
 /** An agent asking to use one of your saved logins (approving it lets the agent use it). */
 export const isLoginRequest = (item: Partial<Pick<ApprovalItem, "app" | "action">>) =>
@@ -210,6 +218,7 @@ export const isLoginRequest = (item: Partial<Pick<ApprovalItem, "app" | "action"
 export function itemTitle(item: Pick<ApprovalItem, "app" | "action">): string {
   if (isLoginRequest(item)) return "Browser · Use a website login";
   if (isBrowserItem(item)) return "Browser · Commit a step";
+  if (isKnowledgeItem(item)) return "Knowledge base · Add to it";
   return `${appName(item.app)} · ${actionName(item.action)}`;
 }
 /** A standing permission as a sentence: the API's label when it gives one. */
@@ -218,11 +227,11 @@ export const screenshotUrl = (approvalId: string, itemId: string) =>
   `${B}/${approvalId}/items/${itemId}/screenshot`;
 
 export const isEditable = (item: ApprovalItem) =>
-  item.editable !== false && item.risk !== "read" && !isBrowserItem(item);
+  item.editable !== false && item.risk !== "read" && !isBrowserItem(item) && !isKnowledgeItem(item);
 
 /** Always-allow is offered for writes and sends of an agent (never a developer token). */
 export const canAlwaysAllow = (approval: Pick<Approval, "agent_id">, item: Pick<ApprovalItem, "risk"> & Partial<Pick<ApprovalItem, "app">>) =>
-  approval.agent_id != null && !isBrowserItem(item) && (item.risk === "write" || item.risk === "send");
+  approval.agent_id != null && !isBrowserItem(item) && !isKnowledgeItem(item) && (item.risk === "write" || item.risk === "send");
 
 export const selectionCount = (selected: Record<string, boolean>) =>
   Object.values(selected).filter(Boolean).length;

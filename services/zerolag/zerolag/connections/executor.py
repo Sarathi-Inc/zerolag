@@ -14,6 +14,11 @@ action may have happened. Exactly once, or not at all.
 
 Browser steps (app `browser`) are never run here: the waiting browser run performs them itself
 in its own page, and `browser.gate.wait_for_decision` closes their approval.
+
+Knowledge writes (app `knowledge`, an outside task's `knowledge_write`) are Zerolag's own, not
+a connected app: no app permission or connection applies. The executor writes the document
+itself (`employees.tools.write_document`), which re-checks that the base is one the
+employee's plan names, as of now.
 """
 
 import logging
@@ -108,18 +113,23 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
         item = await db.get(ApprovalItem, item_id)
         assert item is not None
         app_slug, action, risk = item.app, item.action, item.risk
+        knowledge = approvals.is_knowledge(item)
         # The agent's app permission, as of now (dev tokens have no agent: unchanged).
-        allowed = who.agent_id is None or await app_tools._agent_may_use(
-            db, who.owner_id, who.agent_id, app_slug, action
+        allowed = knowledge or (
+            who.agent_id is None
+            or await app_tools._agent_may_use(db, who.owner_id, who.agent_id, app_slug, action)
         )
-        conn = await connection_for(db, who.owner_id, app_slug)
+        conn = None if knowledge else await connection_for(db, who.owner_id, app_slug)
         try:
             args: dict | None = approvals.item_args(item, settings)
         except (ConnectionsError, ValueError):
             args = None
 
     ok, out = False, UNREADABLE_ARGS
-    if not allowed:
+    if knowledge:
+        if args is not None and who.agent_id is not None:
+            ok, out = await _write_knowledge(app, who, args)
+    elif not allowed:
         ok, out = False, app_tools.NOT_ALLOWED
     elif args is not None:
         if sentence := refusal_for(conn):
@@ -184,6 +194,27 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
                 await db.commit()
     except Exception as exc:  # noqa: BLE001 - the action already happened
         log.error("failed to write approval audit: %s", type(exc).__name__)
+
+
+async def _write_knowledge(app: Any, who: _Who, args: dict) -> tuple[bool, Any]:
+    from zerolag.employees.tools import FAILED, write_document
+
+    assert who.agent_id is not None
+    try:
+        out = await write_document(
+            app,
+            owner_id=who.owner_id,
+            agent_id=who.agent_id,
+            base=args.get("base"),
+            title=args.get("title"),
+            text=args.get("text"),
+        )
+    except Exception as exc:  # noqa: BLE001 - the item fails with a plain sentence
+        log.error("knowledge write failed: %s", type(exc).__name__)
+        return False, FAILED
+    if out.get("ok"):
+        return True, out
+    return False, out.get("error") or FAILED
 
 
 async def _finish(sm: Any, approval_id: str) -> None:

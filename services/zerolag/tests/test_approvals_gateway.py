@@ -3,6 +3,7 @@ permission), app_propose batches, approval_status, and the executor running appr
 exactly once."""
 
 import asyncio
+import json
 
 import pytest
 from cryptography.fernet import Fernet
@@ -138,6 +139,29 @@ async def test_a_send_returns_approval_required_and_repeats_dedupe(app, fake):
     assert (item.app, item.action, item.risk) == ("gmail", SEND, "send")
     assert "a@b.co" not in item.args_ciphertext  # encrypted at rest
     assert [c.outcome for c in await _calls(app)] == ["pending"] * 3
+
+
+@pytest.mark.parametrize("slug", ["knowledge", "browser"])
+async def test_zerolags_own_app_slugs_are_never_an_apps(app, fake, slug):
+    """A toolkit with a reserved slug can never run, or put an item on a card that the
+    executor would treat as Zerolag's own (a knowledge write, a browser step)."""
+    fake.apps.append(AppInfo(slug, slug))
+    fake.actions[slug] = [ActionInfo("KNOWLEDGE_WRITE", "Write", {"type": "object"})]
+    fake.results[(slug, "KNOWLEDGE_WRITE")] = {"ok": True}
+    plain, row = await _agent(app)
+    async with app.state.sessionmaker() as s:
+        s.add(AgentAppPermission(agent_id="agt_1", app=slug, actions=None))
+        s.add(Connection(owner_id=row.owner_id, provider="composio", app=slug, status="active"))
+        await s.commit()
+    action = {"app": slug, "action": "KNOWLEDGE_WRITE", "args": {"base": "B"}}
+    async with _client(app) as c:
+        ran = await _post(c, plain, "app_run", action)
+        proposed = await _post(c, plain, "app_propose", {"summary": "x", "actions": [action]})
+    assert ran["ok"] is False and ran["error"] == "This agent isn't allowed to use that app."
+    assert proposed["ok"] is False
+    assert "This agent isn't allowed to use that app." in json.dumps(proposed)
+    async with app.state.sessionmaker() as s:
+        assert (await s.scalars(select(Approval))).all() == []
 
 
 async def test_standing_permission_runs_now_and_is_audited_auto_approved(app, fake):
