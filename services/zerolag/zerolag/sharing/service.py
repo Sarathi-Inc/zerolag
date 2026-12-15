@@ -71,12 +71,22 @@ async def find_link(db: AsyncSession, token: str, lock: bool = False) -> Project
     return await db.scalar(q)
 
 
-async def judge(db: AsyncSession, link: ProjectInviteLink, user: User) -> Judged | None:
-    """The state of a link for one signed-in person; None when its agent is gone."""
-    project = await db.scalar(
-        select(Project).where(Project.id == link.project_id, Project.kind == "agent")
-    )
+async def judge(
+    db: AsyncSession, link: ProjectInviteLink, user: User, lock: bool = False
+) -> Judged | None:
+    """The state of a link for one signed-in person; None when its agent is gone.
+
+    `lock` locks the agent's row first, so accepts for one agent run one at a time and the
+    collaborator cap and the already-a-collaborator check can't be raced.
+    """
+    q = select(Project).where(Project.id == link.project_id, Project.kind == "agent")
+    if lock:
+        q = q.with_for_update()
+    project = await db.scalar(q)
     if project is None:
+        return None
+    owner = await db.get(User, project.owner_id)
+    if owner is None or owner.disabled_at is not None:
         return None
     already = (await db.get(ProjectCollaborator, (project.id, user.id))) is not None
     if link.revoked_at is not None:
@@ -100,7 +110,7 @@ async def judge(db: AsyncSession, link: ProjectInviteLink, user: User) -> Judged
 
 async def accept(db: AsyncSession, link: ProjectInviteLink, user: User) -> Judged | None:
     """Judge a locked link and, when ok, add the collaborator and use the link up."""
-    judged = await judge(db, link, user)
+    judged = await judge(db, link, user, lock=True)
     if judged is not None and judged.state == "ok" and not judged.already:
         db.add(
             ProjectCollaborator(

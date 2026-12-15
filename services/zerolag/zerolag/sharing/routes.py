@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
@@ -99,25 +100,30 @@ async def remove_collaborator(user_id: str, access: Agent, db: Db) -> Response:
     return Response(status_code=204)
 
 
-@router.get("/api/invites/{token}")
-async def look_at_invite(token: str, user: CurrentUser, db: Db) -> dict:
-    link = await service.find_link(db, token)
+class InviteToken(BaseModel):
+    token: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/api/invites/preview")
+async def look_at_invite(body: InviteToken, user: CurrentUser, db: Db) -> dict:
+    link = await service.find_link(db, body.token)
     judged = await service.judge(db, link, user) if link is not None else None
     if judged is None:
         raise HTTPException(status_code=404, detail=INVALID)
-    owner = await db.get(User, judged.project.owner_id)
+    shown = judged.state not in {"cancelled", "used", "expired"}
+    owner = await db.get(User, judged.project.owner_id) if shown else None
     return {
         "state": judged.state,
         "message": service.MESSAGES.get(judged.state),
-        "agentTitle": judged.project.title,
+        "agentTitle": judged.project.title if shown else None,
         "ownerEmail": owner.email if owner is not None else None,
-        "projectId": judged.project.id,
+        "projectId": judged.project.id if shown else None,
     }
 
 
-@router.post("/api/invites/{token}/accept")
-async def accept_invite(token: str, user: CurrentUser, db: Db) -> dict:
-    link = await service.find_link(db, token, lock=True)
+@router.post("/api/invites/accept")
+async def accept_invite(body: InviteToken, user: CurrentUser, db: Db) -> dict:
+    link = await service.find_link(db, body.token, lock=True)
     judged = await service.accept(db, link, user) if link is not None else None
     if judged is None:
         raise HTTPException(status_code=404, detail=INVALID)
