@@ -15,7 +15,9 @@ untrusted data (the employee spec wraps every tool but Zerolag's bookkeeping one
   and connected here; a connection the owner turned off stays off, and nothing is written). A
   plan with no knowledge bases can't write knowledge. The document's file
   name comes from its title, so writing a title again makes a new version that replaces the
-  old one. Zerolag's own knowledge, not an app: no approval. At most 200 per run.
+  old one. Zerolag's own knowledge, not an app: no approval, except from an outside task
+  (`AssistantJob.outside`): then one card (app `knowledge`), written by the approvals
+  executor once approved (`write_document`). At most 200 per run.
 - `drive_file_attachment {message_id, attachment_id, folder_path, name}` (or `files: [...]`)
   asks to save attachments in Google Drive: one `app_propose` card, one item per file, each the
   composite action `ZEROLAG_DRIVE_FILE_ATTACHMENT` (`connections/composite.py`), a write. The
@@ -35,8 +37,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from zerolag.assistant import runtime as jobs
-from zerolag.assistant.models import AssistantStep
-from zerolag.connections import composite
+from zerolag.assistant.models import AssistantJob, AssistantStep
+from zerolag.connections import approvals, composite
 from zerolag.connections import tools as app_tools
 from zerolag.employees.models import EmployeeScanPage
 from zerolag.ids import new_id
@@ -491,17 +493,15 @@ def _fold(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
-async def _writable_bases(ctx: jobs.JobContext) -> set[str]:
+async def _writable_bases(app: Any, owner_id: str, agent_id: str) -> set[str]:
     """The bases this employee may write to: only the ones its plan names (folded)."""
     from zerolag.employees.identity import load_plan
     from zerolag.employees.models import Employee
 
     names: set[str] = set()
-    async with ctx.app.state.sessionmaker() as db:
+    async with app.state.sessionmaker() as db:
         employee = await db.scalar(
-            select(Employee).where(
-                Employee.project_id == ctx.agent_id, Employee.owner_id == ctx.owner_id
-            )
+            select(Employee).where(Employee.project_id == agent_id, Employee.owner_id == owner_id)
         )
         if employee is not None:
             plan = await load_plan(db, employee.project_id, employee.prd_version)
@@ -509,11 +509,23 @@ async def _writable_bases(ctx: jobs.JobContext) -> set[str]:
     return names
 
 
-async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
-    from zerolag.knowledge import jobs as ingest
-    from zerolag.knowledge.models import AgentConnection, IngestJob
-    from zerolag_knowledge.models import Document, KnowledgeBase
+async def _base_refusal(app: Any, owner_id: str, agent_id: str, base: str) -> str | None:
+    writable = await _writable_bases(app, owner_id, agent_id)
+    if not writable:
+        return NO_BASES
+    if _fold(base) not in writable:
+        return NOT_ITS_BASE
+    return None
 
+
+async def _outside(ctx: jobs.JobContext) -> bool:
+    async with ctx.app.state.sessionmaker() as db:
+        return bool(
+            await db.scalar(select(AssistantJob.outside).where(AssistantJob.id == ctx.job_id))
+        )
+
+
+async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     base = data.get("base")
     title, text = data.get("title"), data.get("text")
     if not all(isinstance(v, str) and v.strip() for v in (base, title, text)):
@@ -524,27 +536,90 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         return _refused(f"A document can hold at most {MAX_TEXT:,} characters.")
     if await _writes_so_far(ctx) >= MAX_WRITES:
         return _refused(TOO_MANY_WRITES)
-    writable = await _writable_bases(ctx)
-    if not writable:
-        return _refused(NO_BASES)
-    if _fold(base) not in writable:
-        return _refused(NOT_ITS_BASE)
+    if not await _outside(ctx):
+        return jobs.ToolOutcome(
+            await write_document(
+                ctx.app,
+                owner_id=ctx.owner_id,
+                agent_id=ctx.agent_id,
+                base=base,
+                title=title,
+                text=text,
+            )
+        )
+    # An outside task's write waits for the owner: one card; the executor writes it once
+    # approved (`connections/executor.py`), re-checking the base then.
+    if sentence := await _base_refusal(ctx.app, ctx.owner_id, ctx.agent_id, base):
+        return _refused(sentence)
+    label = f'Save "{title}" to {base}'
+    try:
+        async with ctx.app.state.sessionmaker() as db:
+            approval = await approvals.create(
+                db,
+                owner_id=ctx.owner_id,
+                agent_id=ctx.agent_id,
+                token_id=None,
+                summary=label[:500],
+                items=[
+                    approvals.ItemIn(
+                        app=approvals.KNOWLEDGE_APP,
+                        action=approvals.KNOWLEDGE_WRITE_ACTION,
+                        risk="write",
+                        args={"base": base, "title": title, "text": text},
+                        label=label[:200],
+                    )
+                ],
+                settings=ctx.settings,
+            )
+            approval_id = approval.id
+            await db.commit()
+    except approvals.ApprovalError as exc:
+        return _refused(str(exc))
+    # Shaped as the gateway's answer: the employee's hook posts the card and waits on it.
+    return jobs.ToolOutcome(
+        {
+            "ok": True,
+            "result": {
+                "ok": False,
+                "status": "approval_required",
+                "approval_id": approval_id,
+                "message": approvals.MSG_WAITING,
+            },
+        }
+    )
+
+
+async def write_document(
+    app: Any, *, owner_id: str, agent_id: str, base: str, title: str, text: str
+) -> dict:
+    """Write one document into one of the employee's own knowledge bases: `{"ok": True, ...}`,
+    or `{"ok": False, "error": sentence}`. Called by `knowledge_write`, and by the approvals
+    executor for an outside task's write the owner approved (so the plan's bases are checked
+    here, as of now)."""
+    from zerolag.knowledge import jobs as ingest
+    from zerolag.knowledge.models import AgentConnection, IngestJob
+    from zerolag_knowledge.models import Document, KnowledgeBase
+
+    if not all(isinstance(v, str) and v.strip() for v in (base, title, text)):
+        return {"ok": False, "error": BAD_INPUT}
+    if sentence := await _base_refusal(app, owner_id, agent_id, base):
+        return {"ok": False, "error": sentence}
     filename = document_filename(title)
-    settings = ctx.settings
+    settings = app.state.settings
     with tempfile.TemporaryDirectory(prefix="zl-knowledge-") as tmp:
         source = Path(tmp) / filename
         source.write_text(f"# {title}\n\n{text.strip()}\n", encoding="utf-8")
-        async with ctx.app.state.sessionmaker() as db:
+        async with app.state.sessionmaker() as db:
             # The base, created when missing (one owner's bases one at a time, as activation
             # does), and connected to this employee when it isn't yet. A connection the owner
             # turned off stays off: then nothing is written.
-            key = f"company_kb:{ctx.owner_id}"
+            key = f"company_kb:{owner_id}"
             await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
             bases = (
                 await db.scalars(
                     select(KnowledgeBase)
                     .where(
-                        KnowledgeBase.account_id == ctx.owner_id,
+                        KnowledgeBase.account_id == owner_id,
                         KnowledgeBase.level == "company",
                     )
                     .order_by(KnowledgeBase.id)
@@ -559,25 +634,23 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
                 None,
             )
             if kb is None:
-                kb = KnowledgeBase(
-                    id=new_id("kb"), account_id=ctx.owner_id, name=base, level="company"
-                )
+                kb = KnowledgeBase(id=new_id("kb"), account_id=owner_id, name=base, level="company")
                 db.add(kb)
                 await db.flush()
             kb_id, kb_name = kb.id, kb.name
             await db.execute(
                 insert(AgentConnection)
-                .values(agent_id=ctx.agent_id, kb_id=kb_id, enabled=True)
+                .values(agent_id=agent_id, kb_id=kb_id, enabled=True)
                 .on_conflict_do_nothing(index_elements=["agent_id", "kb_id"])
             )
             enabled = await db.scalar(
                 select(AgentConnection.enabled).where(
-                    AgentConnection.agent_id == ctx.agent_id, AgentConnection.kb_id == kb_id
+                    AgentConnection.agent_id == agent_id, AgentConnection.kb_id == kb_id
                 )
             )
             if not enabled:
                 await db.rollback()
-                return _refused(BASE_OFF)
+                return {"ok": False, "error": BASE_OFF}
             # As an upload does: count under the base's lock.
             await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(kb_id))))
             known = set(
@@ -600,19 +673,17 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
             replaced = filename in known
             if not replaced and len(known) >= MAX_KB_DOCUMENTS:
                 await db.rollback()
-                return _refused(KB_FULL)
+                return {"ok": False, "error": KB_FULL}
             job = await ingest.enqueue(
-                db, ctx.owner_id, kb_id, source, filename, settings=settings, commit=False
+                db, owner_id, kb_id, source, filename, settings=settings, commit=False
             )
             try:
                 await db.commit()
             except BaseException:
-                ingest.remove_job_dirs(settings, ctx.owner_id, kb_id, [job.id])
+                ingest.remove_job_dirs(settings, owner_id, kb_id, [job.id])
                 raise
-    ingest.kick(ctx.app)
-    return jobs.ToolOutcome(
-        {"ok": True, "base": kb_name, "title": title, "replaced": replaced, "status": "queued"}
-    )
+    ingest.kick(app)
+    return {"ok": True, "base": kb_name, "title": title, "replaced": replaced, "status": "queued"}
 
 
 # --- drive_file_attachment ------------------------------------------------------------------------
@@ -806,7 +877,8 @@ TOOLS = (
             "Save a document into one of the knowledge bases your plan names, so it can be "
             "found later with knowledge_search. Give the base's name as your plan has it. "
             "Writing the same title again replaces that document. Zerolag's own knowledge: no "
-            f"approval. At most {MAX_WRITES} per run."
+            "approval, except in a task from outside Zerolag (then it waits for the owner's "
+            f"approval). At most {MAX_WRITES} per run."
         ),
         {
             "type": "object",

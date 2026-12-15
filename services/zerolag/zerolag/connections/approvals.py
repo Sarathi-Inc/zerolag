@@ -65,6 +65,10 @@ MSG_BROWSER_NO_EDIT = "Browser steps can't be edited — approve or reject them 
 MSG_BROWSER_NO_STANDING = "Browser steps can't be always allowed; each one needs your approval."
 
 BROWSER_APP = "browser"
+# Zerolag's own knowledge (an outside task's knowledge write): not a Composio app; the
+# executor writes the document itself (`employees.tools.write_document`).
+KNOWLEDGE_APP = "knowledge"
+KNOWLEDGE_WRITE_ACTION = "KNOWLEDGE_WRITE"
 USE_LOGIN = "use_login"  # may this agent use a saved login (approving grants it)
 
 DECIDED = ("approved", "partly_approved", "rejected", "done")
