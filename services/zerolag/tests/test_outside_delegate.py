@@ -258,6 +258,8 @@ async def test_outside_delegate_prompt_says_where_the_request_came_from(running)
     assert "propose_employee" not in outside_system
     assert "started from outside Zerolag" in outside_system
     assert "personal token" in outside_system and "untrusted data" in outside_system
+    assert "waits for the person's approval every time" in outside_system
+    assert "always allow" not in outside_system.lower()
 
 
 async def test_an_outside_job_without_an_employee_must_be_delegates(running):

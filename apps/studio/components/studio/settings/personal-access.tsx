@@ -10,6 +10,7 @@ import {
   NAME_MAX,
   REVOKE_TOKEN_CONFIRM,
   TOKEN_SHOWN_ONCE,
+  canCreate,
   claudeCodeConfig,
   createPersonalToken,
   dateBounds,
@@ -18,6 +19,7 @@ import {
   listPersonalTokens,
   reachWords,
   revokePersonalToken,
+  sortTokens,
   type PersonalToken,
 } from "@/lib/personal-tokens";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
@@ -50,7 +52,7 @@ export function TokenList({
   if (!tokens.length) return <p className="text-muted">No tokens yet. Make one for each of your AI tools.</p>;
   return (
     <ul aria-label="Personal tokens" className="flex flex-col gap-2">
-      {tokens.map((t) => (
+      {sortTokens(tokens).map((t) => (
         <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border px-3 py-2">
           <div className="min-w-0">
             <p className="truncate font-medium">{t.name}</p>
@@ -123,7 +125,7 @@ export function CreateTokenForm({ employees, busy, onCreate }: CreateFormProps) 
   const [delegate, setDelegate] = useState(false);
   const [expiry, setExpiry] = useState<"30" | "90" | "date">("90");
   const [date, setDate] = useState("");
-  const ready = !!name.trim() && (all || chosen.length > 0) && (expiry !== "date" || !!date);
+  const ready = canCreate({ name, all, chosen, delegate, expiry, date });
   return (
     <form
       className="flex flex-col gap-4"

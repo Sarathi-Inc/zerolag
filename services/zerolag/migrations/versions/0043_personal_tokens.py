@@ -62,6 +62,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Tasks a token started have no key to fall back to: they go with the tokens.
     op.execute("DELETE FROM employee_tasks WHERE token_id IS NOT NULL")
+    # So are Delegate's outside threads (only a token starts them): without their tasks they'd
+    # show in Delegate's history unlabelled. Their jobs, steps and messages cascade.
+    op.execute("DELETE FROM assistant_threads WHERE outside AND agent_id IS NULL")
     op.drop_constraint("uq_employee_tasks_token_id_idem", "employee_tasks", type_="unique")
     op.drop_constraint("ck_employee_tasks_employee", "employee_tasks", type_="check")
     op.drop_constraint("ck_employee_tasks_one_caller", "employee_tasks", type_="check")

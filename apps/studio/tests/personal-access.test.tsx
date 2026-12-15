@@ -22,10 +22,13 @@ import {
   DELEGATE_WARNING,
   REVOKE_TOKEN_CONFIRM,
   TOKEN_SHOWN_ONCE,
+  canCreate,
   claudeCodeConfig,
   dateBounds,
   expiryFields,
+  expiryWords,
   reachWords,
+  sortTokens,
   type PersonalToken,
 } from "@/lib/personal-tokens";
 import { HistoryListView } from "@/components/studio/delegate/history-list";
@@ -61,6 +64,29 @@ describe("personal tokens", () => {
     expect(out).toContain("Never used");
     expect(out).toContain("Expires");
     expect(out).toContain('aria-label="Revoke Claude Code"');
+  });
+  it("shows an expired token as Expired, after the live ones", () => {
+    const now = new Date("2026-12-15T12:00:00Z");
+    const old = token({ id: "ptk0", name: "Old tool", expires_at: "2026-12-01T00:00:00Z" });
+    const live = token();
+    expect(expiryWords(old.expires_at, now)).toBe("Expired");
+    expect(expiryWords(live.expires_at, now)).toMatch(/^Expires /);
+    expect(sortTokens([old, live], now).map((t) => t.id)).toEqual(["ptk1", "ptk0"]);
+    const out = renderToStaticMarkup(
+      createElement(TokenList, { tokens: [old, live], names: {}, busy: false, onRevoke: () => {} }),
+    );
+    expect(out).toContain("Expired ·");
+    expect(out).not.toContain("Expires Mon 1 Dec");
+    expect(out.indexOf("Claude Code")).toBeLessThan(out.indexOf("Old tool"));
+  });
+  it("a token may reach only Delegate", () => {
+    const f = { name: "Claude Code", all: false, chosen: [] as string[], delegate: false, expiry: "90" as const, date: "" };
+    expect(canCreate(f)).toBe(false); // reaches nothing
+    expect(canCreate({ ...f, delegate: true })).toBe(true); // Delegate only
+    expect(canCreate({ ...f, chosen: ["e1"] })).toBe(true);
+    expect(canCreate({ ...f, all: true })).toBe(true);
+    expect(canCreate({ ...f, delegate: true, name: " " })).toBe(false);
+    expect(canCreate({ ...f, delegate: true, expiry: "date" })).toBe(false);
   });
   it("names the reach in words", () => {
     expect(reachWords(token({ all_employees: false, employee_ids: ["x"] }), {})).toBe("An AI employee");

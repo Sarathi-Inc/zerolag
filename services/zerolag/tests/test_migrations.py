@@ -1119,8 +1119,35 @@ def test_0043_personal_tokens_upgrade_downgrade() -> None:
     assert asyncio.run(
         run("SELECT all_employees, delegate FROM personal_tokens WHERE id = 'ptk1'")
     ) == [(False, False)]
-    with pytest.raises(ProgrammingError):
+    with pytest.raises(ProgrammingError, match="ck_employee_tasks_employee"):
         asyncio.run(run(task("t-none", "key_id", "k1", employee="NULL")))
+    # Delegate's outside thread with a job, Delegate's own chat, and the employee's outside
+    # thread (a key's task: kept)
+    for tid, agent, outside in (
+        ("th-out", "NULL", "true"),
+        ("th-chat", "NULL", "false"),
+        ("th-emp", "'p1'", "true"),
+    ):
+        asyncio.run(
+            run(
+                "INSERT INTO assistant_threads (id, owner_id, title, agent_id, outside, "
+                f"created_at, updated_at) VALUES ('{tid}', 'u1', '', {agent}, {outside}, now(), "
+                "now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO assistant_jobs (id, thread_id, owner_id, agent_id, kind, model, status, "
+            "steps, spent_usd, active_seconds, max_steps, max_usd, max_seconds, input_json, "
+            "created_at) VALUES ('j-out', 'th-out', 'u1', 'p0', 'assistant', 'm', 'done', 0, 0, "
+            "0, 10, 1, 600, 'x', now())"
+        )
+    )
     command.downgrade(cfg, "0042")
     assert asyncio.run(run("SELECT id FROM employee_tasks")) == [("t-key",)]
+    assert asyncio.run(run("SELECT id FROM assistant_threads ORDER BY id")) == [
+        ("th-chat",),
+        ("th-emp",),
+    ]
+    assert asyncio.run(run("SELECT id FROM assistant_jobs")) == []
     command.upgrade(cfg, "head")

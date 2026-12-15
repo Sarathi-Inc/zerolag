@@ -575,7 +575,9 @@ employee; a token belongs to you.
   `ask_employee(employee, input, data?)` (by slug or name), `get_task(task_id)` and
   `cancel_task(task_id)`. Only the token that started a task can read, cancel or reply to it.
 - **Delegate switch:** with it on, `ask_delegate(input)` and `reply(task_id, answer)` appear.
-  Anything you could ask Delegate, the token can ask; actions still wait for your approval. It
+  Anything you could ask Delegate, the token can ask; actions still wait for your approval,
+  every time: "always allow" never applies to Delegate over a token, and a saved website login
+  needs your approval in each task (that approval isn't kept as a permission). It
   can't create new employees, and it has no memory (it neither reads nor saves any). When
   Delegate needs an answer, the task ends `succeeded` with a `question`; answer it with `reply`,
   which continues on the same thread as a new task.

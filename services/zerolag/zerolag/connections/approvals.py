@@ -36,6 +36,7 @@ from zerolag.connections import crypto
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval, ApprovalItem, StandingPermission
 from zerolag.connections.provider import ConnectionProvider
+from zerolag.proxy.tokens import OUTSIDE_DELEGATE, ModelToken
 
 MAX_ITEMS = 50
 MAX_PENDING_PER_AGENT = 20
@@ -567,8 +568,15 @@ async def settle_login_requests(
             )
         )
     ).all()
+    # Delegate over a personal token: the approval lets that one job use the login (the browser
+    # checks it there) and never becomes a standing permission.
+    once = (
+        approval.token_id is not None
+        and await db.scalar(select(ModelToken.purpose).where(ModelToken.id == approval.token_id))
+        == OUTSIDE_DELEGATE
+    )
     for item in items:
-        if await grant_login(db, owner_id, approval.agent_id, item, settings):
+        if once or await grant_login(db, owner_id, approval.agent_id, item, settings):
             item.status = "ok"
         else:
             item.status = "error"

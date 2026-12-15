@@ -61,7 +61,22 @@ export function reachWords(t: Pick<PersonalToken, "all_employees" | "employee_id
   return named.length ? named.join(", ") : "No AI employees";
 }
 
-export const expiryWords = (iso: string | null) => (iso ? `Expires ${whenWords(iso)}` : "");
+export const isExpired = (iso: string | null, now: Date = new Date()) => !!iso && new Date(iso).getTime() <= now.getTime();
+
+/** "Expired" once the date has passed (the server refuses it), else when it expires. */
+export const expiryWords = (iso: string | null, now: Date = new Date()) =>
+  !iso ? "" : isExpired(iso, now) ? "Expired" : `Expires ${whenWords(iso)}`;
+
+/** Live tokens first, expired ones after; each group keeps the server's order. */
+export function sortTokens<T extends Pick<PersonalToken, "expires_at">>(tokens: T[], now: Date = new Date()): T[] {
+  return [...tokens.filter((t) => !isExpired(t.expires_at, now)), ...tokens.filter((t) => isExpired(t.expires_at, now))];
+}
+
+/** The create form is ready with a name, something to reach (all, some employees, or only
+ *  Delegate) and, for "On a date", a date. */
+export function canCreate(f: { name: string; all: boolean; chosen: string[]; delegate: boolean; expiry: "30" | "90" | "date"; date: string }): boolean {
+  return !!f.name.trim() && (f.all || f.chosen.length > 0 || f.delegate) && (f.expiry !== "date" || !!f.date);
+}
 
 /** The create form's expiry choice as the API's fields: a date becomes the end of that day (UTC). */
 export function expiryFields(choice: "30" | "90" | "date", date: string): Pick<NewPersonalToken, "expires_in_days" | "expires_at"> {

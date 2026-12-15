@@ -730,6 +730,98 @@ async def test_always_allow_works_for_a_login_but_never_for_a_commit(app, world)
     await owner.aclose()
 
 
+async def _delegate_token(app, agent: str, purpose: str):
+    """A Delegate job's token (`assistant` in the owner's chat, `assistant_outside` for a
+    personal token's task) on a job of its own; returns (plaintext, token, job id)."""
+    from decimal import Decimal as D
+
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+    from zerolag.proxy.tokens import issue_token
+
+    outside = purpose == "assistant_outside"
+    async with app.state.sessionmaker() as s:
+        owner_id = await s.scalar(select(User.id).where(User.email == EMAIL))
+        plain, tok = await issue_token(
+            s, owner_id, purpose, "t", agent_id=agent, tools=TOOLS, outside=outside
+        )
+        thread = AssistantThread(owner_id=owner_id, outside=outside)
+        s.add(thread)
+        await s.flush()
+        job = AssistantJob(
+            thread_id=thread.id,
+            owner_id=owner_id,
+            agent_id=agent,
+            kind="assistant",
+            model="m",
+            status="running",
+            max_steps=10,
+            max_usd=D(1),
+            max_seconds=600,
+            input_json="x",
+            outside=outside,
+            token_id=tok.id,
+        )
+        s.add(job)
+        await s.commit()
+        return plain, tok, job.id
+
+
+async def _asked_in_job(app, job_id: str, approval_id: str) -> None:
+    from zerolag.assistant.models import AssistantStep
+
+    async with app.state.sessionmaker() as s:
+        seq = len(
+            (await s.scalars(select(AssistantStep).where(AssistantStep.job_id == job_id))).all()
+        )
+        s.add(
+            AssistantStep(
+                job_id=job_id,
+                seq=seq + 1,
+                kind="tool",
+                name="browser_task",
+                status="done",
+                approval_id=approval_id,
+            )
+        )
+        await s.commit()
+
+
+async def test_delegate_over_a_personal_token_never_uses_an_allowed_login(app, world):
+    """The owner allowed Delegate a saved login (a standing permission): Delegate's own chat
+    jobs use it, a personal token's Delegate task still asks, and its approval lets that one
+    job use the login without becoming a standing permission."""
+    from zerolag.connections.models import StandingPermission
+
+    owner, agent, _, _, profile = await _agent_owner(app)
+    chat, _, _ = await _delegate_token(app, agent, "assistant")
+    asked = await _start(app, chat, profile="Shop login")
+    await owner.post(f"/api/approvals/{asked['approval_id']}/decision", json={"approve": True})
+    assert (await _start(app, chat, profile="Shop login"))["ok"] is True  # chat: allowed
+    # outside: the standing permission doesn't count, so it asks
+    plain, _, job = await _delegate_token(app, agent, "assistant_outside")
+    out = await _start(app, plain, profile="Shop login")
+    assert out["status"] == "approval_required"
+    # an approval asked by another job doesn't count either
+    await owner.post(f"/api/approvals/{out['approval_id']}/decision", json={"approve": True})
+    assert (await _start(app, plain, profile="Shop login"))["status"] == "approval_required"
+    # asked in this job and approved: this job uses the login
+    again = await _start(app, plain, profile="Shop login")
+    await _asked_in_job(app, job, again["approval_id"])
+    r = await owner.post(f"/api/approvals/{again['approval_id']}/decision", json={"approve": True})
+    assert r.status_code == 200 and r.json()["items"][0]["status"] == "ok"
+    started = await _start(app, plain, profile="Shop login")
+    assert started["ok"] is True
+    assert (await _ended(app, started["run_id"])).profile_id == profile["id"]
+    # the outside approvals never became standing permissions: still the chat's one row
+    async with app.state.sessionmaker() as s:
+        rows = (await s.scalars(select(StandingPermission))).all()
+        assert [(p.agent_id, p.action) for p in rows] == [(agent, f"use_login:{profile['id']}")]
+    # the next outside task asks again
+    other, _, _ = await _delegate_token(app, agent, "assistant_outside")
+    assert (await _start(app, other, profile="Shop login"))["status"] == "approval_required"
+    await owner.aclose()
+
+
 async def test_a_dev_token_uses_saved_logins_without_asking(app, world):
     owner = await _owner(app)
     await owner.post("/api/browser/profiles", json={"name": "Shop login"})

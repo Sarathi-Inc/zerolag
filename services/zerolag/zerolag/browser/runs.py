@@ -14,7 +14,8 @@ A run is an `asyncio` task tracked on `app.state.browser_runs`:
   action waits, and an action decided before the takeover is never performed after it;
 - at most two runs per owner are active at once;
 - an agent uses a saved login only once the owner has allowed it (an approval, then a standing
-  permission for that one login); dev tokens may use any of the owner's saved logins;
+  permission for that one login); dev tokens may use any of the owner's saved logins; Delegate
+  over a personal token never uses a standing one, only a login card approved in its own job;
 - a login session (`start_login`) is a person-only run: the saved login's browser in live view,
   no model, until the person saves it (stop). It counts toward the limit and is metered.
 
@@ -38,6 +39,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select, update
 
 from zerolag.accounts.models import User
+from zerolag.assistant.models import AssistantJob, AssistantStep
 from zerolag.browser import loop
 from zerolag.browser.loop import (
     Action,
@@ -56,7 +58,7 @@ from zerolag.connections.approvals import ApprovalError, ItemIn
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval, ApprovalItem
 from zerolag.proxy.limits import spend_refusal
-from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken, issue_token
+from zerolag.proxy.tokens import AGENT_PURPOSES, OUTSIDE_DELEGATE, ModelToken, issue_token
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.public_fetch import system_resolver
 
@@ -437,15 +439,50 @@ def login_permission(profile_id: str) -> str:
     return f"{approvals.USE_LOGIN}:{profile_id}"
 
 
-async def _may_use_login(db: Any, token: ModelToken, profile_id: str) -> bool:
-    """Dev tokens use any of the owner's saved logins; an agent only one the owner allowed."""
+async def _may_use_login(
+    db: Any, token: ModelToken, profile: BrowserProfile, settings: Any = None
+) -> bool:
+    """Dev tokens use any of the owner's saved logins; an agent only one the owner allowed.
+    Delegate over a personal token never uses a standing login permission: only a login card
+    approved within its own job."""
     if token.purpose == "dev":
         return True
     if token.agent_id is None:
         return False
+    if token.purpose == OUTSIDE_DELEGATE:
+        return await _approved_in_job(db, token, profile, settings)
     return await approvals.has_login_permission(
-        db, token.owner_id, token.agent_id, login_permission(profile_id)
+        db, token.owner_id, token.agent_id, login_permission(profile.id)
     )
+
+
+async def _approved_in_job(db: Any, token: ModelToken, profile: BrowserProfile, settings) -> bool:
+    """True if the job this token runs asked to use this saved login and the owner approved."""
+    job_id = await db.scalar(select(AssistantJob.id).where(AssistantJob.token_id == token.id))
+    if job_id is None:
+        return False
+    items = await db.scalars(
+        select(ApprovalItem)
+        .join(Approval, Approval.id == ApprovalItem.approval_id)
+        .where(
+            Approval.id.in_(
+                select(AssistantStep.approval_id).where(AssistantStep.job_id == job_id)
+            ),
+            Approval.owner_id == token.owner_id,
+            Approval.status.in_(("approved", "partly_approved", "done")),
+            ApprovalItem.app == approvals.BROWSER_APP,
+            ApprovalItem.action == approvals.USE_LOGIN,
+            ApprovalItem.selected.is_(True),
+            ApprovalItem.status == "ok",
+        )
+    )
+    for item in items:
+        try:
+            if approvals.item_args(item, settings).get("profile") == profile.name:
+                return True
+        except (ConnectionsError, ValueError):
+            continue
+    return False
 
 
 async def _ask_for_login(db: Any, token: ModelToken, profile: BrowserProfile, settings) -> dict:
@@ -514,7 +551,7 @@ async def start(
             )
             if row is None:
                 return {"ok": False, "error": NO_PROFILE}
-            if not await _may_use_login(db, token, row.id):
+            if not await _may_use_login(db, token, row, settings):
                 return await _ask_for_login(db, token, row, settings)
             try:
                 context_id = crypto.decrypt(row.context_ciphertext, settings)

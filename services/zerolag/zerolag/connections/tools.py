@@ -41,7 +41,7 @@ from zerolag.connections.service import (
     refusal_for,
 )
 from zerolag.knowledge.tool import project_id_for
-from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
+from zerolag.proxy.tokens import AGENT_PURPOSES, OUTSIDE_DELEGATE, ModelToken
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
 
@@ -695,7 +695,10 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
         return await refuse(gated.sentence, gated.outcome, gated.risk)
     risk = gated.risk
     standing = False
-    if risk != "read":
+    # Delegate over a personal token never uses "always allow": every write, send, delete or
+    # pay it tries gets a fresh card. (An employee key's task keeps its employee's standing
+    # permissions, as the owner set them for that employee.)
+    if risk != "read" and token.purpose != OUTSIDE_DELEGATE:
         async with sm() as db:
             standing = await approvals.allowed_by_standing(
                 db, token.owner_id, token.agent_id, app_slug, action, risk
