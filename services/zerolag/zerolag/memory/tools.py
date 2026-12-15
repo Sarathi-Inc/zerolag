@@ -185,7 +185,7 @@ async def _state(db, ctx: jobs.JobContext) -> tuple[AssistantJob, AssistantThrea
 
 def _trust(job: AssistantJob, thread: AssistantThread) -> dict:
     return {
-        "routine_thread": thread.routine_id is not None,
+        "routine_thread": thread.routine_id is not None or thread.outside,
         # The thread's flag too: it is copied onto each new job, and never resets.
         "read_outside_data": bool(job.read_outside_data or thread.read_outside_data),
     }
