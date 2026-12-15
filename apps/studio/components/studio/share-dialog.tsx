@@ -8,8 +8,11 @@ import {
   cancelInviteLink,
   createInviteLink,
   getSharing,
+  parseAllowance,
   removeCollaborator,
+  setHelperAllowance,
   SHARE_NOTE,
+  shareDescription,
   type Collaborator,
   type Sharing,
 } from "@/lib/data";
@@ -38,6 +41,51 @@ export interface SharePanelProps {
   onCopy: (url: string) => void;
   onRemove: (c: Collaborator) => void;
   onCancelLink: (linkId: string) => void;
+  /** the allowance field's text: blank means the default */
+  allowance: string;
+  allowanceError: string | null;
+  onAllowance: (text: string) => void;
+  onSaveAllowance: () => void;
+}
+
+/** The daily helper allowance: blank is the default (shown as the placeholder), and what helpers
+ *  spent on this agent today. */
+function AllowanceField(p: SharePanelProps) {
+  if (!p.sharing) return null;
+  const s = p.sharing;
+  return (
+    <section aria-labelledby="allow-h" className="flex flex-col gap-2">
+      <h3 id="allow-h" className="text-[15px] font-semibold text-text">
+        <label htmlFor="helper-allowance">Daily helper allowance</label>
+      </h3>
+      <p className="text-[13px] text-muted">
+        What collaborators may spend on this agent each day, in US dollars. Leave it blank for the default.
+      </p>
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          p.onSaveAllowance();
+        }}
+      >
+        <Input
+          id="helper-allowance"
+          inputMode="decimal"
+          placeholder={`$${s.helperAllowanceIsDefault ? s.helperAllowanceUsd : "5.00"}`}
+          value={p.allowance}
+          onChange={(e) => p.onAllowance(e.target.value)}
+          aria-invalid={p.allowanceError ? true : undefined}
+          aria-describedby={p.allowanceError ? "allowance-error" : undefined}
+          className="max-w-[160px]"
+        />
+        <Button type="submit" variant="secondary" disabled={p.busy}>
+          Save
+        </Button>
+      </form>
+      {p.allowanceError ? <FieldError id="allowance-error">{p.allowanceError}</FieldError> : null}
+      <p className="text-[13px] text-muted">{`Helpers spent $${s.helpersSpentTodayUsd} today.`}</p>
+    </section>
+  );
 }
 
 /** The Share dialog's body: make a link, the people helping, and the links nobody used yet. */
@@ -84,6 +132,8 @@ export function SharePanel(p: SharePanelProps) {
         )}
       </section>
 
+      <AllowanceField {...p} />
+
       {p.sharing && p.sharing.links.length > 0 ? (
         <section aria-labelledby="links-h" className="flex flex-col gap-2">
           <h3 id="links-h" className="text-[15px] font-semibold text-text">
@@ -111,35 +161,46 @@ export function ShareDialog({
   title,
   open,
   onOpenChange,
+  employee = false,
 }: {
   projectId: string;
   title: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** an AI employee: collaborators test it in helper mode */
+  employee?: boolean;
 }) {
   const [sharing, setSharing] = useState<Sharing | null>(null);
   const [newUrl, setNewUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Collaborator | null>(null);
+  const [allowance, setAllowance] = useState("");
+  const [allowanceError, setAllowanceError] = useState<string | null>(null);
+
+  // the field shows a set allowance; the default stays blank (it is the placeholder)
+  const show = useCallback((s: Sharing) => {
+    setSharing(s);
+    setAllowance(s.helperAllowanceIsDefault ? "" : s.helperAllowanceUsd);
+  }, []);
 
   const load = useCallback(
     () =>
-      getSharing(projectId).then(setSharing, (e) => setError(errorMessage(e, "Zerolag couldn't load who this agent is shared with — try again."))),
-    [projectId],
+      getSharing(projectId).then(show, (e) => setError(errorMessage(e, "Zerolag couldn't load who this agent is shared with — try again."))),
+    [projectId, show],
   );
 
   useEffect(() => {
     if (!open) return;
     let live = true;
     getSharing(projectId).then(
-      (s) => live && setSharing(s),
+      (s) => live && show(s),
       (e) => live && setError(errorMessage(e, "Zerolag couldn't load who this agent is shared with — try again.")),
     );
     return () => {
       live = false;
     };
-  }, [open, projectId]);
+  }, [open, projectId, show]);
 
   async function run(call: () => Promise<unknown>, fallback: string) {
     setBusy(true);
@@ -152,6 +213,21 @@ export function ShareDialog({
       setBusy(false);
     }
     await load();
+  }
+
+  async function saveAllowance() {
+    const parsed = parseAllowance(allowance);
+    if ("error" in parsed) return setAllowanceError(parsed.error);
+    setAllowanceError(null);
+    setBusy(true);
+    try {
+      show(await setHelperAllowance(projectId, parsed.value));
+      toast("Allowance saved");
+    } catch (e) {
+      setAllowanceError(errorMessage(e, "Zerolag couldn't save the allowance — try again."));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function copy(url: string) {
@@ -171,6 +247,7 @@ export function ShareDialog({
           if (!o) {
             setNewUrl(null);
             setError(null);
+            setAllowanceError(null);
           }
           onOpenChange(o);
         }}
@@ -178,7 +255,7 @@ export function ShareDialog({
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="text-xl font-semibold">Share {title}</DialogTitle>
-            <DialogDescription>Collaborators can test, change and improve this agent with you. Its costs stay on your account.</DialogDescription>
+            <DialogDescription>{shareDescription(employee)}</DialogDescription>
           </DialogHeader>
           <SharePanel
             sharing={sharing}
@@ -191,6 +268,13 @@ export function ShareDialog({
             onCopy={(url) => void copy(url)}
             onRemove={setRemoving}
             onCancelLink={(id) => void run(() => cancelInviteLink(projectId, id), "Zerolag couldn't cancel the link — try again.")}
+            allowance={allowance}
+            allowanceError={allowanceError}
+            onAllowance={(t) => {
+              setAllowance(t);
+              setAllowanceError(null);
+            }}
+            onSaveAllowance={() => void saveAllowance()}
           />
         </DialogContent>
       </Dialog>

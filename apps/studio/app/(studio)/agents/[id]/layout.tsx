@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { notFound, useParams, usePathname, useRouter } from "next/navigation";
 import { CloudOff } from "lucide-react";
-import { agentFromProject, getAgent, getProjectAgent, isProjectId, type Agent, type ProjectAgent } from "@/lib/data";
+import { agentFromProject, getAgent, getProjectAgent, isCollaborator, isProjectId, type Agent, type ProjectAgent } from "@/lib/data";
 import { useStoreHydrated, useStudio } from "@/lib/store";
 import { AgentProvider } from "@/components/studio/agent-context";
 import { AgentHeader, ProjectAgentHeader } from "@/components/studio/agent-header";
@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { AgentTabs, landingTab, redirectFor, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
 import { EmployeeHeader } from "@/components/studio/employee/employee-header";
-import { employeeFor, listEmployees, markOpened, type EmployeeSummary } from "@/lib/employees";
+import { loadEmployee, markOpened, type EmployeeSummary } from "@/lib/employees";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AgentLayout({ children }: { children: ReactNode }) {
@@ -37,9 +37,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     // A real project (prj_…) comes from the API; other ids are the sample agents.
     type Found = { agent: Agent; project: ProjectAgent | null; employee: EmployeeSummary | null };
     const load: Promise<Found | null> = isProjectId(id)
-      ? Promise.all([getProjectAgent(id), loadEmployee(id)]).then(([p, e]) =>
-          p ? { agent: agentFromProject(p), project: p, employee: e } : null,
-        )
+      ? loadProject(id).then(([p, e]) => (p ? { agent: agentFromProject(p), project: p, employee: e } : null))
       : getAgent(id).then((a) => (a ? { agent: a, project: null, employee: null } : null));
     load.then(
       (found) => {
@@ -87,7 +85,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   const ready = !!agent && redirecting === null && movedNow === null;
   const refresh = useCallback(async () => {
     if (!isProjectId(id)) return setAgent(await getAgent(id));
-    const [p, e] = await Promise.all([getProjectAgent(id), loadEmployee(id)]);
+    const [p, e] = await loadProject(id);
     setProject(p);
     setEmployee(e);
     setAgent(p ? agentFromProject(p) : null);
@@ -153,11 +151,10 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   );
 }
 
-/** The AI employee behind a project, or null (also when the list can't be read: the page
- *  then shows it as an ordinary agent rather than failing). */
-function loadEmployee(projectId: string): Promise<EmployeeSummary | null> {
-  return listEmployees().then(
-    (all) => employeeFor(all, projectId),
-    () => null,
-  );
+/** The project and the AI employee behind it, if any. The owner's employee comes from their own
+ *  list (read alongside the project); a collaborator's shared one is read by the project's id. */
+async function loadProject(projectId: string): Promise<[ProjectAgent | null, EmployeeSummary | null]> {
+  const [p, e] = await Promise.all([getProjectAgent(projectId), loadEmployee(projectId, false)]);
+  if (p && !e && isCollaborator(p.draft) && p.draft.prd?.template === "employee") return [p, await loadEmployee(projectId, true)];
+  return [p, e];
 }

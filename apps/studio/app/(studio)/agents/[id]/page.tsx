@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useAgent, useEmployee, useProject } from "@/components/studio/agent-context";
+import { useAgent, useEmployee, useIsCollaborator, useProject } from "@/components/studio/agent-context";
 import { EmployeeChat } from "@/components/studio/employee/employee-chat";
 import { landingTab, overviewView, tabPath } from "@/components/studio/agent-tabs";
 import { useStudio } from "@/lib/store";
@@ -11,8 +11,18 @@ import { useStudio } from "@/lib/store";
 function EmployeeOverview() {
   const project = useProject()!;
   const employee = useEmployee()!;
+  const collaborator = useIsCollaborator();
   const params = useSearchParams();
-  return <EmployeeChat projectId={project.draft.id} employee={employee} thread={params.get("thread")} at={params.get("at")} outside={params.get("outside") === "1"} />;
+  return (
+    <EmployeeChat
+      projectId={project.draft.id}
+      employee={employee}
+      thread={params.get("thread")}
+      at={params.get("at")}
+      outside={params.get("outside") === "1"}
+      collaborator={collaborator}
+    />
+  );
 }
 
 /** Another agent has no view of its own here: it opens on its landing tab (Try, or the tab used

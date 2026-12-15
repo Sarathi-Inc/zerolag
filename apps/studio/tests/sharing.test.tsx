@@ -76,6 +76,9 @@ const imp0 = {
 const sharing: Sharing = {
   collaborators: [{ userId: "usr_2", email: "bo@example.com", addedAt: "2026-12-14T10:00:00Z" }],
   links: [{ id: "lnk_1", createdAt: "2026-12-15T10:00:00Z", expiresAt: "2026-12-22T10:00:00Z" }],
+  helperAllowanceUsd: "5.00",
+  helperAllowanceIsDefault: true,
+  helpersSpentTodayUsd: "0.00",
 };
 
 describe("sharing data", () => {

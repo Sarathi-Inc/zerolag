@@ -8,8 +8,8 @@ import { errorMessage } from "@/lib/api";
 import { getChanges, type EmployeePlan, type ProjectAgent } from "@/lib/data";
 import { actionName, appName } from "@/lib/approvals";
 import { listConnections, statusChip, type Connection } from "@/lib/connections";
-import { pauseEmployee, resumeEmployee, type EmployeeSummary } from "@/lib/employees";
-import { useEmployee, useProject, useRefreshAgent } from "@/components/studio/agent-context";
+import { pauseEmployee, resumeEmployee, routineWhen, type EmployeeSummary } from "@/lib/employees";
+import { useEmployee, useIsCollaborator, useProject, useRefreshAgent } from "@/components/studio/agent-context";
 import { changeLabel } from "@/components/studio/employee/employee-header";
 import { OutsideAccessSection } from "@/components/studio/employee/outside-access";
 import { Routines } from "@/components/studio/employee/routines";
@@ -69,6 +69,24 @@ export function rulesList(text: string | null | undefined): string[] {
 
 /** A sign-in that no longer works: it links to Connections, where it is reconnected. */
 export const isBroken = (c: Pick<Connection, "status">) => c.status === "expired" || c.status === "error";
+
+/** What a collaborator reads in place of the routines' controls. */
+export const ROUTINES_OWNER_ONLY = "Only the owner can turn routines on or run them.";
+
+/** A collaborator's read-only list of the plan's routines. */
+function PlanRoutines({ plan }: { plan: EmployeePlan }) {
+  if (plan.routines.length === 0) return <p className="text-muted">No routines: it works when it is asked in the chat.</p>;
+  return (
+    <ul aria-label="Routines" className="flex flex-col divide-y divide-border">
+      {plan.routines.map((r) => (
+        <li key={r.key} className="flex flex-col gap-0.5 py-3 first:pt-0 last:pb-0">
+          <span className="font-medium">{r.name}</span>
+          <span className="text-[14px] text-muted">{routineWhen(r)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export const NO_RULES =
   "No learned rules yet. When you correct it in Work, the correction becomes a saved test, and after a few it proposes rules for you to approve.";
@@ -136,6 +154,8 @@ export interface RoleViewProps {
   routines: ReactNode;
   accounts: Accounts;
   rules: CurrentRules;
+  /** the reader is a collaborator: pause, routines' controls and outside access are the owner's */
+  collaborator?: boolean;
 }
 
 /** The Role tab: what the AI employee does, each thing once. "Always allowed" lives in Approvals. */
@@ -164,44 +184,60 @@ export function RoleView(p: RoleViewProps) {
                 <PencilLine aria-hidden="true" /> {p.change}
               </Link>
             </Button>
-            <Button variant="tertiary" onClick={p.onToggle} disabled={p.busy}>
-              {p.paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />} {p.paused ? "Resume" : "Pause"}
-            </Button>
+            {p.collaborator ? null : (
+              <Button variant="tertiary" onClick={p.onToggle} disabled={p.busy}>
+                {p.paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />} {p.paused ? "Resume" : "Pause"}
+              </Button>
+            )}
           </div>
         </div>
       </Block>
-      <Block id="role-routines-h" title="Routines" wide note="Each run shows in Work.">
-        {p.routines}
-      </Block>
-      <Block id="role-outside-h" title="Outside access" wide>
-        <OutsideAccessSection projectId={p.projectId} />
-      </Block>
+      {p.collaborator ? (
+        <Block id="role-routines-h" title="Routines" wide note={ROUTINES_OWNER_ONLY}>
+          <PlanRoutines plan={plan} />
+        </Block>
+      ) : (
+        <>
+          <Block id="role-routines-h" title="Routines" wide note="Each run shows in Work.">
+            {p.routines}
+          </Block>
+          <Block id="role-outside-h" title="Outside access" wide>
+            <OutsideAccessSection projectId={p.projectId} />
+          </Block>
+        </>
+      )}
       <Block
         id="role-apps-h"
         title="App accounts it uses"
         note={
-          <>
-            Connect and reconnect accounts in{" "}
-            <Link href="/connections" className={linkClass}>
-              Connections
-            </Link>
-            .
-          </>
+          p.collaborator ? (
+            "It uses the owner's accounts. Anything in them waits for the owner's approval while you test."
+          ) : (
+            <>
+              Connect and reconnect accounts in{" "}
+              <Link href="/connections" className={linkClass}>
+                Connections
+              </Link>
+              .
+            </>
+          )
         }
       >
         <AppAccounts plan={plan} accounts={p.accounts} />
       </Block>
       <Block
         id="role-asks-h"
-        title="Asks you first"
+        title={p.collaborator ? "Asks the owner first" : "Asks you first"}
         note={
-          <>
-            Requests waiting for you are in{" "}
-            <Link href="/approvals" className={linkClass}>
-              Approvals
-            </Link>
-            .
-          </>
+          p.collaborator ? undefined : (
+            <>
+              Requests waiting for you are in{" "}
+              <Link href="/approvals" className={linkClass}>
+                Approvals
+              </Link>
+              .
+            </>
+          )
         }
       >
         <p>{plan.approvals || "Nothing. It only reads and reports."}</p>
@@ -268,6 +304,7 @@ export function RoleView(p: RoleViewProps) {
 /** Loads what Role shows beyond the plan (accounts, current rules) and handles Pause/Resume. */
 export function Role({ project, employee }: { project: ProjectAgent; employee: EmployeeSummary }) {
   const refresh = useRefreshAgent();
+  const collaborator = useIsCollaborator();
   const projectId = project.draft.id;
   const [busy, setBusy] = useState(false);
   const [accounts, setAccounts] = useState<Accounts>(null);
@@ -275,11 +312,13 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
 
   useEffect(() => {
     let live = true;
-    listConnections().then(
-      (r) => live && setAccounts(r),
-      // the apps still show; only their account status is missing
-      () => live && setAccounts({ configured: false, connections: [] }),
-    );
+    // a collaborator's own accounts aren't the ones it uses: the apps show without a status
+    if (!collaborator)
+      listConnections().then(
+        (r) => live && setAccounts(r),
+        // the apps still show; only their account status is missing
+        () => live && setAccounts({ configured: false, connections: [] }),
+      );
     getChanges(projectId).then(
       (c) => live && setRules({ text: c.currentRules ?? null, version: c.current }),
       () => live && setRules({ text: null, version: null }),
@@ -287,7 +326,7 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
     return () => {
       live = false;
     };
-  }, [projectId]);
+  }, [projectId, collaborator]);
 
   async function toggle() {
     setBusy(true);
@@ -314,9 +353,10 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
       paused={paused}
       busy={busy}
       onToggle={() => void toggle()}
-      routines={<Routines employeeId={employee.id} plan={plan} paused={paused} />}
-      accounts={accounts}
+      routines={collaborator ? null : <Routines employeeId={employee.id} plan={plan} paused={paused} />}
+      accounts={collaborator ? { configured: false, connections: [] } : accounts}
       rules={rules}
+      collaborator={collaborator}
     />
   );
 }

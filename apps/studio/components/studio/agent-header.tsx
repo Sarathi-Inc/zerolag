@@ -102,7 +102,7 @@ export function SharingActions({
 }
 
 /** Leaving an agent shared with you: the confirm state and the call, then back to the agents list. */
-function useLeave(projectId: string, name: string) {
+export function useLeave(projectId: string, name: string) {
   const router = useRouter();
   const me = useSession();
   const [leaving, setLeaving] = useState(false);
@@ -155,8 +155,7 @@ export function ConversationLeave({
 
 /**
  * The header of an agent Zerolag built from a real project. Its Test and Deploy tabs are real;
- * its actions are sharing and back to its conversation. (An AI employee has its own header:
- * it can't be shared yet.)
+ * its actions are sharing and back to its conversation. (An AI employee has its own header.)
  */
 export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: ProjectAgent }) {
   const router = useRouter();
