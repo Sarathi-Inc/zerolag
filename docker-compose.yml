@@ -18,6 +18,39 @@ services:
       timeout: 3s
       retries: 10
 
+  # Only for the service tests (`scripts/check`). Its data lives in memory and is thrown away on
+  # every restart, so it skips disk syncs and has room for 8 test workers at once.
+  testdb:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: zerolag
+      POSTGRES_PASSWORD: zerolag
+      POSTGRES_DB: zerolag_test
+    ports:
+      - "127.0.0.1:5433:5432"  # this machine only, never the LAN
+    tmpfs:
+      - /var/lib/postgresql/data:size=4g
+    shm_size: 1g
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+      - -c
+      - max_connections=400
+      - -c
+      - max_locks_per_transaction=512
+      - -c
+      - shared_buffers=1GB
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zerolag -d zerolag_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   api:
     build:
       context: .

@@ -130,3 +130,97 @@ def test_chat_cases_make_a_plan_that_builds():
             prd, {"prompt.md": case.instructions, "tests/cases.yaml": loop._cases_yaml(case)}
         )
         assert all(r.passed for r in checks.static(prd, files)), case.id
+
+
+def test_concurrency_defaults_to_4():
+    assert loop.parse_args([]).concurrency == 4
+
+
+async def test_run_cases_keeps_case_order_and_limits_concurrency():
+    import asyncio
+
+    running = 0
+    most = 0
+    delays = {"a": 0.05, "b": 0.01, "c": 0.03}
+
+    async def one(case_id: str) -> str:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(delays[case_id])
+        running -= 1
+        return case_id.upper()
+
+    assert await loop.run_cases(["a", "b", "c"], one, 2) == ["A", "B", "C"]
+    assert most == 2
+
+
+async def test_run_cases_below_1_runs_one_at_a_time():
+    import asyncio
+
+    running = 0
+    most = 0
+
+    async def one(case_id: str) -> str:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return case_id
+
+    assert await loop.run_cases(["a", "b"], one, 0) == ["a", "b"]
+    assert most == 1
+
+
+async def test_a_case_waits_only_for_its_own_improvement(monkeypatch):
+    import asyncio
+
+    from zerolag.improve import run as improve_run
+
+    mine = asyncio.create_task(asyncio.sleep(0.05))
+    other = asyncio.create_task(asyncio.sleep(5))
+    monkeypatch.setattr(improve_run, "_tasks", {"prj_mine": mine, "prj_other": other})
+    monkeypatch.setattr(improve_run, "_deciding_ids", set())
+
+    async def drop_when_done():
+        await mine
+        improve_run._tasks.pop("prj_mine", None)
+
+    asyncio.create_task(drop_when_done())
+    await asyncio.wait_for(loop.wait_for_improvement("prj_mine", "imp_mine", 2.0, poll=0.01), 1.0)
+    assert not other.done()  # another case's improvement still runs
+    other.cancel()
+
+
+async def test_a_case_timeout_never_cancels_other_improvements(monkeypatch):
+    import asyncio
+
+    from zerolag.improve import run as improve_run
+
+    mine = asyncio.create_task(asyncio.sleep(5))
+    other = asyncio.create_task(asyncio.sleep(5))
+    monkeypatch.setattr(improve_run, "_tasks", {"prj_mine": mine, "prj_other": other})
+    monkeypatch.setattr(improve_run, "_deciding_ids", set())
+    with pytest.raises(TimeoutError):
+        await loop.wait_for_improvement("prj_mine", "imp_mine", 0.05, poll=0.01)
+    assert not mine.cancelled() and not other.cancelled()
+    mine.cancel()
+    other.cancel()
+
+
+async def test_a_case_also_waits_while_its_proposal_is_decided(monkeypatch):
+    import asyncio
+
+    from zerolag.improve import run as improve_run
+
+    monkeypatch.setattr(improve_run, "_tasks", {})
+    monkeypatch.setattr(improve_run, "_deciding_ids", {"imp_mine"})
+
+    async def decided():
+        await asyncio.sleep(0.05)
+        improve_run._deciding_ids.discard("imp_mine")
+
+    t = asyncio.create_task(decided())
+    await loop.wait_for_improvement("prj_mine", "imp_mine", 2.0, poll=0.01)
+    assert t.done()

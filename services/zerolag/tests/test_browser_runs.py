@@ -539,7 +539,9 @@ async def test_shutdown_records_the_restart(app, world):
     world.model = Model(hold=asyncio.Event())
     plain, _ = await _token(app)
     run_id = (await _start(app, plain))["run_id"]
-    await asyncio.sleep(0.05)
+    end = time.monotonic() + 5.0  # wait for the session, not a fixed 50 ms (flaky under load)
+    while (await _run(app, run_id)).session_id is None and time.monotonic() < end:
+        await asyncio.sleep(0.02)
     await runs.shutdown(app)
     run = await _run(app, run_id)
     assert (run.status, run.error) == ("error", "Zerolag restarted while this ran.")

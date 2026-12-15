@@ -5,7 +5,13 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from zerolag import app as app_module
 from zerolag.app import create_app
@@ -16,10 +22,45 @@ from zerolag.knowledge.models import KnowledgeServiceBase
 from zerolag.runtime import target as target_module
 from zerolag.runtime.target import FakeTarget, Unavailable
 
-TEST_DB_URL = os.environ.get(
-    "ZEROLAG_TEST_DATABASE_URL",
-    "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_test",
+
+def worker_db_url(base: str, worker: str | None) -> str:
+    """Each xdist worker (`gw0`, `gw1`, …) gets its own database next to the base one, so
+    workers never truncate each other's rows. Without xdist the base URL is used as is."""
+    if worker is None:
+        return base
+    url = make_url(base)
+    return url.set(database=f"{url.database}_{worker}").render_as_string(hide_password=False)
+
+
+TEST_DB_URL = worker_db_url(
+    os.environ.get(
+        "ZEROLAG_TEST_DATABASE_URL",
+        "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_test",
+    ),
+    os.environ.get("PYTEST_XDIST_WORKER"),
 )
+
+
+async def ensure_database(url: str) -> None:
+    """Create the database if it's missing, with the `vector` extension the memory columns
+    need, so a fresh test Postgres needs no manual step."""
+    parsed = make_url(url)
+    admin = create_async_engine(parsed.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        async with admin.connect() as conn:
+            found = await conn.scalar(
+                text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": parsed.database}
+            )
+            if not found:
+                await conn.execute(text(f'CREATE DATABASE "{parsed.database}"'))
+    finally:
+        await admin.dispose()
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    finally:
+        await engine.dispose()
 
 
 _REAL_DEFAULT_TARGET = target_module.default_target
@@ -67,19 +108,46 @@ async def _engine() -> AsyncIterator[AsyncEngine]:
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def _schema(_engine: AsyncEngine) -> None:
+    await ensure_database(TEST_DB_URL)
     import_all_models()
     async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
 
 
+async def tables_to_empty(conn: AsyncConnection) -> list[str]:
+    """The tables a test may have written to: every table with a row, plus every table that
+    owns a sequence (so `RESTART IDENTITY` still resets each counter). Emptying all 42 tables
+    before every test cost about 185 ms; this check costs under 1 ms."""
+    names = [t.name for t in Base.metadata.sorted_tables]
+    if not names:
+        return []
+    has_rows = (
+        await conn.execute(
+            text("SELECT " + ", ".join(f'EXISTS (SELECT 1 FROM "{n}")' for n in names))
+        )
+    ).one()
+    owns_sequence = set(
+        (
+            await conn.execute(
+                text(
+                    "SELECT DISTINCT c.relname FROM pg_depend d "
+                    "JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' "
+                    "JOIN pg_class c ON c.oid = d.refobjid "
+                    "WHERE d.deptype IN ('a', 'i')"
+                )
+            )
+        ).scalars()
+    )
+    return [f'"{n}"' for n, rows in zip(names, has_rows, strict=True) if rows or n in owns_sequence]
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _truncate(_schema: None, _engine: AsyncEngine) -> None:
-    tables = [f'"{t.name}"' for t in Base.metadata.sorted_tables]
-    if not tables:
-        return
     async with _engine.begin() as conn:
-        await conn.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
+        tables = await tables_to_empty(conn)
+        if tables:
+            await conn.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
 
 
 class UpstreamMock:

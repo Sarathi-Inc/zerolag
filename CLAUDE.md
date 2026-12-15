@@ -84,7 +84,10 @@ only the rules and the map.
 docker compose -p zerolag up -d --build   # Postgres, API :8000, Studio :3000, SearXNG
 ```
 
-- Service tests need Postgres on localhost:5432 (`zerolag_test` database).
+- `scripts/check` runs the service tests in parallel (8 workers) on the throwaway test Postgres:
+  `docker compose -p zerolag up -d testdb` (port 5433, data in memory; each worker makes its own
+  `zerolag_test_gw<N>` database). Plain `uv run pytest` still uses `zerolag_test` on the dev
+  Postgres (localhost:5432), one test at a time; set `ZEROLAG_TEST_DATABASE_URL` to use another.
 - Opt-in markers: `ZEROLAG_LIVE=1` (real model calls, costs money), `ZEROLAG_DOCKER=1`
   (real containers).
 
@@ -97,6 +100,10 @@ docker compose -p zerolag up -d --build   # Postgres, API :8000, Studio :3000, S
   (about $1 per run):
   `cd services/zerolag && uv run python -m zerolag.evals.run`. It uses its own
   `zerolag_eval` database and refuses the dev one. Compare with `services/zerolag/evals/BASELINE.md`.
+  `--rerun-failed` runs only the latest run's failures; a case that passed is skipped (shown as
+  "(cached)") until the builder, tools, model catalog, eval driver or `config/models.yaml` change.
+  Use `--no-cache` for a clean full run, and for every BASELINE.md entry.
+- Loop evals (`python -m zerolag.evals.loop`) run 4 cases at once; `--concurrency 1` for one at a time.
 
 ## How work is planned
 

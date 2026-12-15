@@ -13,7 +13,6 @@ import dataclasses
 import json
 import logging
 import os
-import re
 import sys
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -27,6 +26,14 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zerolag.app import create_app
 from zerolag.config import Settings
 from zerolag.db import Base, import_all_models
+from zerolag.evals.cache import (
+    case_key,
+    failed_ids,
+    load_passes,
+    save_passes,
+    slug,
+    source_fingerprint,
+)
 from zerolag.evals.cases import EvalCase, load_cases
 from zerolag.evals.driver import check_eval_url, run_case
 from zerolag.evals.scoring import Outcome, score, summarize
@@ -39,6 +46,7 @@ from zerolag_knowledge.db import create_schema
 SERVICE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CASES = SERVICE_ROOT / "evals" / "builder_cases.yaml"
 RESULTS_DIR = SERVICE_ROOT / "evals" / "results"
+PASS_CACHE = RESULTS_DIR / "pass-cache.json"
 DEFAULT_EVAL_URL = "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_eval"
 
 
@@ -54,7 +62,53 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--model", default=None, help="builder model id (default: the configured one)")
     p.add_argument("--build", action="store_true", help="also build the cases marked build: true")
     p.add_argument("--concurrency", type=int, default=4, help="cases run at once (default 4)")
+    p.add_argument(
+        "--rerun-failed",
+        action="store_true",
+        help="run only the cases that failed in this model's latest results",
+    )
+    p.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="run every case, even ones that passed with unchanged inputs",
+    )
     return p.parse_args(argv)
+
+
+def updated_passes(
+    passes: set[str],
+    ran: list[EvalCase],
+    failures: dict[str, list[str]],
+    model: str,
+    build: bool,
+    fingerprint: str,
+) -> set[str]:
+    """The cache after a run: a case that passed is added, one that failed is removed, so a
+    pass is reused only while it is the latest result for those inputs."""
+    out = set(passes)
+    for c in ran:
+        key = case_key(c, model, build, fingerprint)
+        if failures[c.id]:
+            out.discard(key)
+        else:
+            out.add(key)
+    return out
+
+
+def split_cached(
+    cases: list[EvalCase],
+    model: str,
+    build: bool,
+    fingerprint: str,
+    passes: set[str],
+    use_cache: bool = True,
+) -> tuple[list[EvalCase], list[EvalCase]]:
+    """(cases to run, cases skipped because they passed with these exact inputs)."""
+    if not use_cache:
+        return list(cases), []
+    to_run = [c for c in cases if case_key(c, model, build, fingerprint) not in passes]
+    cached = [c for c in cases if case_key(c, model, build, fingerprint) in passes]
+    return to_run, cached
 
 
 def model_refusal(catalog: Catalog, name: str) -> str | None:
@@ -115,10 +169,6 @@ async def prepare_database(url: str) -> None:
         await engine.dispose()
 
 
-def _slug(model: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")
-
-
 def _outcome_json(o: Outcome) -> dict[str, Any]:
     d = dataclasses.asdict(o)
     d["prd"] = o.prd.model_dump(mode="json") if o.prd else None
@@ -142,31 +192,46 @@ async def run(args: argparse.Namespace) -> int:
     except SetupError as exc:
         print(exc, file=sys.stderr)
         return 2
+    if args.rerun_failed:
+        try:
+            failed = set(failed_ids(RESULTS_DIR, model))
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        cases = [c for c in cases if c.id in failed]
+    fingerprint = source_fingerprint(args.build)
+    passes = load_passes(PASS_CACHE)
+    to_run, cached = split_cached(
+        cases, model, args.build, fingerprint, passes, use_cache=not args.no_cache
+    )
     url = os.environ.get("ZEROLAG_EVAL_DATABASE_URL", DEFAULT_EVAL_URL)
     try:
         check_eval_url(url)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-    await prepare_database(url)
+    outcomes: list[Outcome] = []
+    if to_run:
+        await prepare_database(url)
+        app = create_app(Settings(database_url=url, builder_model=model), upstream=None)
+        gate = asyncio.Semaphore(max(1, args.concurrency))
 
-    app = create_app(Settings(database_url=url, builder_model=model), upstream=None)
-    gate = asyncio.Semaphore(max(1, args.concurrency))
+        async def one(case: EvalCase) -> Outcome:
+            async with gate:
+                return await run_case(app, case, args.build)
 
-    async def one(case: EvalCase) -> Outcome:
-        async with gate:
-            return await run_case(app, case, args.build)
+        try:
+            outcomes = list(await asyncio.gather(*(one(c) for c in to_run)))
+        finally:
+            await stop_builds()
+            await app.state.engine.dispose()
+            await app.state.upstream.aclose()
 
-    try:
-        outcomes = await asyncio.gather(*(one(c) for c in cases))
-    finally:
-        await stop_builds()
-        await app.state.engine.dispose()
-        await app.state.upstream.aclose()
-
-    results = [(c, score(c, o, built=args.build)) for c, o in zip(cases, outcomes, strict=True)]
+    ran = {c.id: (o, score(c, o, built=args.build)) for c, o in zip(to_run, outcomes, strict=True)}
+    cached_ids = {c.id for c in cached}
+    results = [(c, [] if c.id in cached_ids else ran[c.id][1]) for c in cases]
     for c, fails in results:
-        print(report_line(c, fails))
+        print(report_line(c, fails) + (" (cached)" if c.id in cached_ids else ""))
     summary = summarize(results)
     cost = sum((o.cost_usd for o in outcomes), Decimal(0))
     print(
@@ -176,7 +241,7 @@ async def run(args: argparse.Namespace) -> int:
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    out = RESULTS_DIR / f"{stamp}-{_slug(model)}.json"
+    out = RESULTS_DIR / f"{stamp}-{slug(model)}.json"
     out.write_text(
         json.dumps(
             {
@@ -187,16 +252,21 @@ async def run(args: argparse.Namespace) -> int:
                 "cases": [
                     {
                         "case": c.model_dump(mode="json"),
-                        "outcome": _outcome_json(o),
+                        "cached": c.id in cached_ids,
+                        "outcome": None if c.id in cached_ids else _outcome_json(ran[c.id][0]),
                         "failures": fails,
                     }
-                    for (c, fails), o in zip(results, outcomes, strict=True)
+                    for c, fails in results
                 ],
             },
             indent=2,
         )
     )
     print(f"results: {out}")
+    passes = updated_passes(
+        passes, to_run, {i: f for i, (_, f) in ran.items()}, model, args.build, fingerprint
+    )
+    save_passes(PASS_CACHE, passes)
     return 0 if summary.ok else 1
 
 
