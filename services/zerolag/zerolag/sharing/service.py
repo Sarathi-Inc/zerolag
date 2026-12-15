@@ -64,14 +64,18 @@ async def set_allowance(db: AsyncSession, project_id: str, amount: Decimal | Non
     await db.flush()
 
 
-async def allowance_view(db: AsyncSession, project_id: str, settings: Settings) -> dict:
+async def allowance_view(
+    db: AsyncSession, project_id: str, owner_id: str, settings: Settings
+) -> dict:
     """The sharing payload's allowance fields: the amount, whether it is the default, and
     what collaborators have caused on the agent today."""
     row = await db.get(ProjectShareSettings, project_id)
     return {
         "helperAllowanceUsd": _usd(await helper_allowance(db, project_id, settings)),
         "helperAllowanceIsDefault": row is None or row.helper_allowance_usd is None,
-        "helpersSpentTodayUsd": _usd(await helper_spent_today(db, project_id, datetime.now(UTC))),
+        "helpersSpentTodayUsd": _usd(
+            await helper_spent_today(db, project_id, datetime.now(UTC), owner_id=owner_id)
+        ),
     }
 
 

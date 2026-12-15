@@ -167,9 +167,22 @@ async def run_saved(
                 lambda _result: None,
                 project_id=project_id,
                 tools=tools,
-                judge=partial(judge_check, app, owner_id, project_id=project_id),
+                judge=partial(
+                    judge_check,
+                    app,
+                    owner_id,
+                    project_id=project_id,
+                    actor_user_id=actor_user_id,
+                ),
                 token_lifetime=lifetime,
-                scorer=partial(score_reply, app, owner_id, job, project_id=project_id),
+                scorer=partial(
+                    score_reply,
+                    app,
+                    owner_id,
+                    job,
+                    project_id=project_id,
+                    actor_user_id=actor_user_id,
+                ),
                 actor_user_id=actor_user_id,
             )
     except TimeoutError:  # the run's own deadline (a case's timeout is a failed case)
@@ -241,7 +254,14 @@ async def _replay_saved(
                 rules,
                 [c for _, c, _ in loaded],
                 lifetime,
-                scorer=partial(score_reply, app, owner_id, job, project_id=project_id),
+                scorer=partial(
+                    score_reply,
+                    app,
+                    owner_id,
+                    job,
+                    project_id=project_id,
+                    actor_user_id=actor_user_id,
+                ),
                 actor_user_id=actor_user_id,
             )
     except TimeoutError:

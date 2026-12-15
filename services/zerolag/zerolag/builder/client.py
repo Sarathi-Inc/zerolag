@@ -15,6 +15,7 @@ import httpx2
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.proxy.limits import LIMIT_HEADER
 from zerolag.proxy.tokens import ModelToken, issue_token
 
 BASE_URL = "http://zerolag.internal/gateway"
@@ -60,6 +61,17 @@ async def builder_client(
     finally:
         # Shielded: a cancelled turn must still revoke its token.
         await asyncio.shield(_revoke(app, token_id))
+
+
+def helper_refusal(exc: anthropic.APIStatusError) -> str | None:
+    """The helper allowance's sentence when that is what refused the call (it is the
+    collaborator's own limit, shown as it is), else None."""
+    if exc.response.headers.get(LIMIT_HEADER) != "helper_limit":
+        return None
+    body = exc.body if isinstance(exc.body, dict) else {}
+    error = body.get("error") if isinstance(body.get("error"), dict) else body
+    sentence = error.get("message") if isinstance(error, dict) else None
+    return sentence if isinstance(sentence, str) else None
 
 
 async def _revoke(app: FastAPI, token_id: str) -> None:

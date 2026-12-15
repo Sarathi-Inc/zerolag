@@ -60,6 +60,12 @@ async def owner_only_access(access: Annotated[AgentAccess, Depends(agent_access)
     return access
 
 
+def actor_user_id_of(access: AgentAccess) -> str | None:
+    """The collaborator who did it (their spend counts toward the agent's helper allowance),
+    or None for the owner."""
+    return access.user.id if access.role == "collaborator" else None
+
+
 def actor_of(access: AgentAccess) -> str:
     """Who did it, as recorded on feedback, saved cases, Changes lines and improvements:
     "owner" or "collaborator" (a collaborator's action is never recorded as the owner's)."""

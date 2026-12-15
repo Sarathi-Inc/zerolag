@@ -38,7 +38,7 @@ from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.proxy.limits import for_collaborator, is_limit_refusal
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag.sharing.access import Agent, AgentAccess, actor_of
+from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
@@ -398,6 +398,7 @@ async def approve_project(
                 project,
                 latest.version,
                 actor=actor_of(access),
+                actor_user_id=actor_user_id_of(access),
                 keep_status=True,
             )
         except BuildConflict as exc:
@@ -445,7 +446,14 @@ async def approve_project(
     latest.approved_at = datetime.now(UTC)
     await _retitle(db, project)
     try:  # sets `building`, commits, then runs the build in the background
-        await start_build(request.app, db, project, latest.version, actor=actor_of(access))
+        await start_build(
+            request.app,
+            db,
+            project,
+            latest.version,
+            actor=actor_of(access),
+            actor_user_id=actor_user_id_of(access),
+        )
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return await agent_view(access, request.app.state.settings, project)

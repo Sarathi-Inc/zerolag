@@ -259,9 +259,11 @@ async def _project_of(db: AsyncSession, agent_id: str) -> str:
     return project_id or agent_id
 
 
-async def helper_spent_today(db: AsyncSession, agent_id: str, now: datetime) -> Decimal:
+async def helper_spent_today(
+    db: AsyncSession, agent_id: str, now: datetime, *, owner_id: str
+) -> Decimal:
     """Model plus tool spend since 00:00 UTC that collaborators caused on this agent (its
-    project id): tokens that carry the agent and an actor."""
+    project id): the owner's tokens that carry the agent and an actor."""
     now = now.astimezone(UTC)
     end = _next_day(now)
     ids = await _agent_ids(db, agent_id)
@@ -272,6 +274,7 @@ async def helper_spent_today(db: AsyncSession, agent_id: str, now: datetime) -> 
             .select_from(table)
             .join(ModelToken, ModelToken.id == table.token_id)
             .where(
+                table.owner_id == owner_id,
                 ModelToken.agent_id.in_(ids),
                 ModelToken.actor_user_id.is_not(None),
                 table.created_at >= end - timedelta(days=1),
@@ -334,7 +337,8 @@ async def spend_refusal(
     if token.actor_user_id is not None and token.agent_id is not None:
         project_id = await _project_of(db, token.agent_id)
         allowance = await helper_allowance(db, project_id, settings)
-        if await helper_spent_today(db, project_id, now) >= allowance:
+        spent = await helper_spent_today(db, project_id, now, owner_id=token.owner_id)
+        if spent >= allowance:
             at = _next_day(now)
             return Refusal("helper_limit", f"{_HELPER} It renews at {_when(at, now)}.", at)
     return None

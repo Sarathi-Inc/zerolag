@@ -499,16 +499,20 @@ async def test_collaborator_builds_record_their_version(app, monkeypatch):
     from zerolag.versions.store import add_version  # noqa: F401  (the path under test)
 
     seen: list[str] = []
+    helpers: list[str | None] = []
 
-    async def capture(app_, db, project, prd_version, slots=None, actor="owner"):
+    async def capture(
+        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None
+    ):
         seen.append(actor)
+        helpers.append(actor_user_id)  # whose build counts toward the helper allowance
         raise build_mod.BuildConflict("captured")
 
     monkeypatch.setattr(builder_routes, "start_build", capture)
     monkeypatch.setattr(generate_routes, "start_build", capture)
     fr = FakeRuns(*FIXED)
     owner, _oid, pid, _v2, _fb, _judge = await _setup(app, monkeypatch, fr)
-    helper, _hid = await _join(app, owner, pid)
+    helper, hid = await _join(app, owner, pid)
     async with app.state.sessionmaker() as s:
         for v in await s.scalars(select(PrdVersion).where(PrdVersion.project_id == pid)):
             v.approved_at = datetime.now(UTC)
@@ -522,6 +526,7 @@ async def test_collaborator_builds_record_their_version(app, monkeypatch):
         r = await owner.post(f"/api/projects/{pid}/{path}", json={})
         assert r.status_code == 409, r.text
     assert seen == ["collaborator", "owner", "collaborator", "owner"]
+    assert helpers == [hid, None, hid, None]
     await owner.aclose()
     await helper.aclose()
 
@@ -533,18 +538,22 @@ async def test_collaborator_approve_records_their_version(app, monkeypatch):
     from zerolag.generate import build as build_mod
 
     seen: list[str] = []
+    helpers: list[str | None] = []
 
-    async def capture(app_, db, project, prd_version, slots=None, actor="owner"):
+    async def capture(
+        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None
+    ):
         seen.append(actor)
+        helpers.append(actor_user_id)  # whose build counts toward the helper allowance
         raise build_mod.BuildConflict("captured")
 
     monkeypatch.setattr(builder_routes, "start_build", capture)
     owner, oid = await _login(app)
     pid = await _plan_project(app, oid)
-    helper, _hid = await _join(app, owner, pid)
+    helper, hid = await _join(app, owner, pid)
     r = await helper.post(f"/api/projects/{pid}/approve", json={})
     assert r.status_code == 409, r.text
-    assert seen == ["collaborator"]
+    assert seen == ["collaborator"] and helpers == [hid]
 
 
 async def test_run_build_records_the_actor_on_the_version(app, monkeypatch):
@@ -713,7 +722,9 @@ async def test_message_and_approve_replies_carry_access(app, monkeypatch, upstre
 
     from zerolag.builder import routes as builder_routes
 
-    async def no_build(app_, db, project, prd_version, slots=None, actor="owner"):
+    async def no_build(
+        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None
+    ):
         return None
 
     monkeypatch.setattr(builder_routes, "start_build", no_build)

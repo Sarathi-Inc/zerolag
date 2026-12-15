@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.builder.models import Project
 from zerolag.http import require_json
 from zerolag.sharing import service
 from zerolag.sharing.access import Agent, OwnerAgent, is_employee_project
@@ -43,7 +44,7 @@ async def create_invite_link(access: OwnerAgent, db: Db, request: Request) -> di
 
 @router.get("/api/projects/{project_id}/sharing")
 async def get_sharing(access: OwnerAgent, db: Db, request: Request) -> dict:
-    return await _sharing(db, access.project.id, request)
+    return await _sharing(db, access.project, request)
 
 
 class AllowanceBody(BaseModel):
@@ -60,11 +61,12 @@ async def set_allowance(body: AllowanceBody, access: OwnerAgent, db: Db, request
         raise HTTPException(status_code=400, detail=str(exc)) from None
     await service.set_allowance(db, access.project.id, amount)
     await db.commit()
-    return await _sharing(db, access.project.id, request)
+    return await _sharing(db, access.project, request)
 
 
-async def _sharing(db: Db, pid: str, request: Request) -> dict:
+async def _sharing(db: Db, project: Project, request: Request) -> dict:
     """The Share dialog's payload: collaborators, open links and the helper allowance."""
+    pid = project.id
     rows = (
         await db.execute(
             select(ProjectCollaborator, User.email)
@@ -94,7 +96,7 @@ async def _sharing(db: Db, pid: str, request: Request) -> dict:
             {"id": link.id, "createdAt": _iso(link.created_at), "expiresAt": _iso(link.expires_at)}
             for link in links
         ],
-        **await service.allowance_view(db, pid, request.app.state.settings),
+        **await service.allowance_view(db, pid, project.owner_id, request.app.state.settings),
     }
 
 

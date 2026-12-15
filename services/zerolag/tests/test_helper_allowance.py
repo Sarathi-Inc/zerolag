@@ -229,7 +229,9 @@ async def test_helpers_spend_today_counts_only_helpers_on_this_agent(app, settin
     body = (await owner.get(f"/api/projects/{pid}/sharing")).json()
     assert body["helpersSpentTodayUsd"] == "0.42"
     async with app.state.sessionmaker() as s:
-        assert await helper_spent_today(s, pid, datetime.now(UTC)) == Decimal("0.42")
+        now = datetime.now(UTC)
+        assert await helper_spent_today(s, pid, now, owner_id=oid) == Decimal("0.42")
+        assert await helper_spent_today(s, pid, now, owner_id=hid) == 0
 
 
 async def test_case_run_spend_under_the_runtime_id_counts(app):
@@ -304,3 +306,99 @@ async def test_replay_stops_on_the_helper_allowance(app, monkeypatch):
     with pytest.raises(CapReached) as e:
         await replay.replay_cases(app, owner, "proj", PLAN, "", cases, timedelta(minutes=5))
     assert str(e.value) == sentence
+
+
+# --- builds a collaborator starts -------------------------------------------------------------
+
+
+async def _approved_build(app, upstream_mock, *, by_helper: bool, allowance: str | None = None):
+    from test_generate_build import CASES, GOOD_PROMPT, done, settle, write
+    from test_generate_build import Upstream as BuildUpstream
+
+    BuildUpstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES)]),
+        _msg([done()]),
+    )
+    owner, oid = await _login(app)
+    pid = await _project(app, oid)
+    helper, hid = await _join(app, owner, pid)
+    if allowance is not None:
+        r = await owner.put(
+            f"/api/projects/{pid}/sharing/allowance", json={"helperAllowanceUsd": allowance}
+        )
+        assert r.status_code == 200, r.text
+    r = await (helper if by_helper else owner).post(f"/api/projects/{pid}/approve", json={})
+    assert r.status_code == 200, r.text
+    await settle()
+    return owner, oid, hid, pid
+
+
+async def _spend_by_token(app, oid):
+    async with app.state.sessionmaker() as s:
+        rows = (
+            await s.execute(
+                select(ModelToken.purpose, ModelToken.agent_id, ModelToken.actor_user_id)
+                .join(UsageEvent, UsageEvent.token_id == ModelToken.id)
+                .where(ModelToken.owner_id == oid)
+            )
+        ).all()
+    return {tuple(r) for r in rows}
+
+
+async def test_collaborator_build_counts_toward_the_allowance(app, upstream_mock):
+    from zerolag.generate.models import Build
+
+    owner, oid, hid, pid = await _approved_build(app, upstream_mock, by_helper=True)
+    async with app.state.sessionmaker() as s:
+        build = await s.scalar(select(Build).where(Build.project_id == pid))
+        assert build.status == "ready", build.error
+        rt_id = await s.scalar(select(AgentRuntime.id).where(AgentRuntime.project_id == pid))
+        total = sum(
+            (await s.scalars(select(UsageEvent.cost_usd).where(UsageEvent.owner_id == oid))).all()
+        )
+    spent = await _spend_by_token(app, oid)
+    assert ("builder", pid, hid) in spent
+    assert ("preview", rt_id, hid) in spent  # the build's test cases
+    assert all(actor == hid for _p, _a, actor in spent)
+    body = (await owner.get(f"/api/projects/{pid}/sharing")).json()
+    assert Decimal(body["helpersSpentTodayUsd"]) == total.quantize(Decimal("0.01")) > 0
+
+
+async def test_owner_build_counts_nothing(app, upstream_mock):
+    owner, oid, _hid, pid = await _approved_build(app, upstream_mock, by_helper=False)
+    spent = await _spend_by_token(app, oid)
+    assert spent and all(actor is None for _p, _a, actor in spent)
+    assert ("builder", None, None) in spent
+    body = (await owner.get(f"/api/projects/{pid}/sharing")).json()
+    assert body["helpersSpentTodayUsd"] == "0.00"
+
+
+async def test_collaborator_build_stops_on_the_allowance(app, upstream_mock):
+    from zerolag.generate.models import Build
+
+    _owner_c, _oid, _hid, pid = await _approved_build(
+        app, upstream_mock, by_helper=True, allowance="0"
+    )
+    async with app.state.sessionmaker() as s:
+        build = await s.scalar(select(Build).where(Build.project_id == pid))
+    assert build.status == "build_failed"
+    assert SENTENCE.match(build.error), build.error
+
+
+async def test_judge_and_score_tokens_carry_the_actor(app, monkeypatch):
+    from zerolag.versions.judge import judge_check
+    from zerolag.versions.score import score_reply
+
+    owner = await _owner(app)
+    async with app.state.sessionmaker() as s:
+        helper = User(email="judge-helper@example.com", password_hash="x")
+        s.add(helper)
+        await s.commit()
+        hid = helper.id
+    app.state.assistant_model_caller = Judge()
+    await judge_check(app, owner, "Is kind.", "hi", "hello", project_id="proj", actor_user_id=hid)
+    await score_reply(app, owner, "Helps.", "hi", "hello", project_id="proj", actor_user_id=hid)
+    async with app.state.sessionmaker() as s:
+        tokens = (await s.scalars(select(ModelToken).where(ModelToken.purpose == "judge"))).all()
+    assert tokens and {t.actor_user_id for t in tokens} == {hid}

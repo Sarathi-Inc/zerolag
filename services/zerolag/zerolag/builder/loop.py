@@ -25,12 +25,12 @@ from sqlalchemy.orm.attributes import set_committed_value
 from zerolag.accounts.models import User
 from zerolag.builder.capabilities import capabilities, capability_text
 from zerolag.builder.change import is_built_agent, latest_approved
-from zerolag.builder.client import builder_client
+from zerolag.builder.client import builder_client, helper_refusal
 from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
 from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, is_employee, ui_message
 from zerolag.models_catalog.routing import resolve_model_name
-from zerolag.proxy.limits import LIMIT_HEADER, OWNER_LIMIT_MESSAGE, limit_message
+from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
 
 __all__ = [
     "ERROR_MESSAGE",
@@ -346,8 +346,8 @@ async def _run(
                         _say(project, ui_message("assistant", GAVE_UP_MESSAGE))
                     return
     except anthropic.RateLimitError as exc:
-        if (helper_refusal := _helper_refusal(exc)) is not None:
-            message = helper_refusal  # the collaborator's own limit, shown as it is
+        if (refused := helper_refusal(exc)) is not None:
+            message = refused  # the collaborator's own limit, shown as it is
         else:
             message = await _cap_message(app, db, project.owner_id)
             if collaborator and message != ERROR_MESSAGE:  # the owner's limit stays theirs
@@ -356,17 +356,6 @@ async def _run(
     except anthropic.APIError:
         log.warning("builder model call failed for project %s", project.id, exc_info=True)
         _say(project, ui_message("assistant", ERROR_MESSAGE))
-
-
-def _helper_refusal(exc: anthropic.APIStatusError) -> str | None:
-    """The helper allowance's sentence when that is what refused the call (it is the
-    collaborator's own limit, shown as it is), else None."""
-    if exc.response.headers.get(LIMIT_HEADER) != "helper_limit":
-        return None
-    body = exc.body if isinstance(exc.body, dict) else {}
-    error = body.get("error") if isinstance(body.get("error"), dict) else body
-    sentence = error.get("message") if isinstance(error, dict) else None
-    return sentence if isinstance(sentence, str) else None
 
 
 async def _cap_message(app: FastAPI, db: AsyncSession, owner_id: str) -> str:
