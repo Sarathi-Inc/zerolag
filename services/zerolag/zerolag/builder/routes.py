@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
-from zerolag.builder.change import has_ready_build
+from zerolag.builder.change import has_ready_build, is_built_agent, waiting_change
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
@@ -275,6 +275,20 @@ async def approve_project(
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
     latest = await latest_version(db, project.id)
+    if await is_built_agent(db, project):
+        waiting = await waiting_change(db, project.id)
+        if waiting is None or latest is None or waiting.id != latest.id:
+            raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
+        # A change to a built agent builds beside the live version: the status stays.
+        override = body.model_tier if body else None
+        if override is not None and override != latest.data["modelTier"]["tier"]:
+            latest = await _override_tier(request, db, project, latest, override)
+        latest.approved_at = datetime.now(UTC)
+        try:
+            await start_build(request.app, db, project, latest.version, keep_status=True)
+        except BuildConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return await _draft(db, project)
     if (
         project.status == "ready"
         and latest is not None

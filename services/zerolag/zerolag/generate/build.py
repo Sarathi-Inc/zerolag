@@ -283,11 +283,14 @@ async def start_build(
     project: Project,
     prd_version: int,
     slots: dict[str, str] | None = None,
+    *,
+    keep_status: bool = False,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
     `slots`, the build re-renders them on the current template and makes no builder
-    model call."""
+    model call. With `keep_status` (a change to a built agent) the project keeps its status,
+    so the live version stays usable while the change builds."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -307,7 +310,8 @@ async def start_build(
             checks=[],
         )
         db.add(build)
-        project.status = "building"
+        if not keep_status:
+            project.status = "building"
         await db.commit()  # the build's own sessions must see the rows
     except BaseException:
         _running.discard(project.id)
