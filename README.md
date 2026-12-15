@@ -574,7 +574,7 @@ employee; a token belongs to you.
 - **Tools:** `list_employees` (name, slug, role and status of the employees the token reaches),
   `ask_employee(employee, input, data?)` (by slug or name), `get_task(task_id)` and
   `cancel_task(task_id)`. Only the token that started a task can read, cancel or reply to it.
-- **Delegate switch:** with it on, `ask_delegate(input)` and `reply(task_id, input)` appear.
+- **Delegate switch:** with it on, `ask_delegate(input)` and `reply(task_id, answer)` appear.
   Anything you could ask Delegate, the token can ask; actions still wait for your approval. It
   can't create new employees, and it has no memory (it neither reads nor saves any). When
   Delegate needs an answer, the task ends `succeeded` with a `question`; answer it with `reply`,

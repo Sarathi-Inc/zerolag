@@ -23,6 +23,7 @@ import {
   REVOKE_TOKEN_CONFIRM,
   TOKEN_SHOWN_ONCE,
   claudeCodeConfig,
+  dateBounds,
   expiryFields,
   reachWords,
   type PersonalToken,
@@ -97,6 +98,11 @@ describe("personal tokens", () => {
     expect(expiryFields("30", "")).toEqual({ expires_in_days: 30 });
     expect(expiryFields("90", "")).toEqual({ expires_in_days: 90 });
     expect(expiryFields("date", "2027-01-31")).toEqual({ expires_at: "2027-01-31T23:59:59Z" });
+  });
+  it("bounds the expiry date from tomorrow to 364 days out", () => {
+    expect(dateBounds(new Date("2026-12-15T22:00:00Z"))).toEqual({ min: "2026-12-16", max: "2027-12-14" });
+    const form = createElement(CreateTokenForm, { employees: [], busy: false, onCreate: () => {} });
+    expect(renderToStaticMarkup(form)).not.toContain('type="date"'); // only after "On a date"
   });
   it("words the revoke confirmation", () => {
     expect(REVOKE_TOKEN_CONFIRM).toBe(

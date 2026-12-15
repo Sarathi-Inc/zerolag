@@ -12,6 +12,7 @@ import {
   TOKEN_SHOWN_ONCE,
   claudeCodeConfig,
   createPersonalToken,
+  dateBounds,
   expiryFields,
   expiryWords,
   listPersonalTokens,
@@ -200,7 +201,7 @@ export function CreateTokenForm({ employees, busy, onCreate }: CreateFormProps) 
           </label>
         ))}
         {expiry === "date" ? (
-          <Input aria-label="Expiry date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="max-w-48" />
+          <Input aria-label="Expiry date" type="date" {...dateBounds()} value={date} onChange={(e) => setDate(e.target.value)} className="max-w-48" />
         ) : null}
       </fieldset>
       <div>

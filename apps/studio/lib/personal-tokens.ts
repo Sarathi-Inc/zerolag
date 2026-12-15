@@ -69,3 +69,10 @@ export function expiryFields(choice: "30" | "90" | "date", date: string): Pick<N
   if (choice === "90") return { expires_in_days: 90 };
   return { expires_at: `${date}T23:59:59Z` };
 }
+
+/** The earliest and latest date a token can expire on (YYYY-MM-DD): tomorrow to today + 364 days,
+ *  so the end of the chosen day is always inside the server's one-year cap. */
+export function dateBounds(now: Date = new Date()): { min: string; max: string } {
+  const day = (n: number) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + n)).toISOString().slice(0, 10);
+  return { min: day(1), max: day(364) };
+}
