@@ -1,21 +1,68 @@
-# Agent Builder
+# Zerolag
 
-Starting fresh.
+Zerolag is a coding agent that builds AI agents as code and deploys them. You describe an agent
+in chat; Zerolag plans it with you, writes it, tests it and runs it as a container with its own
+REST API, MCP server and A2A agent card, which keeps working without Zerolag. It also runs AI
+employees that use your apps and a browser, remember you, and learn from feedback.
 
-The previous system (a declarative-spec agent platform: gateway, engine, workers, chat builder, connectors, UI, Helm chart; phases 1–18) is archived at the tag [`v1-spec-platform`](https://github.com/Sarathi-Inc/zerolag/tree/v1-spec-platform), with its full history.
+Everything runs on your machine: Postgres, the Zerolag API, the Studio web app and SearXNG
+(web search), started with Docker Compose. Model calls go to Anthropic (and optionally OpenAI)
+through Zerolag's own metered gateway.
 
-## Run locally with Docker
+## Run locally
+
+You need Docker (Docker Desktop on macOS or Windows, or Docker Engine with Compose on Linux) and
+an Anthropic API key. Nothing else is installed on your machine.
 
 ```bash
-cp .env.example .env                        # then set ANTHROPIC_API_KEY (the builder uses Claude)
-docker compose -p zerolag up -d --build     # Postgres, the Zerolag API (:8000) and the Studio web app (:3000)
+git clone https://github.com/Sarathi-Inc/zerolag.git && cd zerolag
+cp .env.example .env
+```
+
+Edit `.env`:
+
+- `ANTHROPIC_API_KEY`: required. The builder uses Claude Sonnet.
+- `ZEROLAG_SECRET_KEY`: strongly recommended. Delegate, saved tests, feedback, custom
+  connections and the self-improvement loop are off without it. Generate one with
+  `openssl rand -base64 32 | tr '+/' '-_'` (a Fernet key; the Python one-liner in `.env.example`
+  works too). Keep it: data sealed with it can't be read with a different key.
+- Optional: `OPENAI_API_KEY` (OpenAI models), `TAVILY_API_KEY` (paid search fallback),
+  `COMPOSIO_API_KEY` (app connections), `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`
+  (browser use). App connections and browser use are hidden while their keys are empty.
+
+Then start it:
+
+```bash
+# Linux only: let the API reach the Docker socket (Docker Desktop needs nothing)
+export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+
+docker compose -p zerolag up -d --build     # Postgres, API (:8000), Studio (:3000), SearXNG
 curl localhost:8000/health                  # {"status":"ok"}
 ```
 
-Open http://localhost:3000. The API container applies database migrations on start.
-`.env` is read at run time and never copied into an image. Interactive API docs:
-http://localhost:8000/docs. Stop with `docker compose -p zerolag down` (add `-v` to also
-delete the database).
+Open http://localhost:3000 and sign up. Sign-up is open to anyone who can reach the Studio
+until you set `ZEROLAG_ADMIN_EMAILS` or `ZEROLAG_SIGNUP_EMAILS`; then only those addresses and
+people you invite can sign up. The first build of the images takes several minutes, and the
+API downloads its document and search models on first start. The API container applies
+database migrations on start. Interactive API docs: http://localhost:8000/docs.
+
+- **Spending:** every model call counts toward a daily cap per account,
+  `ZEROLAG_DEFAULT_DAILY_CAP_USD` (default $20). Usage shows what you've spent.
+- **Admin page:** put your email in `ZEROLAG_ADMIN_EMAILS` to get Settings, Admin (invites,
+  limits, accounts). See "Admins, invites and limits".
+- **Update:** `git pull && docker compose -p zerolag up -d --build`.
+- **Stop:** `docker compose -p zerolag down`. Add `-v` to also delete the database, but stop your
+  deployed agents first (see "Test and deploy an agent").
+
+`.env` is read at run time and never copied into an image. To work on Zerolag's own code, see
+"Develop" below and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The compose stack mounts the Docker socket so Zerolag can start agent containers. That is fine
+on your own machine and never fine on a shared server; see the warning under "Test and deploy an
+agent". A hosted, invite-only setup is described in [docs/deploy-coolify.md](docs/deploy-coolify.md).
+
+The previous system (a declarative-spec agent platform, phases 1–18) is archived at the tag
+[`v1-spec-platform`](https://github.com/Sarathi-Inc/zerolag/tree/v1-spec-platform).
 
 ## Studio (the web app)
 
@@ -90,38 +137,6 @@ The compose file pins `ZEROLAG_RUNTIME=docker`; `inprocess` is for e2e/dev only.
 > `DOCKER_GID=$(stat -c %g /var/run/docker.sock)` before `docker compose up`. Without the
 > socket, Test and Deploy answer "Zerolag can't start agents here".
 
-### Admins, invites and limits
-
-Founding admins (`ZEROLAG_ADMIN_EMAILS`, for example `you@example.com`) see **Settings, Admin** in the
-Studio. There they invite people, add or remove admins, set each account's daily and monthly spending
-limit, and disable or re-enable accounts, with no restart. `ZEROLAG_SIGNUP_EMAILS` only seeds the
-invite list once per address at startup; after that the Admin page is the source of truth.
-Only founding admins can change spending limits; other admins can invite, promote and disable.
-`ZEROLAG_DEFAULT_MONTHLY_CAP_USD` sets the default monthly limit (blank = none), and limit messages
-name `ZEROLAG_ADMIN_CONTACT_EMAIL` (blank = the first founding admin) as the person to ask.
-
-### Deploy on Coolify
-
-`docker-compose.coolify.yml` is the hosted, invite-only stack: no host ports, no `.env` file,
-a generated Postgres password, secure cookies. Coolify must have these variables:
-
-- `SERVICE_PASSWORD_POSTGRES` (Coolify generates it)
-- `ZEROLAG_ADMIN_EMAILS` (required: comma-separated founding admins; set it before deploying this version, or sign-up would be open)
-- `ZEROLAG_ADMIN_CONTACT_EMAIL` (optional; blank = the first founding admin), `ZEROLAG_DEFAULT_MONTHLY_CAP_USD` (optional; blank = no monthly limit)
-- `ZEROLAG_SIGNUP_EMAILS` (optional: seeds the invite list once per address at startup)
-- `DOCKER_GID` (required: the Docker socket's group id on the host)
-- `ZEROLAG_SECRET_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ZEROLAG_BUILDER_MODEL`,
-  `TAVILY_API_KEY`, `ZEROLAG_DEFAULT_DAILY_CAP_USD`, `COMPOSIO_API_KEY`, `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `SEARXNG_SECRET`
-- `ZEROLAG_STUDIO_BASE_URL` (optional: the Studio's public address, where app-connection
-  callbacks return; defaults to `https://zerolag.apps.chittansh.com`)
-
-The Studio can answer on several domains (Coolify's domain field takes a comma-separated list,
-for example `https://zerolag.chittansh.com,https://zerolag.apps.chittansh.com`). Sign-in cookies
-belong to one domain, so set `ZEROLAG_STUDIO_BASE_URL` to the one people use.
-
-To invite someone, use Settings, Admin in the Studio (see "Admins, invites and limits"); no restart needed.
-Only the variables listed in docker-compose.coolify.yml reach the API; add a line there to pass another one.
-
 Calling a deployed agent (use your slug and key; every call except the A2A card needs the key):
 
 ```bash
@@ -174,6 +189,16 @@ container and volume Zerolag made, by hand:
 docker rm -f $(docker ps -aq --filter label=zerolag.managed=true)
 docker volume rm $(docker volume ls -q --filter label=zerolag.managed=true)
 ```
+
+### Admins, invites and limits
+
+Founding admins (`ZEROLAG_ADMIN_EMAILS`, for example `you@example.com`) see **Settings, Admin** in the
+Studio. There they invite people, add or remove admins, set each account's daily and monthly spending
+limit, and disable or re-enable accounts, with no restart. `ZEROLAG_SIGNUP_EMAILS` only seeds the
+invite list once per address at startup; after that the Admin page is the source of truth.
+Only founding admins can change spending limits; other admins can invite, promote and disable.
+`ZEROLAG_DEFAULT_MONTHLY_CAP_USD` sets the default monthly limit (blank = none), and limit messages
+name `ZEROLAG_ADMIN_CONTACT_EMAIL` (blank = the first founding admin) as the person to ask.
 
 ### Versions and saved tests (Level 7)
 
@@ -817,28 +842,35 @@ cp .env.example .env     # MODEL_API_KEY, AGENT_API_KEY; optionally TAVILY_API_K
 docker compose up --build
 ```
 
-### Level 1 is complete
+### What Zerolag can build
 
-What Zerolag can build today (the same text as `GET /api/capabilities`):
+The same text as `GET /api/capabilities` (`services/zerolag/zerolag/builder/capabilities.py`):
 
 - Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules;
   and long research and batch tasks, up to 4 hours, with progress, stop and webhooks.
-- Agents that search the web, read pages, fetch public data, calculate and know the date
+- Agents that search the web, read pages, fetch public data, calculate and know the date.
+- Agents that answer from your documents and your company's knowledge, with page citations.
+- AI employees that work on their own in your connected apps (Gmail, Slack, Drive…) and in a web
+  browser, on a schedule or when new email arrives, and ask for your approval before they send,
+  change or pay for anything.
 - Every agent is tested against example cases from its plan before it's marked ready.
-- Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key.
+- Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key. AI
+  employees can take tasks from your own software over a REST API, MCP or A2A, with their own
+  keys, and your own AI tools reach them, and Delegate, through Zerolag's MCP server with a
+  personal token.
 - Every run is recorded with its cost.
+- Memory: chat agents remember each of their users across conversations; AI employees and
+  Delegate remember you.
+- Learning from feedback (chat agents, io agents and AI employees): improved instructions are
+  proposed from ratings, tested against saved cases, and go live only when you approve.
 
-**Level 2 adds tools and web search** (see "Tool agents" above). **Level 3 adds long-running agents** (see "Long-running agents"). The rest of the roadmap is in
-the table below.
+Levels 1–7 are built; the order and status of every level is in
+`docs/agent-builder-capability-levels.md`.
 
-### What Level 1 covers, and what's beyond it
+### What's beyond it
 
-Zerolag builds chat agents, one-shot input → output agents, long-running task agents, agents
-that answer from documents, and AI employees that use your apps and a browser on a schedule or
-when new mail arrives. Ask for more (self-improving on its own, teams…) and the builder says "I can't build
-that yet", lists what it can build, and offers the closest version it can. `GET /api/capabilities`
-is the source of truth for what it builds; the level order is in
-`docs/agent-builder-capability-levels.md`. Not yet:
+Ask for more and the builder says "I can't build that yet", lists what it can build, and offers
+the closest version it can. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
@@ -879,30 +911,59 @@ writes screenshots of every route, 3 viewports, light and dark, to `apps/studio/
 
 ## Develop
 
-**Zerolag** has accounts, a model catalog, and a metering model gateway: agents call it in Anthropic Messages format and it routes each call to Claude or another provider by the `model` name (Level 1, foundation).
+This section is for working on Zerolag's own code. To just use Zerolag, "Run locally" above is
+all you need. [CONTRIBUTING.md](CONTRIBUTING.md) has the rules for pull requests.
 
-Prerequisites: Docker and [uv](https://docs.astral.sh/uv/).
+Prerequisites: Docker, [uv](https://docs.astral.sh/uv/) (Python 3.12 is installed by uv) and
+Node 22.12 or newer for the Studio.
 
 ```bash
-cp .env.example .env              # then fill in ANTHROPIC_API_KEY
-docker compose -p zerolag up -d postgres
+cp .env.example .env                              # ANTHROPIC_API_KEY, ZEROLAG_SECRET_KEY
+docker compose -p zerolag up -d postgres testdb   # dev database (:5432) and test database (:5433)
 uv sync
+(cd apps/studio && npm install)
+```
+
+Run the API from source, with reload:
+
+```bash
 uv run --package zerolag alembic -c services/zerolag/alembic.ini upgrade head
 uv run --package zerolag uvicorn zerolag.app:create_app --factory --reload
 ```
 
 An API started this way can't run agents: **Test and Deploy need the compose stack**
 (`docker compose -p zerolag up -d --build`), whose `api` container is on the `zerolag_agents`
-network that compose makes, where agents are reached by container name.
+network that compose makes, where agents are reached by container name. Web search doesn't work
+either: SearXNG has no host port, so set `TAVILY_API_KEY` or use the compose stack. Uploaded
+knowledge files go to `data/knowledge/` (git-ignored).
 
-Tests (no network; they use a mocked upstream and the `zerolag_test` database):
+The Studio (`apps/studio`, see "Develop and test the app") runs with `npm run dev` against an API
+on :8000.
+
+### Checks and tests
 
 ```bash
-uv run --package zerolag pytest services/zerolag/tests -q
-uv run ruff check .
+scripts/check        # everything: ruff, service, knowledge, ontology and template tests, Studio lint, typecheck and tests
+scripts/check py     # the Python half
+scripts/check ui     # the Studio half
 ```
 
-The test database is created by `deploy/postgres/init.sql` only on a fresh volume. If it is missing, run `docker compose down -v` (this wipes the local `zerolag` data) to recreate it, or `createdb zerolag_test`.
+- Service tests run on the `testdb` container (port 5433, data in memory) with 8 workers. Each
+  work tree gets its own `zerolag_test_<id>` database, so several runs can go at once.
+- Knowledge and ontology tests use `zerolag_knowledge_test` on the dev Postgres (port 5432),
+  created on demand. Tests that need the downloaded document and embedding models are skipped
+  unless `ZEROLAG_KNOWLEDGE_SLOW=1`.
+- Template tests (`uv run pytest templates -q`) are the slowest step, several minutes.
+- One service test file on its own: `cd services/zerolag && uv run pytest tests/test_x.py -q`. Plain
+  `pytest` uses the `zerolag_test` database on port 5432, one test at a time; set
+  `ZEROLAG_TEST_DATABASE_URL` to use another.
+
+The dev Postgres creates `zerolag_test`, `zerolag_eval`, `zerolag_knowledge_test` and
+`zerolag_dbos` from `deploy/postgres/init.sql`, but only on a fresh volume (`zerolag_dbos` and
+`zerolag_knowledge_test` are also created on demand). If your volume is older and `zerolag_test`
+or `zerolag_eval` is missing, create it, for example
+`docker compose -p zerolag exec -T postgres createdb -U zerolag zerolag_eval`, or wipe the volume
+with `docker compose -p zerolag down -v` (this deletes your local data).
 
 Live tests (opt-in; real calls: one Haiku call through the proxy, well under $0.01, an in-scope
 and an out-of-scope builder turn, a few cents, and one full build of the refund agent, under

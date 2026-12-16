@@ -14,19 +14,20 @@ rules every change has to follow. `README.md` explains how the system works end 
 
 ## Set up
 
-You need Docker, [uv](https://docs.astral.sh/uv/) and Node 24 (Node 20 is too old for the
-Studio's test tools).
+To use Zerolag without changing it, follow "Run locally" in `README.md`; you only need Docker.
+To work on it, you need Docker, [uv](https://docs.astral.sh/uv/) and Node 22.12 or newer (the
+Studio's Vite-based test tools refuse older versions).
 
 ```bash
-git clone https://github.com/<you>/zerolag.git && cd zerolag
-cp .env.example .env                       # fill in ANTHROPIC_API_KEY to run the builder
-docker compose -p zerolag up -d postgres   # tests use the zerolag_test database
+git clone https://github.com/<you>/zerolag.git && cd zerolag   # your fork of Sarathi-Inc/zerolag
+cp .env.example .env                              # fill in ANTHROPIC_API_KEY and ZEROLAG_SECRET_KEY
+docker compose -p zerolag up -d postgres testdb   # dev database (:5432) and test database (:5433)
 uv sync
 (cd apps/studio && npm install)
 ```
 
 To run the whole app: `docker compose -p zerolag up -d --build`, then open
-http://localhost:3000. See "Develop" in `README.md` for running the API on its own.
+http://localhost:3000. See "Develop" in `README.md` for running the API from source.
 
 Never commit `.env` or any key. `.env` is git-ignored; `.env.example` is the template.
 
@@ -40,8 +41,9 @@ scripts/check py     # only the Python half
 scripts/check ui     # only the Studio half
 ```
 
-- Postgres must be running (see above).
-- Run one test process at a time; parallel runs share the test database.
+- Both databases must be running (see above); the check tells you which one isn't.
+- Service tests run with 8 workers on the `testdb` container, and each work tree gets its own
+  test database, so you can run checks from several work trees at once.
 - Tests marked `live` (`ZEROLAG_LIVE=1`) make real model calls and cost money. You don't need
   them for a pull request; maintainers run them when a change needs it.
 - Changes to the builder's prompt or model also need the builder evals (about $1 per run);
