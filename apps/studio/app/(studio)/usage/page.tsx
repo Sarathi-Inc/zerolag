@@ -27,6 +27,11 @@ const SOURCES: { source: UsageSource; label: string; hint: string }[] = [
 const calls = (n: number) => `${n.toLocaleString("en-US")} call${n === 1 ? "" : "s"}`;
 
 /** "in 5 h 12 min" until the cap resets. */
+/** The reset as a clock time in the browser's zone, e.g. "00:00" or "5:30 AM". */
+function resetTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
 function untilReset(iso: string, now = Date.now()): string {
   const mins = Math.max(0, Math.round((new Date(iso).getTime() - now) / 60000));
   const h = Math.floor(mins / 60);
@@ -125,7 +130,7 @@ function Today({ report, extra }: { report: UsageReport | null; extra: UsageToda
           </div>
           <p className="mt-2 text-xs text-muted">
             {pct >= 100 ? "Daily cap reached — model calls pause until it resets. " : `${formatUsd(left)} left today. `}
-            Resets at 00:00 UTC ({untilReset(report.today.resetsAt)}).
+            Resets at {resetTime(report.today.resetsAt)} ({untilReset(report.today.resetsAt)}).
           </p>
           <p className="text-xs text-muted">{agentShareLine(report.today)}</p>
           {extra?.monthly_cap_usd != null && extra.month_spent_usd !== undefined ? (
@@ -167,7 +172,7 @@ export default function Page() {
 
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
-      <PageHeader title="Usage" description="Model spend and calls across your agents. Days are UTC." />
+      <PageHeader title="Usage" description="Model spend and calls across your agents. Days follow your time zone." />
       {failed ? (
         <div className="mt-6">
           <EmptyState

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -9,6 +9,7 @@ from zerolag.accounts.models import User
 from zerolag.proxy.limits import (
     agent_cap,
     agent_spent_today,
+    day_bounds,
     effective_cap,
     limit_refusal,
     monthly_cap,
@@ -39,13 +40,14 @@ async def usage_today(
 ) -> dict[str, str | None]:
     settings = request.app.state.settings
     now = datetime.now(UTC)
-    spent = await spent_today(db, user.id, now)
+    tz = user.timezone
+    spent = await spent_today(db, user.id, now, tz=tz)
     cap = effective_cap(user, settings)
     month_cap = monthly_cap(user, settings)
     refusal = await limit_refusal(db, user, settings, now)
-    agent_spent = await agent_spent_today(db, user.id, now)
+    agent_spent = await agent_spent_today(db, user.id, now, tz=tz)
     remaining = max(cap - spent, Decimal(0))
-    resets = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    resets = day_bounds(now, tz)[1]
     return {
         "spent_usd": f"{spent:.6f}",
         "cap_usd": f"{cap:.2f}",
@@ -54,7 +56,7 @@ async def usage_today(
         "remaining_usd": f"{remaining:.6f}",
         "resets_at": resets.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "monthly_cap_usd": None if month_cap is None else f"{month_cap:.2f}",
-        "month_spent_usd": f"{await spent_this_month(db, user.id, now):.6f}",
+        "month_spent_usd": f"{await spent_this_month(db, user.id, now, tz=tz):.6f}",
         # the sentence the Studio shows while spending is refused (with who to ask), or None
         "limit_message": (
             None if refusal is None else with_contact(refusal.sentence, refusal.code, settings)

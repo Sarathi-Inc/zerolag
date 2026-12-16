@@ -11,7 +11,7 @@ test.describe("Usage", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
     const today = page.getByRole("region", { name: "Today" });
     await expect(today).toContainText(/\$0\.00 of \$\d+\.\d{2}/);
-    await expect(today).toContainText("Resets at 00:00 UTC");
+    await expect(today).toContainText("Resets at ");
     await expect(page.getByRole("heading", { name: "No model calls yet" })).toBeVisible();
     await expect(page.getByRole("img", { name: /last 30 days/i })).toHaveCount(0);
   });

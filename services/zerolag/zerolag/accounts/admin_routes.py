@@ -52,8 +52,8 @@ async def _row(db, user: User, settings, now: datetime) -> dict:
         "daily_cap_is_default": user.daily_cap_usd is None,
         "monthly_cap_usd": None if cap is None else _money(cap),
         "monthly_cap_is_default": user.monthly_cap_usd is None,
-        "spent_today_usd": _money(await spent_today(db, user.id, now)),
-        "spent_month_usd": _money(await spent_this_month(db, user.id, now)),
+        "spent_today_usd": _money(await spent_today(db, user.id, now, tz=user.timezone)),
+        "spent_month_usd": _money(await spent_this_month(db, user.id, now, tz=user.timezone)),
     }
 
 

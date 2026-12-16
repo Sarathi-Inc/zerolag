@@ -68,12 +68,15 @@ async def allowance_view(
     """The sharing payload's allowance fields: the amount, whether it is the default, and
     what collaborators have caused on the agent today."""
     row = await db.get(ProjectShareSettings, project_id)
+    owner = await db.get(User, owner_id)
     return {
         "helperAllowanceUsd": _usd(await helper_allowance(db, project_id, settings)),
         "helperAllowanceIsDefault": row is None or row.helper_allowance_usd is None,
         "helperAllowanceDefaultUsd": _usd(settings.helper_allowance_usd),
         "helpersSpentTodayUsd": _usd(
-            await helper_spent_today(db, project_id, datetime.now(UTC), owner_id=owner_id)
+            await helper_spent_today(
+                db, project_id, datetime.now(UTC), owner_id=owner_id, tz=owner and owner.timezone
+            )
         ),
     }
 

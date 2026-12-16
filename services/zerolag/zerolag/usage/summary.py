@@ -1,4 +1,5 @@
-"""Usage summary: spend per day, model, source, agent and tool over a window of UTC days.
+"""Usage summary: spend per day, model, source, agent and tool over a window of days in the
+user's time zone (UTC when none is set), the same days the daily cap counts.
 
 Two grouped SQL queries (model calls: day x model x token purpose x project; tool calls:
 day x tool x project) do the aggregation; the few resulting rows are folded into the
@@ -23,7 +24,15 @@ from zerolag.accounts.models import User
 from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.builder.models import Project
 from zerolag.models_catalog.catalog import Catalog
-from zerolag.proxy.limits import agent_cap, agent_spent_today, effective_cap, spent_today
+from zerolag.proxy.limits import (
+    agent_cap,
+    agent_spent_today,
+    day_bounds,
+    effective_cap,
+    midnight,
+    spent_today,
+    zone,
+)
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken
 from zerolag.runtime.models import AgentRuntime
@@ -81,11 +90,14 @@ async def usage_summary(
     project_id: str | None = None,
 ) -> dict[str, Any]:
     now = datetime.now(UTC)
-    today = now.date()
+    tz = user.timezone
+    z = zone(tz)
+    zone_name = getattr(z, "key", "UTC")  # the name Postgres reads; UTC when none or unknown
+    today = now.astimezone(z).date()
     first = today - timedelta(days=days - 1)
-    start = datetime(first.year, first.month, first.day, tzinfo=UTC)
+    start = midnight(first, z)
 
-    day = func.date_trunc("day", func.timezone("UTC", UsageEvent.created_at)).label("day")
+    day = func.date_trunc("day", func.timezone(zone_name, UsageEvent.created_at)).label("day")
     stmt = (
         select(
             day,
@@ -130,7 +142,7 @@ async def usage_summary(
         per_agent[key].add(*args)
         total.add(*args)
 
-    tday = func.date_trunc("day", func.timezone("UTC", ToolEvent.created_at)).label("day")
+    tday = func.date_trunc("day", func.timezone(zone_name, ToolEvent.created_at)).label("day")
     tool_stmt = (
         select(
             tday,
@@ -171,13 +183,13 @@ async def usage_summary(
     def ranked(items: dict[Any, _Sum]) -> list[tuple[Any, _Sum]]:
         return sorted(items.items(), key=lambda kv: (-kv[1].cost, str(kv[0])))
 
-    spent = await spent_today(db, user.id, now)
+    spent = await spent_today(db, user.id, now, tz=tz)
     cap = effective_cap(user, settings)
-    resets = datetime(today.year, today.month, today.day, tzinfo=UTC) + timedelta(days=1)
+    resets = day_bounds(now, tz)[1]
     today_info: dict[str, Any] = {
         "spentUsd": _num(spent),
         "capUsd": _num(cap),
-        "agentSpentUsd": _num(await agent_spent_today(db, user.id, now)),
+        "agentSpentUsd": _num(await agent_spent_today(db, user.id, now, tz=tz)),
         "agentCapUsd": _num(agent_cap(cap, settings)),
         "resetsAt": resets.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }

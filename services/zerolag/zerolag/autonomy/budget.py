@@ -22,14 +22,14 @@ MAX_PER_DAY = 1
 
 async def can_spend(app: Any, owner_id: str, now: datetime) -> bool:
     """Whether automatic work may start now: the owner has spent less than `BUDGET_SHARE` of
-    their effective daily cap today (UTC)."""
+    their effective daily cap today (their day, as the gateway counts it)."""
     async with app.state.sessionmaker() as db:
         user = await db.get(User, owner_id)
         if user is None:
             await db.commit()
             return False
         cap = effective_cap(user, app.state.settings)
-        spent = await spent_today(db, owner_id, now)
+        spent = await spent_today(db, owner_id, now, tz=user.timezone)
         await db.commit()
     return spent < cap * BUDGET_SHARE
 
