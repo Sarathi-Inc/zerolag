@@ -76,7 +76,9 @@ only the rules and the map.
 | `services/zerolag/evals/` | Eval case file, baseline, results (git-ignored). |
 | `templates/` | Agent templates (`chat`, `io`, `task`): `template.yaml`, `skeleton/`, tests. `_shared/` holds tools vendored into packages. |
 | `config/models.yaml` | Models, prices, tiers, enabled flags. |
+| `services/knowledge/`, `services/ontology/` | Knowledge engine (ingest, retrieval, pgvector) and the ontology system (model, YAML/OWL import, versions, coverage); own tests in `scripts/check`. |
 | `deploy/` | Postgres init, SearXNG settings. |
+| `docs/deploy-coolify.md` | The hosted (Coolify) stack, `docker-compose.coolify.yml`. |
 | `docs/superpowers/` | Specs and plans, one per step. |
 
 ## Run
