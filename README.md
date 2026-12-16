@@ -428,15 +428,17 @@ USD, by UTC day, model, agent and source. A source says who made the calls:
 | Tools | calls to the tool gateway (see "Tools (Level 2)"); only a Tavily search costs anything |
 
 Every model call is metered at the catalog price and counts toward one **daily cap, $20 by
-default** (`GET /api/usage/today` shows spent, cap and remaining). Days are UTC: the cap resets
-at 00:00 UTC. Past the cap, calls are refused until then. An agent's page shows its own spend.
+default** (`GET /api/usage/today` shows spent, cap and remaining). Days follow the account's time zone
+(UTC when none is set): the cap, the agents' share, helper allowances and the monthly limit renew
+at midnight there, and the Usage chart groups spend by those days. Past the cap, calls are
+refused until then. An agent's page shows its own spend.
 Amounts show 2 decimals (4 under $0.01). A non-streamed gateway reply carries `x-zerolag-cost-usd`, the recorded cost of that call.
 
 Deployed agents may spend at most their share of the cap: **60% by default** (`$12.00` of
 `$20`; set `ZEROLAG_AGENT_SHARE_OF_CAP`, where `1` restores one shared cap), so building keeps
 the rest. Builder, Test-tab and dev spend never counts toward the share. A deployed agent's call
 over its share is refused with "Deployed agents have used their share of today's limit ($12.00).
-It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)." `GET /api/usage/today` adds `agent_spent_usd` and `agent_cap_usd`, and
+It renews at 00:00 IST on 16 Dec (in 3 h 12 m)." `GET /api/usage/today` adds `agent_spent_usd` and `agent_cap_usd`, and
 `/api/usage` adds `agentSpentUsd` and `agentCapUsd` to today. Studio's Usage page shows
 "Deployed agents: $X of $Y today."
 
@@ -1048,7 +1050,7 @@ Limits (for most agents; long-running agents get more, see "Long-running agents"
 preview tokens), 20 seconds per call. `read_page` fetches at most 5 MB and returns at most 100 KB of text; `fetch_json`
 accepts at most 256 KB; at most 3 redirects are followed. Past a limit the gateway answers 429,
 and when the daily cap is reached it says "You've reached your daily spending limit of $X. It
-renews at 00:00 UTC on 16 Dec (in 3 h 12 m)." (a deployed agent over its share gets "Deployed agents
+renews at 00:00 IST on 16 Dec (in 3 h 12 m)." (a deployed agent over its share gets "Deployed agents
 have used their share of today's limit ($X). It renews at ..." instead).
 
 Safety rules, in plain words:

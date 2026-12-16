@@ -1,8 +1,9 @@
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,26 +73,46 @@ def renews_in(at: datetime, now: datetime) -> str:
     return f"{mins} m"
 
 
-def _when(at: datetime, now: datetime) -> str:
-    """`00:00 UTC on 16 Dec (in 3 h 12 m)`, the same in every locale."""
-    return f"00:00 UTC on {at.day} {_MONTHS[at.month - 1]} (in {renews_in(at, now)})"
+def zone(tz: str | None) -> tzinfo:
+    """The user's time zone, or UTC when none is set or the name is unknown."""
+    if not tz:
+        return UTC
+    try:
+        return ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError):
+        return UTC
 
 
-def _next_day(now: datetime) -> datetime:
-    return now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+def midnight(day: date, tz: tzinfo) -> datetime:
+    """Midnight at the start of `day` in `tz`, as a UTC time."""
+    return datetime.combine(day, time(), tzinfo=tz).astimezone(UTC)
 
 
-def _month_start(now: datetime) -> datetime:
-    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+def day_bounds(now: datetime, tz: str | None = None) -> tuple[datetime, datetime]:
+    """The user's day around `now`, midnight to midnight in their zone, as UTC times."""
+    z = zone(tz)
+    today = now.astimezone(z).date()
+    return midnight(today, z), midnight(today + timedelta(days=1), z)
 
 
-def _next_month(now: datetime) -> datetime:
-    start = _month_start(now)
-    return (
-        start.replace(year=start.year + 1, month=1)
-        if start.month == 12
-        else start.replace(month=start.month + 1)
+def month_bounds(now: datetime, tz: str | None = None) -> tuple[datetime, datetime]:
+    """The user's month around `now`, from midnight on the 1st in their zone, as UTC times."""
+    z = zone(tz)
+    first = now.astimezone(z).date().replace(day=1)
+    following = (
+        first.replace(year=first.year + 1, month=1)
+        if first.month == 12
+        else first.replace(month=first.month + 1)
     )
+    return midnight(first, z), midnight(following, z)
+
+
+def _when(at: datetime, now: datetime, tz: str | None = None) -> str:
+    """`00:00 IST on 16 Dec (in 3 h 12 m)`: the time in the user's zone, the same in every
+    locale."""
+    local = at.astimezone(zone(tz))
+    month = _MONTHS[local.month - 1]
+    return f"{local:%H:%M} {local.tzname()} on {local.day} {month} (in {renews_in(at, now)})"
 
 
 def with_contact(sentence: str, code: str, settings: Settings) -> str:
@@ -204,25 +225,27 @@ async def _spent_between(
     return total.quantize(_QUANTUM)
 
 
-async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
-    """Model plus tool spend since 00:00 UTC; both count toward the one daily cap."""
-    now = now.astimezone(UTC)
-    end = _next_day(now)
-    return await _spent_between(db, owner_id, end - timedelta(days=1), end)
+async def spent_today(
+    db: AsyncSession, owner_id: str, now: datetime, *, tz: str | None = None
+) -> Decimal:
+    """Model plus tool spend since midnight in the user's zone (`tz`, else UTC); both count
+    toward the one daily cap."""
+    return await _spent_between(db, owner_id, *day_bounds(now, tz))
 
 
-async def spent_this_month(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
-    """Model plus tool spend since 00:00 UTC on the 1st of this month."""
-    now = now.astimezone(UTC)
-    return await _spent_between(db, owner_id, _month_start(now), _next_month(now))
+async def spent_this_month(
+    db: AsyncSession, owner_id: str, now: datetime, *, tz: str | None = None
+) -> Decimal:
+    """Model plus tool spend since midnight on the 1st of this month in the user's zone."""
+    return await _spent_between(db, owner_id, *month_bounds(now, tz))
 
 
-async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
-    """Model plus tool spend since 00:00 UTC from deployed agents' and AI employees' tokens,
-    leaving out collaborators' (the agent's helper allowance holds those)."""
-    now = now.astimezone(UTC)
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
+async def agent_spent_today(
+    db: AsyncSession, owner_id: str, now: datetime, *, tz: str | None = None
+) -> Decimal:
+    """Model plus tool spend since midnight in the user's zone from deployed agents' and AI
+    employees' tokens, leaving out collaborators' (the agent's helper allowance holds those)."""
+    start, end = day_bounds(now, tz)
     total = Decimal(0)
     for table in (UsageEvent, ToolEvent):
         part = await db.scalar(
@@ -262,12 +285,11 @@ async def _project_of(db: AsyncSession, agent_id: str) -> str:
 
 
 async def helper_spent_today(
-    db: AsyncSession, agent_id: str, now: datetime, *, owner_id: str
+    db: AsyncSession, agent_id: str, now: datetime, *, owner_id: str, tz: str | None = None
 ) -> Decimal:
-    """Model plus tool spend since 00:00 UTC that collaborators caused on this agent (its
-    project id): the owner's tokens that carry the agent and an actor."""
-    now = now.astimezone(UTC)
-    end = _next_day(now)
+    """Model plus tool spend since midnight in the owner's zone that collaborators caused on
+    this agent (its project id): the owner's tokens that carry the agent and an actor."""
+    start, end = day_bounds(now, tz)
     ids = await _agent_ids(db, agent_id)
     total = Decimal(0)
     for table in (UsageEvent, ToolEvent):
@@ -279,7 +301,7 @@ async def helper_spent_today(
                 table.owner_id == owner_id,
                 ModelToken.agent_id.in_(ids),
                 ModelToken.actor_user_id.is_not(None),
-                table.created_at >= end - timedelta(days=1),
+                table.created_at >= start,
                 table.created_at < end,
             )
         )
@@ -295,16 +317,17 @@ async def limit_refusal(
     now = now.astimezone(UTC)
     if user.disabled_at is not None:
         return Refusal("account_disabled", DISABLED, None)
+    tz = user.timezone
     cap = effective_cap(user, settings)
-    if await spent_today(db, user.id, now) >= cap:
-        at = _next_day(now)
-        return Refusal("daily_limit", f"{_DAILY}${cap:.2f}. It renews at {_when(at, now)}.", at)
+    if await spent_today(db, user.id, now, tz=tz) >= cap:
+        at = day_bounds(now, tz)[1]
+        when = _when(at, now, tz)
+        return Refusal("daily_limit", f"{_DAILY}${cap:.2f}. It renews at {when}.", at)
     month = monthly_cap(user, settings)
-    if month is not None and await spent_this_month(db, user.id, now) >= month:
-        at = _next_month(now)
-        return Refusal(
-            "monthly_limit", f"{_MONTHLY}${month:.2f}. It renews at {_when(at, now)}.", at
-        )
+    if month is not None and await spent_this_month(db, user.id, now, tz=tz) >= month:
+        at = month_bounds(now, tz)[1]
+        when = _when(at, now, tz)
+        return Refusal("monthly_limit", f"{_MONTHLY}${month:.2f}. It renews at {when}.", at)
     return None
 
 
@@ -323,26 +346,28 @@ async def spend_refusal(
 ) -> Refusal | None:
     """Why this token may not spend now, or None. The account's limits come first, then
     the agents' share for agent tokens, then the agent's helper allowance for a
-    collaborator's token."""
+    collaborator's token. Days are the owner's (`user`, the token's owner)."""
     now = now.astimezone(UTC)
+    tz = user.timezone
     if (refusal := await limit_refusal(db, user, settings, now)) is not None:
         return refusal
     if token.purpose in SHARE_PURPOSES:
         share = agent_cap(effective_cap(user, settings), settings)
-        if await agent_spent_today(db, token.owner_id, now) >= share:
-            at = _next_day(now)
+        if await agent_spent_today(db, token.owner_id, now, tz=tz) >= share:
+            at = day_bounds(now, tz)[1]
             return Refusal(
                 "agent_share_limit",
-                f"{_SHARE}(${share:.2f}). It renews at {_when(at, now)}.",
+                f"{_SHARE}(${share:.2f}). It renews at {_when(at, now, tz)}.",
                 at,
             )
     if token.actor_user_id is not None and token.agent_id is not None:
         project_id = await _project_of(db, token.agent_id)
         allowance = await helper_allowance(db, project_id, settings)
-        spent = await helper_spent_today(db, project_id, now, owner_id=token.owner_id)
+        spent = await helper_spent_today(db, project_id, now, owner_id=token.owner_id, tz=tz)
         if spent >= allowance:
-            at = _next_day(now)
-            return Refusal("helper_limit", f"{_HELPER} It renews at {_when(at, now)}.", at)
+            at = day_bounds(now, tz)[1]
+            when = _when(at, now, tz)
+            return Refusal("helper_limit", f"{_HELPER} It renews at {when}.", at)
     return None
 
 

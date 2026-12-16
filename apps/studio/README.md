@@ -4,7 +4,7 @@ The Zerolag Agent Studio web app (Next.js, Tailwind, shadcn/ui). Screens read da
 `lib/data/*`. Sign-in, the agents list, Home's recent agents and the creation conversation call the
 Zerolag API (relative `/api/*`, rewritten by `next.config.ts` to `API_URL`). Every screen shows real data or an
 honest empty state (no sample data): Usage (spend by day, model, agent and source against the
-$5 daily cap, reset 00:00 UTC), Settings (model tokens: 1–60 character names, at most 10 active,
+$5 daily cap, reset at midnight in your time zone), Settings (model tokens: 1–60 character names, at most 10 active,
 shown once, revocable), and each agent's Try, Runs, Learning, Setup and Deploy tabs. Runs reads
 the deployed agent's run history (kept on its `zl-data-<slug>` volume) or else the test
 session's. Features not built yet show their level only in the composer's + menu, from

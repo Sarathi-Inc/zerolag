@@ -511,3 +511,81 @@ async def test_agent_spent_today_leaves_collaborators_tests_out(app):
         await s.commit()
         assert await agent_spent_today(s, user.id, now) == Decimal("1.000000")
         assert await spent_today(s, user.id, now) == Decimal("3.000000")
+
+
+# --- the user's own day: limits renew at midnight in their time zone ---------------------------
+
+# 18:37 UTC on 16 Dec is 00:07 on 17 Dec in India (UTC+5:30).
+IST_NOW = datetime(2026, 12, 16, 18, 37, tzinfo=UTC)
+
+
+async def _ist_user(s, purpose="agent"):
+    user, token = await _setup(s, purpose=purpose)
+    user.timezone = "Asia/Kolkata"
+    await s.commit()
+    return user, token
+
+
+async def test_daily_limit_renews_at_local_midnight(app):
+    async with app.state.sessionmaker() as s:
+        user, token = await _ist_user(s)
+        # 16 Dec IST (18:30 UTC on 15 Dec .. 18:30 UTC on 16 Dec)
+        await _spend(s, user, token, "20", datetime(2026, 12, 16, 10, tzinfo=UTC))
+        assert await limit_refusal(s, user, _limits(), IST_NOW) is None
+        assert await spent_today(s, user.id, IST_NOW, tz=user.timezone) == Decimal(0)
+        await _spend(s, user, token, "20", datetime(2026, 12, 16, 18, 31, tzinfo=UTC))
+        r = await limit_refusal(s, user, _limits(), IST_NOW)
+    assert r is not None and r.code == "daily_limit"
+    assert r.resets_at == datetime(2026, 12, 17, 18, 30, tzinfo=UTC)
+    assert r.sentence == (
+        "You've reached your daily spending limit of $20.00. "
+        "It renews at 00:00 IST on 18 Dec (in 23 h 53 m)."
+    )
+
+
+async def test_without_a_time_zone_the_day_is_utc(app):
+    async with app.state.sessionmaker() as s:
+        user, token = await _setup(s)
+        await _spend(s, user, token, "20", datetime(2026, 12, 16, 10, tzinfo=UTC))
+        r = await limit_refusal(s, user, _limits(), IST_NOW)
+    assert r is not None and r.resets_at == datetime(2026, 12, 17, tzinfo=UTC)
+    assert "00:00 UTC on 17 Dec" in r.sentence
+
+
+async def test_unknown_time_zone_falls_back_to_utc(app):
+    async with app.state.sessionmaker() as s:
+        user, token = await _setup(s)
+        await _spend(s, user, token, "3", datetime(2026, 12, 16, 10, tzinfo=UTC))
+        assert await spent_today(s, user.id, IST_NOW, tz="Not/AZone") == Decimal("3.000000")
+
+
+async def test_agent_share_uses_the_local_day(app):
+    async with app.state.sessionmaker() as s:
+        user, token = await _ist_user(s)
+        # yesterday in India, today in UTC
+        await _spend(s, user, token, "12", datetime(2026, 12, 16, 12, tzinfo=UTC))
+        assert await agent_spent_today(s, user.id, IST_NOW, tz=user.timezone) == Decimal(0)
+        assert await spend_refusal(s, token, user, _limits(), IST_NOW) is None
+
+
+async def test_month_starts_at_local_midnight_on_the_first(app):
+    async with app.state.sessionmaker() as s:
+        user, token = await _ist_user(s)
+        # 00:30 IST on 1 Dec is 19:00 UTC on 30 Nov
+        await _spend(s, user, token, "4", datetime(2026, 11, 30, 19, tzinfo=UTC))
+        await _spend(s, user, token, "9", datetime(2026, 11, 30, 18, tzinfo=UTC))  # 30 Nov IST
+        assert await spent_this_month(s, user.id, IST_NOW, tz=user.timezone) == Decimal("4.000000")
+
+
+async def test_daylight_saving_day_is_from_midnight_to_midnight(app):
+    async with app.state.sessionmaker() as s:
+        user, token = await _setup(s)
+        user.timezone = "America/New_York"
+        user.daily_cap_usd = Decimal(1)
+        await s.commit()
+        # 8 Mar 2026 in New York is 23 hours long: 05:00 UTC .. 04:00 UTC next day
+        now = datetime(2026, 3, 8, 12, tzinfo=UTC)
+        await _spend(s, user, token, "1", datetime(2026, 3, 9, 3, 59, tzinfo=UTC))
+        r = await limit_refusal(s, user, _limits(), now)
+    assert r is not None and r.resets_at == datetime(2026, 3, 9, 4, tzinfo=UTC)
+    assert "00:00 EDT on 9 Mar" in r.sentence

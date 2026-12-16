@@ -251,3 +251,23 @@ async def test_employee_spend_is_its_own_agent_row(app):
     }
     proj = (await c.get(f"/api/projects/{eid}/usage?days=7")).json()
     assert proj["totals"] == {"costUsd": 0.05, "calls": 2}
+
+
+async def test_days_follow_the_users_time_zone(app):
+    from zoneinfo import ZoneInfo
+
+    c, uid = await _signup(app, "a@example.com")
+    async with app.state.sessionmaker() as s:
+        (await s.get(User, uid)).timezone = "Pacific/Kiritimati"  # UTC+14
+        await s.commit()
+    await _event(app, uid, "builder", "0.5")
+    z = ZoneInfo("Pacific/Kiritimati")
+    local_today = datetime.now(z).date()
+    j = (await c.get("/api/usage?days=7")).json()
+    assert j["daily"][-1] == {"date": local_today.isoformat(), "costUsd": 0.5, "calls": 1}
+    assert j["today"]["spentUsd"] == 0.5
+    next_midnight = datetime.combine(local_today + timedelta(days=1), datetime.min.time(), z)
+    assert j["today"]["resetsAt"] == next_midnight.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t = (await c.get("/api/usage/today")).json()
+    assert t["resets_at"] == j["today"]["resetsAt"]
+    await c.aclose()
