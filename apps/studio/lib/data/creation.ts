@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { Build, Draft, ModelTierName } from "./types";
+import type { Build, Draft, ModelTierName, TeamBuild } from "./types";
 
 // The creation conversation is server-owned: every call is a Zerolag API call
 // (/api/projects…). A builder turn runs inside the request, so `advanceDraft`
@@ -41,6 +41,17 @@ export async function approvePrd(id: string, tierOverride?: ModelTierName): Prom
 /** The latest build's live progress. ApiError 404 before there is one. */
 export async function getBuild(id: string): Promise<Build> {
   return api<Build>(`${path(id)}/build`);
+}
+
+/** A team lead's latest team build (owner only). ApiError 404 when it has none. */
+export async function getTeamBuild(id: string): Promise<TeamBuild> {
+  return api<TeamBuild>(`${path(id)}/team-build`);
+}
+
+/** Try again on a failed team build: resumes at the first unfinished member. 409 when there
+ *  is nothing to retry or it is already building. */
+export async function retryTeamBuild(id: string): Promise<TeamBuild> {
+  return api<TeamBuild>(`${path(id)}/team-build/retry`, { method: "POST", body: {} });
 }
 
 /** Try again: builds the approved plan again. 409 while a build runs or before approval. */

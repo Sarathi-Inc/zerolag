@@ -217,7 +217,11 @@ def view(row: TeamBuild) -> dict[str, Any]:
     return {
         "status": row.status,
         "steps": [
-            {k: s.get(k) for k in ("name", "kind", "action", "status", "error")} for s in row.steps
+            {
+                **{k: s.get(k) for k in ("name", "kind", "action", "status", "error")},
+                "agentId": s.get("project_id"),
+            }
+            for s in row.steps
         ],
         "error": row.error,
     }

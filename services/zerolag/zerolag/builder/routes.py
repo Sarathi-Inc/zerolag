@@ -46,6 +46,7 @@ from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.teams.build import PART_OF_TEAM, TeamRefused, approve_team, built_through_team
+from zerolag.teams.drafts import team_lead_view, team_view
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
 
@@ -150,6 +151,11 @@ async def _draft(
         "build": build,
         "change": change,
         "hasReadyBuild": await has_ready_build(db, project.id),
+        # Level 9 teams: a lead's members as the plan view shows them; a drafted member's lead
+        "team": await team_view(
+            db, project.owner_id, project.id, (latest.data if latest else {}).get("team")
+        ),
+        "teamLead": await team_lead_view(db, project),
     }
 
 

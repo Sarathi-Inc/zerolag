@@ -196,7 +196,7 @@ async def test_approve_builds_in_order_then_activates_lead(app, fake):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ready" and body["error"] is None
-    assert set(body["steps"][0]) == {"name", "kind", "action", "status", "error"}
+    assert set(body["steps"][0]) == {"name", "kind", "action", "status", "error", "agentId"}
     assert body["steps"][3]["name"] == "Helpdesk name"
     await c.aclose()
 

@@ -14,12 +14,15 @@ import {
   getBuild,
   getDraft,
   getProjectDeployment,
+  getTeamBuild,
   rebuild,
+  retryTeamBuild,
   takeQueuedMessage,
   type Build,
   type Draft,
   type DraftMessage,
   type ModelTierName,
+  type TeamBuild,
 } from "@/lib/data";
 import { DESKTOP, useMediaQuery } from "@/lib/use-media-query";
 import { ConversationLeave } from "@/components/studio/agent-header";
@@ -29,6 +32,7 @@ import { PlanCard, PrdPanel } from "@/components/studio/prd-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { LogoMark } from "@/components/studio/logo";
 import { BuildProgress } from "@/components/studio/build-progress";
+import { TeamBuildProgress, teamMemberNote } from "@/components/studio/team-build";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
@@ -49,6 +53,7 @@ const POLL_LIMIT_MS = 120_000;
 /** Failed polls in a row (other than 401/404) that are retried before offering Retry. */
 const POLL_RETRIES = 2;
 const STILL_WORKING = "Still working — refresh in a moment.";
+
 
 const detailOf = (e: unknown) => errorMessage(e, FAILED);
 
@@ -123,6 +128,9 @@ function DraftView({
   /** polling the build failed a few times in a row */
   const [buildLost, setBuildLost] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  /** a team lead's latest team build (owner only), polled while it runs */
+  const [teamBuild, setTeamBuild] = useState<TeamBuild | null>(null);
+  const [teamRetrying, setTeamRetrying] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const focusComposerOnClose = useRef(false);
   const inFlight = useRef(false);
@@ -143,7 +151,13 @@ function DraftView({
   const employeePlan = prd?.template === "employee";
   /** helper mode: a collaborator plans a change to an AI employee; only the owner puts it live */
   const ownerPutsLive = employeePlan && draft.access?.role === "collaborator";
-  const building = build ? build.status === "building" : draft.status === "building";
+  /** a lead with a team (Level 9): one approval builds its new members, then starts it */
+  const teamLead = employeePlan && !!prd?.team;
+  const owner = (draft.access?.role ?? "owner") === "owner";
+  /** a member drafted in a lead's team plan, not built yet: approved only with its team */
+  const draftedMember = !!draft.teamLead && conversing(draft);
+  /** a single agent's build runs (a team lead's team build is polled on its own) */
+  const building = !teamLead && (build ? build.status === "building" : draft.status === "building");
   const thinking = !!sending || polling;
   const panelOpen =
     !!prd &&
@@ -301,6 +315,61 @@ function DraftView({
       clearInterval(timer);
     };
   }, [changePhase, watching, initial.id]);
+
+  // A team lead's team build: read once (404: none yet), then polled while it runs.
+  const teamBuilding = teamLead && owner && (draft.status === "building" || teamBuild?.status === "building");
+  useEffect(() => {
+    if (!teamLead || !owner) return;
+    let live = true;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const next = await getTeamBuild(initial.id);
+        if (!live) return;
+        failures = 0;
+        setTeamBuild(next);
+        if (next.status !== "building") {
+          // the lead's status, its conversation's team message and the members' readiness move with it
+          const now = await getDraft(initial.id).catch(() => null);
+          if (live && now) setDraft(now);
+          return;
+        }
+      } catch (e) {
+        if (!live) return;
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return;
+        if (e instanceof ApiError && e.status === 404) {
+          // no team build yet; one just approved shows up in a moment
+          if (!teamBuilding) return;
+        } else if (++failures > POLL_RETRIES) return;
+      }
+      if (live && teamBuilding) timer = setTimeout(tick, POLL_MS);
+    };
+    void tick();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [teamLead, owner, teamBuilding, initial.id]);
+
+  const teamRetryFlight = useRef(false);
+  /** Try again on a failed team build: resumes at the member that failed. */
+  async function retryTeam() {
+    if (teamRetryFlight.current) return;
+    teamRetryFlight.current = true;
+    setTeamRetrying(true);
+    try {
+      setTeamBuild(await retryTeamBuild(draft.id));
+      const now = await getDraft(draft.id).catch(() => null);
+      if (now) setDraft(now);
+    } catch (e) {
+      toast(detailOf(e));
+      getTeamBuild(draft.id).then(setTeamBuild, () => {});
+    } finally {
+      teamRetryFlight.current = false;
+      setTeamRetrying(false);
+    }
+  }
 
   /** the deploy of the change: running, or ended without finishing; null before one starts */
   const [deployState, setDeployState] = useState<"deploying" | DeployEnd | null>(null);
@@ -471,7 +540,25 @@ function DraftView({
                       setViewing(true);
                     }}
                   />
-                  {approved && employeePlan ? (
+                  {teamLead && owner && (teamBuild || draft.status === "building") ? (
+                    <TeamBuildProgress
+                      leadId={draft.id}
+                      build={teamBuild}
+                      team={draft.team}
+                      starting={draft.status === "building"}
+                      onRetry={retryTeam}
+                      retrying={teamRetrying}
+                    />
+                  ) : null}
+                  {draftedMember && draft.teamLead ? (
+                    <div role="status" className="flex flex-wrap items-center gap-3 text-[15px] text-muted">
+                      <span>{teamMemberNote(draft.teamLead.name)}</span>
+                      <Button variant="secondary" size="sm" asChild>
+                        <Link href={`/agents/new/${draft.teamLead.id}`}>Open the team plan</Link>
+                      </Button>
+                    </div>
+                  ) : null}
+                  {approved && employeePlan && !(teamLead && teamBuild && teamBuild.status !== "ready") ? (
                     <div role="status" className="flex flex-wrap items-center gap-3 text-[15px] text-muted">
                       <span>{EMPLOYEE_ACTIVE_NOTE}</span>
                       <Button variant="secondary" size="sm" asChild>
@@ -555,7 +642,14 @@ function DraftView({
             open={panelOpen}
             onClose={closePanel}
             onApprove={reviewing ? approve : null}
-            approvedBy={ownerPutsLive ? OWNER_PUTS_LIVE : undefined}
+            approvedBy={
+              draftedMember && draft.teamLead
+                ? teamMemberNote(draft.teamLead.name)
+                : ownerPutsLive
+                  ? OWNER_PUTS_LIVE
+                  : undefined
+            }
+            team={draft.team}
             onRequestChanges={requestChanges}
             onCloseAutoFocus={(e) => {
               if (!focusComposerOnClose.current) return;

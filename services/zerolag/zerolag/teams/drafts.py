@@ -1,5 +1,7 @@
 """A lead's drafted team members (child projects) and the check of a lead's team."""
 
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,7 +9,13 @@ from zerolag.builder.change import latest_approved
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import TeamPlan
 from zerolag.employees.models import Employee
-from zerolag.handoffs.members import Member, _is_task_agent, members_for
+from zerolag.handoffs.members import (
+    Member,
+    _is_task_agent,
+    _member_from,
+    _member_of,
+    members_for,
+)
 from zerolag.teams import (
     MEMBER_NOT_FOUND,
     MEMBER_TEMPLATES,
@@ -104,3 +112,84 @@ async def drop_unnamed_drafts(
             draft.team_lead_id = None
             draft.team_key = None
     await db.flush()
+
+
+async def _latest_plan(db: AsyncSession, project_id: str) -> dict[str, Any]:
+    data = await db.scalar(
+        select(PrdVersion.data)
+        .where(PrdVersion.project_id == project_id)
+        .order_by(PrdVersion.version.desc())
+        .limit(1)
+    )
+    return data if isinstance(data, dict) else {}
+
+
+async def team_view(
+    db: AsyncSession, owner_id: str, lead_project_id: str, team: Any
+) -> list[dict[str, Any]] | None:
+    """The lead's team as the plan view shows it: per member its role and why, whether it is
+    new, its agent (id, name, template), whether it was found and is ready to be asked, and a
+    new member's full latest plan. None when the plan has no team."""
+    if not isinstance(team, dict):
+        return None
+    drafts = await drafts_of(db, lead_project_id)
+    rows: list[dict[str, Any]] = []
+    for m in team.get("members") or []:
+        if not isinstance(m, dict):
+            continue
+        key, agent_id = m.get("draftKey"), m.get("agentId")
+        row: dict[str, Any] = {
+            "role": m.get("role"),
+            "why": m.get("why"),
+            "new": key is not None,
+            "agentId": None,
+            "name": None,
+            "template": None,
+            "found": False,
+            "ready": False,
+            "plan": None,
+        }
+        if key is not None:
+            draft = drafts.get(key)
+            if draft is not None:
+                plan = await _latest_plan(db, draft.id)
+                member = await _member_from(db, draft)
+                row.update(
+                    agentId=draft.id,
+                    name=member.name if member else str(plan.get("name") or draft.title),
+                    template=plan.get("template"),
+                    found=True,
+                    ready=member.ready if member else False,
+                    plan=plan or None,
+                )
+        elif isinstance(agent_id, str):
+            row["agentId"] = agent_id
+            member = await _member_of(db, owner_id, agent_id)
+            if member is not None:
+                plan = await _latest_plan(db, agent_id)
+                row.update(
+                    name=member.name,
+                    template=plan.get("template")
+                    or ("employee" if member.kind == "employee" else None),
+                    found=True,
+                    ready=member.ready,
+                )
+        rows.append(row)
+    return rows
+
+
+async def team_lead_view(db: AsyncSession, project: Project) -> dict[str, str] | None:
+    """A drafted member's lead ({id, name}), for its page to point at; None otherwise."""
+    if project.team_lead_id is None:
+        return None
+    lead = await db.scalar(
+        select(Project).where(
+            Project.id == project.team_lead_id, Project.owner_id == project.owner_id
+        )
+    )
+    if lead is None:
+        return None
+    member = await _member_from(db, lead)
+    plan = await _latest_plan(db, lead.id)
+    name = member.name if member else str(plan.get("name") or lead.title)
+    return {"id": lead.id, "name": name}

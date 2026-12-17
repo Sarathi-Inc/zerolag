@@ -2,9 +2,9 @@
 
 import { useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { FileText, X } from "lucide-react";
+import { ChevronRight, FileText, Users, X } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { taskWords, toolWords, type EmployeePlan, type KnowledgePlan, type MemoryPlan, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
+import { taskWords, toolWords, type EmployeePlan, type KnowledgePlan, type MemoryPlan, type ModelTierName, type Prd, type PrdField, type TeamMemberView } from "@/lib/data";
 import { routineWhen } from "@/lib/employees";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
@@ -44,6 +44,8 @@ export interface PrdPanelProps {
   agentId?: string;
   /** company knowledge names in the plan that match no knowledge base now */
   knowledgeMissing?: string[];
+  /** a team lead's members as the plan shows them (the draft's `team`) */
+  team?: TeamMemberView[] | null;
 }
 
 function VersionChip({ version }: { version: number }) {
@@ -234,6 +236,73 @@ export function EmployeeSection({ employee }: { employee: EmployeePlan }) {
   );
 }
 
+export const APPROVE_TEAM = "Approve team";
+export const MEMBER_NEW = "New";
+export const MEMBER_YOURS = "Yours";
+export const MEMBER_MISSING = "Not found";
+/** A team plan's one approval covers the lead and every new member's plan. */
+export const TEAM_APPROVAL_NOTE = "One approval builds the new members, then starts the lead.";
+
+/** A lead's team: one row per member (new or one of yours, and why), a new member's full plan
+ *  behind a disclosure, and how they work together. */
+export function TeamSection({ members, how }: { members: TeamMemberView[]; how: string }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <ul aria-label="Team members" className="flex flex-col gap-2">
+        {members.map((m, i) => {
+          const label = !m.found ? MEMBER_MISSING : m.new ? MEMBER_NEW : MEMBER_YOURS;
+          const kind = m.template ? TEMPLATE_LABEL[m.template] : null;
+          const head = (
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-text">{m.name ?? m.role}</span>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                    !m.found
+                      ? "bg-surface-muted text-danger"
+                      : m.new
+                        ? "bg-primary-soft text-primary-ink"
+                        : "bg-surface-muted text-text",
+                  )}
+                >
+                  {label}
+                </span>
+              </span>
+              <span className="text-[13px] text-muted">
+                {m.role}
+                {kind ? ` · ${kind}` : null}
+              </span>
+              <span className="text-[14px] text-text">{m.why}</span>
+            </div>
+          );
+          return (
+            <li key={m.agentId ?? `${m.role}-${i}`} className="rounded-input border border-border bg-surface p-3">
+              {m.new && m.plan ? (
+                <details className="group">
+                  <summary className="flex cursor-pointer list-none items-start gap-2 rounded-input outline-none focus-visible:ring-2 focus-visible:ring-primary [&::-webkit-details-marker]:hidden">
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="mt-1 size-4 shrink-0 text-muted transition-transform duration-150 group-open:rotate-90"
+                    />
+                    {head}
+                  </summary>
+                  <div aria-label={`${m.name ?? m.role}'s plan`} role="group" className="mt-3 border-t border-border pt-3">
+                    <PrdFields prd={m.plan} tier={m.plan.modelTier.tier} onTier={null} agentId={m.agentId ?? undefined} />
+                  </div>
+                </details>
+              ) : (
+                <div className="flex items-start gap-2 pl-6">{head}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {how ? <p className="text-[14px] text-muted">{how}</p> : null}
+    </div>
+  );
+}
+
 const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 /** The server's reason for the model size, as a sentence (its "small: " prefix dropped). */
 export const tierReason = (prd: Prd) => capitalize(prd.modelTier.reason.replace(/^\w+:\s*/, ""));
@@ -244,6 +313,7 @@ export function PrdFields({
   onTier,
   agentId,
   knowledgeMissing,
+  team,
 }: {
   prd: Prd;
   tier: ModelTierName;
@@ -251,6 +321,8 @@ export function PrdFields({
   onTier: ((t: ModelTierName) => void) | null;
   agentId?: string;
   knowledgeMissing?: string[];
+  /** the lead's members as the draft shows them; falls back to the plan's own list */
+  team?: TeamMemberView[] | null;
 }) {
   const changed = (f: PrdField) => !!prd.changed?.includes(f);
   const reason = tierReason(prd);
@@ -281,6 +353,7 @@ export function PrdFields({
         : null}
       {prd.template === "task" && prd.task ? f("task", "Long task", <Bullets items={taskWords(prd.task)} />) : null}
       {prd.template === "employee" && prd.employee ? f("employee", "AI employee", <EmployeeSection employee={prd.employee} />) : null}
+      {prd.team ? f("team", "Team", <TeamSection members={team ?? teamFromPlan(prd)} how={prd.team.how} />) : null}
       {prd.knowledge ? f("knowledge", "Knowledge", <KnowledgeSection knowledge={prd.knowledge} agentId={agentId} missing={knowledgeMissing} />) : null}
       {prd.memory ? f("memory", "Memory", <MemorySection memory={prd.memory} />) : null}
       {f("rules", "Rules", <Bullets items={prd.rules} />)}
@@ -332,7 +405,11 @@ export function Actions({
   onRequestChanges,
   approvedBy,
   tierOverride,
-}: Pick<PrdPanelProps, "onApprove" | "onRequestChanges" | "approvedBy"> & { tierOverride?: ModelTierName }) {
+  approveLabel = "Approve",
+}: Pick<PrdPanelProps, "onApprove" | "onRequestChanges" | "approvedBy"> & {
+  tierOverride?: ModelTierName;
+  approveLabel?: string;
+}) {
   const [clicked, setClicked] = useState(false);
   const once = useRef(false);
   if (onApprove && approvedBy) {
@@ -380,7 +457,7 @@ export function Actions({
           })();
         }}
       >
-        Approve
+        {approveLabel}
       </Button>
     </div>
   );
@@ -390,11 +467,26 @@ export function Actions({
  * The plan for review. A side panel beside the chat on desktop, an overlay
  * sheet on tablet and a full-screen sheet on mobile.
  */
-export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, approvedBy, onCloseAutoFocus, agentId, knowledgeMissing }: PrdPanelProps) {
+export function PrdPanel({
+  prd,
+  open,
+  onClose,
+  onApprove,
+  onRequestChanges,
+  approvedBy,
+  onCloseAutoFocus,
+  agentId,
+  knowledgeMissing,
+  team,
+}: PrdPanelProps) {
   const desktop = useMediaQuery(DESKTOP);
   const mobile = useMediaQuery(MOBILE);
   const titleId = useId();
-  const subtitle = onApprove ? "Review the plan, then approve it or ask for changes." : "The approved plan for this agent.";
+  const subtitle = onApprove
+    ? prd.team
+      ? `Review the plan and its team, then approve it or ask for changes. ${TEAM_APPROVAL_NOTE}`
+      : "Review the plan, then approve it or ask for changes."
+    : "The approved plan for this agent.";
   /** the model size picked for this version; a new version starts from the server's choice */
   const [picked, setPicked] = useState<{ version: number; tier: ModelTierName } | null>(null);
   const tier = picked && picked.version === prd.version ? picked.tier : prd.modelTier.tier;
@@ -431,6 +523,7 @@ export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, appr
         onTier={onApprove ? (t) => setPicked({ version: prd.version, tier: t }) : null}
         agentId={agentId}
         knowledgeMissing={knowledgeMissing}
+        team={team}
       />
     </div>
   );
@@ -442,6 +535,7 @@ export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, appr
         onRequestChanges={onRequestChanges}
         approvedBy={approvedBy}
         tierOverride={tierOverride}
+        approveLabel={prd.team ? APPROVE_TEAM : undefined}
       />
     </div>
   );
@@ -495,19 +589,44 @@ export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, appr
   );
 }
 
+/** The plan's own member list, before the draft's names arrive (or from an old response). */
+export function teamFromPlan(prd: Prd): TeamMemberView[] {
+  return (prd.team?.members ?? []).map((m) => ({
+    role: m.role,
+    why: m.why,
+    new: !!m.draftKey,
+    agentId: m.agentId ?? null,
+    name: null,
+    template: null,
+    found: true,
+    ready: false,
+    plan: null,
+  }));
+}
+
+/** "Team of 3 · 2 new" for the plan card. */
+export function teamSummary(prd: Prd): string {
+  const members = prd.team?.members ?? [];
+  const added = members.filter((m) => m.draftKey).length;
+  return `Team of ${members.length}${added ? ` · ${added} new` : ""}`;
+}
+
 /** The plan's summary card in the conversation; opens the panel. */
 export function PlanCard({ prd, approved, onOpen }: { prd: Prd; approved: boolean; onOpen: () => void }) {
   return (
     <div className="flex items-center gap-3 rounded-card border border-border bg-surface p-3 pl-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200">
       <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-input bg-primary-soft text-primary">
-        <FileText className="size-4" />
+        {prd.team ? <Users className="size-4" /> : <FileText className="size-4" />}
       </span>
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-2 text-[15px] font-medium text-text">
           <span className="truncate">{prd.name}</span>
           <VersionChip version={prd.version} />
         </p>
-        <p className="text-[13px] text-muted">{approved ? "Plan approved" : "Plan ready for review"}</p>
+        <p className="text-[13px] text-muted">
+          {approved ? "Plan approved" : "Plan ready for review"}
+          {prd.team ? ` · ${teamSummary(prd)}` : null}
+        </p>
       </div>
       <Button variant="secondary" size="sm" onClick={onOpen}>
         View plan
