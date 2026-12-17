@@ -214,6 +214,16 @@ def _first_message(context: list[tuple[str, str]], text: str) -> list[dict]:
     return out
 
 
+async def _lead_limits(db: Db, settings: Any, thread: AssistantThread) -> jobs.Limits | None:
+    """A team lead's chat job gets $3 per task (capped by `employee_run_usd_max`); None keeps
+    the runtime's default for everyone else."""
+    from zerolag.teams.limits import is_lead, lead_usd
+
+    if thread.agent_id is None or not await is_lead(db, thread.agent_id):
+        return None
+    return jobs.Limits(max_usd=lead_usd(Decimal(str(settings.assistant_job_usd)), settings))
+
+
 async def _start(
     request: Request,
     db: Db,
@@ -243,6 +253,7 @@ async def _start(
             messages=_first_message(context, text),
             one_per_thread=one_per_thread,
             agent_id=thread.agent_id,
+            limits=await _lead_limits(db, settings, thread),
         )
     except jobs.JobRefused as exc:
         await db.execute(delete(AssistantMessage).where(AssistantMessage.id == message_id))

@@ -5,6 +5,8 @@ conversation (`projects.team_lead_id`).
 Kept free of model imports: the plan model (`builder.prd`) imports the limits from here.
 """
 
+from decimal import Decimal
+
 MAX_TEAM_MEMBERS = 8  # the same as an employee's Can ask list (handoffs.chain.MAX_CAN_ASK)
 MAX_NEW_MEMBERS = 4  # new members one team plan may add
 
@@ -21,3 +23,5 @@ TEAM_BUILD_FAILED = (
 )
 TEAM_READY = "The team is ready. {lead} can ask {members}."
 NEEDS_DEPLOY = "Deploy {names} so {lead} can ask {them_it}."
+# A team lead's chat and outside tasks default to this much per task (`teams.limits`).
+TEAM_LEAD_USD = Decimal("3.00")
