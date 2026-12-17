@@ -13,10 +13,11 @@ from zerolag.builder.tools import TOOLS, dispatch
 from zerolag.employees.identity import activate
 from zerolag.teams import (
     MAX_NEW_MEMBERS,
+    MAX_TEAM_MEMBERS,
     MEMBER_NOT_FOUND,
     NO_SUCH_DRAFT,
     TASK_MEMBER,
-    TOO_MANY_NEW,
+    TOO_MANY_DRAFTS,
 )
 from zerolag.teams.drafts import check_team, drafts_of
 
@@ -309,11 +310,11 @@ async def test_member_submits_are_capped(app, upstream_mock):
     ]
     script = Script(upstream_mock, *responses)
     await _turn(app, lead_id, "A huge team")
-    # past MAX_NEW_MEMBERS new keys each submit is refused as invalid, so the retry limit ends
-    # the turn, and no more than MAX_NEW_MEMBERS drafts are left linked to the lead
-    assert len(script.bodies) == MAX_NEW_MEMBERS + MAX_PRD_RETRIES + 1
+    # past MAX_TEAM_MEMBERS new keys each submit is refused as invalid, so the retry limit ends
+    # the turn, and no more than MAX_TEAM_MEMBERS drafts are left linked to the lead
+    assert len(script.bodies) == MAX_TEAM_MEMBERS + MAX_PRD_RETRIES + 1
     async with app.state.sessionmaker() as db:
-        assert len(await drafts_of(db, lead_id)) == MAX_NEW_MEMBERS
+        assert len(await drafts_of(db, lead_id)) == MAX_TEAM_MEMBERS
 
 
 # --- batch A review fixes ----------------------------------------------------------------------
@@ -434,17 +435,32 @@ def test_member_plan_schema_is_slim():
     }
 
 
-async def test_member_plan_refuses_a_fifth_new_key(app):
+async def test_member_plan_refuses_a_ninth_draft(app):
     async with app.state.sessionmaker() as db:
         owner = await _user(db)
         lead = await _lead(db, owner)
-        keys = [f"m{n}" for n in range(MAX_NEW_MEMBERS)]
+        keys = [f"m{n}" for n in range(MAX_TEAM_MEMBERS)]
         for key in keys:
             out = await _call(app, db, lead, "submit_member_plan", {"key": key, "plan": _io(key)})
             assert not out.is_error
         out = await _call(app, db, lead, "submit_member_plan", {"key": "extra", "plan": _io()})
-        assert out.is_error and out.invalid and out.result == TOO_MANY_NEW
+        assert out.is_error and out.invalid and out.result == TOO_MANY_DRAFTS
         assert sorted(await drafts_of(db, lead.id)) == keys
         # an existing key can still be redrafted
         out = await _call(app, db, lead, "submit_member_plan", {"key": "m0", "plan": _io("M0b")})
         assert not out.is_error
+
+
+async def test_swap_a_member_in_a_full_new_team(app):
+    async with app.state.sessionmaker() as db:
+        owner = await _user(db)
+        lead = await _lead(db, owner)
+        for key in "abcd":
+            await _call(app, db, lead, "submit_member_plan", {"key": key, "plan": _io(key)})
+        out = await _call(app, db, lead, "submit_prd", employee_prd(team=_team(*map(_new, "abcd"))))
+        assert not out.is_error
+        out = await _call(app, db, lead, "submit_member_plan", {"key": "x", "plan": _io("x")})
+        assert not out.is_error
+        out = await _call(app, db, lead, "submit_prd", employee_prd(team=_team(*map(_new, "abdx"))))
+        assert not out.is_error
+        assert sorted(await drafts_of(db, lead.id)) == ["a", "b", "d", "x"]

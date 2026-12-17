@@ -12,6 +12,9 @@ MAX_NEW_MEMBERS = 4  # new members one team plan may add
 
 TOO_MANY_MEMBERS = f"A team can have at most {MAX_TEAM_MEMBERS} members."
 TOO_MANY_NEW = f"A team plan can add at most {MAX_NEW_MEMBERS} new agents at once."
+TOO_MANY_DRAFTS = (
+    f"This team already has {MAX_TEAM_MEMBERS} planned agents. Drop one from the team plan first."
+)
 MEMBER_NOT_FOUND = "One of the team's agents wasn't found."
 TASK_MEMBER = "Long-running task agents can't join a team yet."
 NO_SUCH_DRAFT = "A new team member must be planned with submit_member_plan first."
