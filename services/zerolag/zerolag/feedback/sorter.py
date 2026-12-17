@@ -30,7 +30,9 @@ from zerolag.versions.judge import _inert, _revoke
 
 log = logging.getLogger(__name__)
 
-MAX_TOKENS = 800
+# Room for the verdict and a drafted case that echoes a long run (a sent-back hand-off's
+# request and answer): 800 cut such verdicts off mid-JSON.
+MAX_TOKENS = 2000
 TIMEOUT_S = 60
 REASON_MAX = 200
 SUMMARY_MAX = 160
@@ -280,11 +282,18 @@ async def sort_item(app: Any, item_id: str) -> bool:
     verdict: dict[str, Any] | None = None
     try:
         text = await call_sorter(app, owner_id, project_id, message, system_for(plan))
-        verdict = _parse(text, {i for i, _ in recent}, plan, content)
     except CapReached as e:
         capped = str(e)
     except Unsorted:
         return False
+    if capped is None:
+        try:
+            verdict = _parse(text, {i for i, _ in recent}, plan, content)
+        except Unsorted:
+            # Never silent: a reply that can't be read leaves the item unlabelled until the
+            # feedback sync tries again.
+            log.warning("feedback item %s: the sorter's answer couldn't be read", item_id)
+            return False
     async with app.state.sessionmaker() as db:
         item = await db.get(FeedbackItem, item_id, with_for_update=True)
         if item is None or item.case_id is not None or _snapshot(item) != snap:
