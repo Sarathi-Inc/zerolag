@@ -95,13 +95,15 @@ def system_prompt(
     outside: bool = False,
     helper: bool = False,
     handoff: bool = False,
+    members: str = "",
 ) -> str:
     """`routine_name`: a routine's run (unattended); None: a chat with the person. `memory`:
     memory's section (`memory/tools.py` `prompt_additions`), or "" when memory is off.
     `rules`: the current version's learned rules, right after the instructions ("" for none).
     `outside`: a task sent from outside Zerolag (unattended, its request untrusted data).
     `helper`: a collaborator's test conversation (no memory of the owner; app actions wait).
-    `handoff`: work another of the owner's agents handed over (its request untrusted data)."""
+    `handoff`: work another of the owner's agents handed over (its request untrusted data).
+    `members`: the "Others you can ask" section (`handoffs/tools.py`), or "" with nobody."""
     role = plan.role
     goals = "\n".join(f"- {g.strip()}" for g in role.goals)
     head = (
@@ -127,4 +129,4 @@ def system_prompt(
         head += HELPER_CHAT + "\n\n"
     else:
         head += "# This chat\nThe person is chatting with you. Answer them directly.\n\n"
-    return head + RULES + (f"\n{memory}" if memory else "")
+    return head + RULES + (f"\n{members}" if members else "") + (f"\n{memory}" if memory else "")

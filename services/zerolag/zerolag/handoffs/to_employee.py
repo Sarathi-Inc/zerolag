@@ -11,10 +11,13 @@ has left (`chain.budget_left`). When the job ends the hand-off takes its status,
 the question it asked: a member's question goes back to its caller) and its cost.
 """
 
+import asyncio
+import contextvars
 import json
 import logging
 import re
 import unicodedata
+from collections.abc import Coroutine
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -204,6 +207,12 @@ async def _fail(app: Any, handoff_id: str, sentence: str) -> None:
         await db.commit()
 
 
+async def _outside_step(coro: Coroutine[Any, Any, str]) -> str:
+    """Await `coro` in a fresh context (none of the calling DBOS step's state)."""
+    task = asyncio.get_running_loop().create_task(coro, context=contextvars.Context())
+    return await task
+
+
 async def try_start(app: Any, handoff_id: str) -> bool:
     """Start a queued hand-off's job if a slot is free. True: it started. With no slot it
     stays queued; a paused (or gone) member, or no budget left, ends it `failed`."""
@@ -250,16 +259,20 @@ async def try_start(app: Any, handoff_id: str) -> bool:
             await _fail(app, handoff_id, chain.MEMBER_FAILED.format(name=name, reason=NOT_STARTED))
             return False
         try:
-            job_id = await jobs.start_job(
-                app,
-                owner_id=owner_id,
-                thread_id=thread_id,
-                kind=KIND,
-                messages=messages,
-                limits=limits,
-                agent_id=callee,
-                outside=outside,
-                handoff_id=handoff_id,
+            # In a clean context: the caller's tool or wait step is running here, and a new
+            # job's workflow must never start inside that step.
+            job_id = await _outside_step(
+                jobs.start_job(
+                    app,
+                    owner_id=owner_id,
+                    thread_id=thread_id,
+                    kind=KIND,
+                    messages=messages,
+                    limits=limits,
+                    agent_id=callee,
+                    outside=outside,
+                    handoff_id=handoff_id,
+                )
             )
         except jobs.JobRefused as exc:
             sentence = str(exc)

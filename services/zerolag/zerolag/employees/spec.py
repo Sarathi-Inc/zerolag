@@ -134,6 +134,11 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     names = {t.name for t in tools}
     tools += [t for name, t in _EXTRA.items() if name not in names and name not in skip]
     tools, memory = await brain.with_memory(ctx, tools)
+    # Level 9: one ask tool per agent on its Can ask list (none on a helper thread).
+    from zerolag.handoffs.tools import ask_tools
+
+    asks, members = await ask_tools(ctx, taken=[t.name for t in tools])
+    tools += asks
     return jobs.JobSpec(
         system_prompt=system_prompt(
             plan,
@@ -143,6 +148,7 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
             outside=outside,
             helper=helper,
             handoff=bool(handoff),
+            members=members,
         ),
         tools=tools,
         wrap_result=brain.wrap_result,

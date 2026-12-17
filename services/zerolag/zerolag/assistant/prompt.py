@@ -91,7 +91,12 @@ SYSTEM_PROMPT = _HEAD + RECURRING + _FINISH
 OUTSIDE_PROMPT = _HEAD + OUTSIDE + _FINISH
 
 
-def system_prompt(memory: str = "", *, outside: bool = False) -> str:
+def system_prompt(memory: str = "", *, outside: bool = False, members: str = "") -> str:
     """`memory`: memory's section (its rules and the block), or "" when memory is off or the
-    chat is private. `outside`: a task sent from outside Zerolag by the owner's own tool."""
-    return (OUTSIDE_PROMPT if outside else SYSTEM_PROMPT) + (f"\n{memory}" if memory else "")
+    chat is private. `outside`: a task sent from outside Zerolag by the owner's own tool.
+    `members`: the "Others you can ask" section (`handoffs/tools.py`), or "" with nobody."""
+    return (
+        (OUTSIDE_PROMPT if outside else SYSTEM_PROMPT)
+        + (f"\n{members}" if members else "")
+        + (f"\n{memory}" if memory else "")
+    )
