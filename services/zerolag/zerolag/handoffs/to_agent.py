@@ -42,6 +42,7 @@ NO_ANSWER = "it didn't answer"
 UNREADABLE = "its answer couldn't be read"
 RUN_FAILED = "its run failed"
 ANSWER_MAX = 64 * 1024  # characters of an answer passed on
+RUN_ID_MAX = 128  # the agent's run id, kept for a send-back's feedback
 
 
 def _now() -> datetime:
@@ -56,25 +57,29 @@ def run_input(request: str, earlier: str | None, what_to_fix: str | None) -> str
     return f"{request}\n\nYour earlier answer:\n{earlier}\n\nWhat to fix:\n{what_to_fix}"
 
 
-def _answer(response: httpx.Response, secrets: list[str]) -> tuple[str | None, str | None]:
-    """(answer, None) or (None, the reason it failed)."""
+def _answer(
+    response: httpx.Response, secrets: list[str]
+) -> tuple[str | None, str | None, str | None]:
+    """(answer, None, the agent's run id) or (None, the reason it failed, None)."""
     if response.status_code != 200:
-        return None, NO_ANSWER
+        return None, NO_ANSWER, None
     raw = response.text
     if any(s and s in raw for s in secrets):
-        return None, UNREADABLE
+        return None, UNREADABLE, None
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
-        return None, UNREADABLE
+        return None, UNREADABLE, None
     if not isinstance(body, dict):
-        return None, UNREADABLE
+        return None, UNREADABLE, None
     if body.get("status") != "succeeded":
-        return None, RUN_FAILED
+        return None, RUN_FAILED, None
     output = body.get("output")
     if not isinstance(output, str):
-        return None, UNREADABLE
-    return output[:ANSWER_MAX], None
+        return None, UNREADABLE, None
+    run_id = body.get("run_id")
+    run_id = run_id[:RUN_ID_MAX] if isinstance(run_id, str) and run_id else None
+    return output[:ANSWER_MAX], None, run_id
 
 
 async def _spent(app: Any, owner_id: str, project_id: str, start: datetime, end: datetime):
@@ -134,6 +139,7 @@ async def call(
         handoff_id = row.id
 
     answer: str | None = None
+    run_id: str | None = None
     error: str | None = None
     cost = Decimal(0)
     start = _now()
@@ -154,7 +160,7 @@ async def call(
                 "/v1/runs",
                 {"input": run_input(request, earlier, what_to_fix)},
             )
-            answer, reason = _answer(response, src.secrets)
+            answer, reason, run_id = _answer(response, src.secrets)
         except Exception as exc:  # noqa: BLE001 - never the text: it can hold the URL
             log.warning("a hand-off to an agent got no answer: %s", type(exc).__name__)
             reason = NO_ANSWER
@@ -165,7 +171,9 @@ async def call(
         except Exception as exc:  # noqa: BLE001 - cost is best-effort
             log.warning("a hand-off's cost couldn't be read: %s", type(exc).__name__)
 
-    stored = {"text": answer} if error is None else {"error": error}
+    stored: dict[str, Any] = {"text": answer} if error is None else {"error": error}
+    if error is None and run_id is not None:
+        stored["run_id"] = run_id  # the agent's own run: a send-back's feedback is on it
     async with app.state.sessionmaker() as db:
         row = await db.scalar(select(Handoff).where(Handoff.id == handoff_id).with_for_update())
         if row is not None:

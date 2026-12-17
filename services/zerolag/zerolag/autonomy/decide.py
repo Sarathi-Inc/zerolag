@@ -198,7 +198,8 @@ async def ask_reason(db: AsyncSession, row: Improvement, card: dict[str, Any] | 
     if ids:
         caller = await db.scalar(
             select(FeedbackItem.id)
-            .where(FeedbackItem.id.in_(ids), FeedbackItem.source == "caller")
+            # a send-back from another of the owner's agents counts as a caller's rating
+            .where(FeedbackItem.id.in_(ids), FeedbackItem.source.in_(("caller", "handoff")))
             .limit(1)
         )
         if caller is not None:
