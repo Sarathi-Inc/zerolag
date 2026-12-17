@@ -72,6 +72,11 @@ describe("the AI employees page", () => {
     expect(out).toContain('href="/agents/copy"');
   });
 
+  it("shows no tag while a new team's members are still being built", () => {
+    const [building] = buildRoster([project("new")], [employee("new", { team: { members: [] } })]).employees;
+    expect(html(createElement(EmployeeRosterRow, { row: building }))).not.toContain("Team ·");
+  });
+
   it("says who a member works for, and who a solo employee can ask", () => {
     expect(html(createElement(EmployeeRosterRow, { row: row("writer") }))).toContain("Member of Announcement Lead");
     const solo = html(createElement(EmployeeRosterRow, { row: row("solo") }));

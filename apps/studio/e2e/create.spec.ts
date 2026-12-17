@@ -659,7 +659,7 @@ test.describe("the build", () => {
     await expect(progress.nth(0)).toHaveAttribute("href", `/agents/new/${building}`);
     await expect(progress.nth(1)).toHaveAttribute("href", `/agents/new/${failed}`);
 
-    const filters = page.getByRole("radiogroup", { name: "Filter agents" });
+    const filters = page.getByRole("radiogroup", { name: "Filter" });
     await filters.getByRole("radio", { name: "Needs you" }).click();
     await expect(deployed).toHaveCount(0);
     await expect(progress).toHaveCount(1);

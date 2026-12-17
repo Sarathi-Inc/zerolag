@@ -1143,6 +1143,33 @@ async def test_team_skips_gone_members(app):
     }
 
 
+async def test_a_member_named_twice_is_listed_once(app):
+    from test_handoffs_members import _agent, _signup
+
+    c, owner = await _signup(app, "twice@example.com")
+    async with app.state.sessionmaker() as db:
+        chat = await _agent(db, owner, "chat", "running", "Chat")
+        drafted = await _agent(db, owner, "io", "none", "Drafted")
+        lead = await _lead(
+            db,
+            owner,
+            [
+                _member(agentId=chat),
+                _member(agentId=chat),
+                _member(draftKey="d"),
+                _member(agentId=drafted),
+            ],
+        )
+        row = await db.get(Project, drafted)
+        row.team_lead_id, row.team_key = lead, "d"
+        await db.commit()
+    try:
+        listed = await _listed(c)
+    finally:
+        await c.aclose()
+    assert [m["project_id"] for m in listed[lead]["team"]["members"]] == [chat, drafted]
+
+
 async def test_plain_employee_has_no_team(app):
     from test_handoffs_members import _agent, _signup
     from test_handoffs_members import _employee as _member_employee

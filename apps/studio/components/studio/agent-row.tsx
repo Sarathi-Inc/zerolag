@@ -260,7 +260,7 @@ export function EmployeeRosterRow({ row }: { row: EmployeeRow }) {
       tone={lead ? "lead" : "employee"}
       kind="employee"
       project={project}
-      tag={lead ? teamTag(row.members.length) : undefined}
+      tag={lead && row.members.length ? teamTag(row.members.length) : undefined}
       extra={extra}
       status={
         <>

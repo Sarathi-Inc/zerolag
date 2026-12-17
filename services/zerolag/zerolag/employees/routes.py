@@ -223,7 +223,7 @@ async def _teams(
                 continue
             key, agent_id = m.get("draftKey"), m.get("agentId")
             pid = drafts.get((lead, key)) if isinstance(key, str) else agent_id
-            if isinstance(pid, str) and pid != lead:
+            if isinstance(pid, str) and pid != lead and pid not in ids:  # named twice: once
                 ids.append(pid)
         refs[lead] = ids
     wanted = {pid for ids in refs.values() for pid in ids}

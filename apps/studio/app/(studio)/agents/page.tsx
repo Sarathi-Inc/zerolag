@@ -96,7 +96,7 @@ export default function Page() {
     <div className="mx-auto w-full max-w-[1100px] pt-6 pb-16 md:pt-8">
       <EmployeesHeader />
       <div className="mt-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div role="radiogroup" aria-label="Filter agents" className="flex flex-wrap gap-1.5">
+        <div role="radiogroup" aria-label="Filter" className="flex flex-wrap gap-1.5">
           {ROSTER_FILTERS.map((f) => (
             <label
               key={f}
