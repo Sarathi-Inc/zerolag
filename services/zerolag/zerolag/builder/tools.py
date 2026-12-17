@@ -303,13 +303,17 @@ def show_summary(data: Any) -> Outcome:
     return Outcome("shown", messages=[ui_message("assistant", s.intro, checklist=s.items)])
 
 
+# The line after a decline's explanation (the capability list follows it).
+DECLINE_HEADING = "**What I can build today:**"
+
+
 def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
     named = set(d.not_yet)
     return "\n".join(
         [
             d.explanation,
             "",
-            "**What I can build today:**",
+            DECLINE_HEADING,
             f"- {c.can_build}",
             f"- {c.tools}",
             f"- {c.knowledge}",

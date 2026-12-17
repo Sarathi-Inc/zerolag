@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
+from zerolag.builder import turns
 from zerolag.builder.change import change_view, has_ready_build, is_built_agent, waiting_change
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
@@ -187,7 +188,10 @@ async def _turn(
     actor_user_id: str | None = None,
 ) -> None:
     """`author_email`: a collaborator's turn (their email is kept on their message);
-    `actor_user_id`: that collaborator (their turn counts toward the helper allowance)."""
+    `actor_user_id`: that collaborator (their turn counts toward the helper allowance).
+    Refused while a personal token's turn of the project is queued or running."""
+    if await turns.token_turn_open(scope.db, project.id):
+        raise HTTPException(status_code=409, detail=turns.BUSY)
     try:
         await run_turn(
             request.app,

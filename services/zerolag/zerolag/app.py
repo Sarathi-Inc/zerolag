@@ -21,6 +21,7 @@ from zerolag.autonomy.routes import account_router as notices_router
 from zerolag.autonomy.routes import router as autonomy_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
+from zerolag.builder import turns as builder_turns
 from zerolag.builder.capabilities import router as capabilities_router
 from zerolag.builder.routes import router as projects_router
 from zerolag.config import Settings
@@ -84,6 +85,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         log.exception("could not mark interrupted builds as failed")
     try:
+        await builder_turns.recover(app)  # a token's turn cut off by a restart ends failed
+    except Exception:
+        log.exception("could not mark interrupted builder turns as failed")
+    try:
         await recover_team_builds(app)  # after the builds: a team build resumes on retry
     except Exception:
         log.exception("could not mark interrupted team builds as failed")
@@ -146,6 +151,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await improve_run.stop_all()  # before builds: a run awaits its candidate build
                 await pools.stop_all()  # each records the restart and frees its run slot
                 await rebuild_check.stop_all()  # each goes back to pending
+                await builder_turns.stop_all()  # each ends failed at the next start
                 await stop_builds()
                 await stop_jobs(app)
             finally:

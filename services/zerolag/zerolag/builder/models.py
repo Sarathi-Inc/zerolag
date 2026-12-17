@@ -105,3 +105,35 @@ class PrdVersion(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # "collaborator" when a collaborator's builder turn submitted it ("owner" or None: the owner)
     submitted_by: Mapped[str | None] = mapped_column(String, default=None)
+
+
+class BuilderTurn(Base):
+    """A builder turn a personal token started, run in the background (the Studio's turns run
+    in the request). `input_json` is the message, sealed; `messages_before` and `plan_before`
+    mark where the turn began, so its reply, question and plan can be read back."""
+
+    __tablename__ = "builder_turns"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued','running','done','failed')", name="ck_builder_turns_status"
+        ),
+        UniqueConstraint("token_id", "idempotency_key", name="uq_builder_turns_token_id_idem"),
+        Index("ix_builder_turns_project_id_status", "project_id", "status"),
+        Index("ix_builder_turns_token_id_created_at", "token_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("btn"))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    token_id: Mapped[str | None] = mapped_column(
+        ForeignKey("personal_tokens.id", ondelete="SET NULL"), default=None
+    )
+    status: Mapped[str] = mapped_column(String, default="queued")
+    input_json: Mapped[str] = mapped_column(String)
+    idempotency_key: Mapped[str | None] = mapped_column(String, default=None)
+    messages_before: Mapped[int] = mapped_column(Integer, default=0)
+    plan_before: Mapped[int | None] = mapped_column(Integer, default=None)
+    error: Mapped[str | None] = mapped_column(String, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

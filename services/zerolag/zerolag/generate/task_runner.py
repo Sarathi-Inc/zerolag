@@ -80,6 +80,7 @@ async def run_task_cases(
     project_id: str | None = None,
     tools: Sequence[str] = (),
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> list[CaseResult]:
     """Start the agent from `files` as a process, check /health (then call `on_started`),
     run every case as a task (a failure is rerun once; passing then marks it flaky) and
@@ -101,6 +102,7 @@ async def run_task_cases(
             max_tool_calls=plan.limits.tool_calls,
             long_running=True,
             actor_user_id=actor_user_id,
+            personal_token_id=personal_token_id,
         )
         relay = GatewayRelay(app)
         relay_url = await relay.start()

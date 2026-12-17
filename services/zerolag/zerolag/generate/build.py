@@ -288,6 +288,7 @@ async def start_build(
     keep_status: bool = False,
     actor_user_id: str | None = None,
     spawn: bool = True,
+    personal_token_id: str | None = None,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
@@ -297,7 +298,8 @@ async def start_build(
     whose build's spend counts toward the agent's helper allowance. With `keep_status` (a change to a
     built agent) the project keeps its status, so the live version stays usable while the
     change builds. With `spawn` False the caller runs the build itself: it must await
-    `run_build` for the returned build at once (a team build does, member by member)."""
+    `run_build` for the returned build at once (a team build does, member by member).
+    `personal_token_id`: the personal token that started it (its model tokens carry it)."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -326,7 +328,10 @@ async def start_build(
     if not spawn:
         return build
     args = (app, project.id, build.id) if slots is None else (app, project.id, build.id, slots)
-    task = asyncio.create_task(run_build(*args, actor=actor, actor_user_id=actor_user_id))
+    kw: dict[str, Any] = {"actor": actor, "actor_user_id": actor_user_id}
+    if personal_token_id is not None:  # passed only when set
+        kw["personal_token_id"] = personal_token_id
+    task = asyncio.create_task(run_build(*args, **kw))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return build
@@ -447,6 +452,8 @@ class _State:
     learned_rules: str = ""  # the live version's learned rules, kept by a plan build
     # The collaborator who started the build: its spend counts toward the helper allowance.
     actor_user_id: str | None = None
+    # The personal token that started the build: its model tokens carry it.
+    personal_token_id: str | None = None
 
     def set(self, index: int, status: str) -> None:
         self.stages = copy.deepcopy(self.stages)
@@ -474,6 +481,7 @@ async def run_build(
     candidate: bool = False,
     actor: str = "owner",
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> None:
     """The background build. Never raises (except cancellation, after recording it). A
     candidate stores its files and outcome only: no version, no project status. `actor` is
@@ -484,6 +492,7 @@ async def run_build(
     try:
         state = await _load(app, project_id, build_id)
         state.actor_user_id = actor_user_id
+        state.personal_token_id = personal_token_id
         async with asyncio.timeout(build_timeout(state.prd.template)) as deadline:
             if slots is None:
                 await _generate(app, state)
@@ -741,6 +750,7 @@ async def _generate(app: FastAPI, state: _State) -> None:
                 long_running=state.prd.template == "task",
                 agent_id=state.project_id if state.actor_user_id is not None else None,
                 actor_user_id=state.actor_user_id,
+                personal_token_id=state.personal_token_id,
             ) as client,
         ):
             for _ in range(MAX_CALLS):
@@ -934,6 +944,9 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         await _save(app, state)
 
     run = run_task_cases if never_employee(state.prd.template) == "task" else run_cases
+    token_kw: dict[str, Any] = {}
+    if state.personal_token_id is not None:  # passed only when set
+        token_kw["personal_token_id"] = state.personal_token_id
     try:
         results = await run(
             app,
@@ -945,6 +958,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
             project_id=state.project_id,
             tools=list(state.prd.tools),
             actor_user_id=state.actor_user_id,
+            **token_kw,
         )
     except StartFailed as e:
         state.set(START, "failed")
