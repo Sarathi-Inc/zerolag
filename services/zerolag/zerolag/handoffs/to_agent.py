@@ -21,6 +21,7 @@ than `chain.MIN_START_USD` left for hand-offs; what it spent counts once it retu
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -42,7 +43,8 @@ NO_ANSWER = "it didn't answer"
 UNREADABLE = "its answer couldn't be read"
 RUN_FAILED = "its run failed"
 ANSWER_MAX = 64 * 1024  # characters of an answer passed on
-RUN_ID_MAX = 128  # the agent's run id, kept for a send-back's feedback
+# The agent's run id, kept for a send-back's feedback: as a rating's run id (`feedback.routes`).
+RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def _now() -> datetime:
@@ -78,7 +80,7 @@ def _answer(
     if not isinstance(output, str):
         return None, UNREADABLE, None
     run_id = body.get("run_id")
-    run_id = run_id[:RUN_ID_MAX] if isinstance(run_id, str) and run_id else None
+    run_id = run_id if isinstance(run_id, str) and RUN_ID.fullmatch(run_id) else None
     return output[:ANSWER_MAX], None, run_id
 
 

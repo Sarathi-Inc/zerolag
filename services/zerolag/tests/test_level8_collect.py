@@ -462,3 +462,59 @@ async def test_a_collaborators_test_and_declined_cards_stay_out_of_the_owners_jo
             )
         await s.commit()
         assert await collect.refused_in(s, mine) == 1
+
+
+# --- Level 9 plan 3: a send-back counts like a caller's thumbs-down -----------------------------
+
+
+async def _sent_back(app, fleet) -> str:
+    """Runs r0 (rated down by a send-back) and r1 (fine) of version 2."""
+    pid, oid, _fake = await _agent(app, fleet)
+    async with app.state.sessionmaker() as s:
+        for n in range(2):
+            s.add(
+                AgentRun(
+                    project_id=pid,
+                    run_id=f"r{n}",
+                    version_number=2,
+                    created_at=NOW - timedelta(hours=n + 1),
+                )
+            )
+        s.add(
+            FeedbackItem(
+                project_id=pid,
+                owner_id=oid,
+                source="handoff",
+                origin="handoff",
+                run_id="r0",
+                rating="down",
+                content_ciphertext="x",
+            )
+        )
+        await s.commit()
+    return pid
+
+
+async def test_window_stats_count_send_backs(app, fleet):
+    pid = await _sent_back(app, fleet)
+    async with app.state.sessionmaker() as s:
+        assert (await collect.window_stats(s, pid, 2, None, None)).thumbs_down == 1
+
+
+async def test_rollback_bad_runs_include_send_backs(app, fleet):
+    from types import SimpleNamespace
+
+    from zerolag.autonomy import watch
+
+    pid = await _sent_back(app, fleet)
+    window = SimpleNamespace(project_id=pid, version_number=2, started_at=T0)
+    async with app.state.sessionmaker() as s:
+        assert await watch._bad_runs(s, window) == ["r0"]
+
+
+async def test_drift_bad_runs_include_send_backs(app, fleet):
+    from zerolag.autonomy import loop
+
+    pid = await _sent_back(app, fleet)
+    async with app.state.sessionmaker() as s:
+        assert await loop._bad_runs(s, pid, 2, NOW) == ["r0"]

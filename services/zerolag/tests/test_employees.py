@@ -1003,13 +1003,46 @@ async def test_runs_mark_handoff_runs(app):
         db.add(row)
         await db.flush()
         db.add(job(thread.id, writer, "employee", handoff_id=row.id, status="done"))
+        # a caller deleted since (its name from the title), and a hand-off row deleted since
+        gone_thread = AssistantThread(
+            owner_id=owner.id, agent_id=writer, handoff=True, title="Asked by Old sales: Check it"
+        )
+        no_row_thread = AssistantThread(
+            owner_id=owner.id, agent_id=writer, handoff=True, title="Asked by Sales: Send it"
+        )
+        db.add_all([gone_thread, no_row_thread])
+        await db.flush()
+        gone = Handoff(
+            owner_id=owner.id,
+            root_job_id=root.id,
+            caller_job_id=root.id,
+            caller_seq=2,
+            caller_agent_id="prj_deleted",
+            callee_project_id=writer,
+            callee_kind="employee",
+            depth=2,
+            chain=[delegate, "prj_deleted", writer],
+            thread_id=gone_thread.id,
+            status="done",
+            input_json="x",
+        )
+        db.add(gone)
+        await db.flush()
+        db.add(job(gone_thread.id, writer, "employee", handoff_id=gone.id, status="done"))
+        db.add(job(no_row_thread.id, writer, "employee", status="done"))
         await db.commit()
         root_id, thread_id = root.id, thread.id
+        gone_id, no_row_id = gone_thread.id, no_row_thread.id
     try:
         runs = (await c.get(f"/api/employees/{employee_id}")).json()["runs"]
     finally:
         await c.aclose()
-    (run,) = runs
+    by_thread = {r["thread_id"]: r for r in runs}
+    assert by_thread[gone_id]["handoff"] == {"from": "Old sales", "root_job_id": root_id}
+    assert by_thread[gone_id]["title"] == "Check it"
+    assert by_thread[no_row_id]["handoff"] == {"from": "Sales", "root_job_id": None}
+    assert by_thread[no_row_id]["routine_name"] == "Asked by Sales"
+    run = by_thread[thread_id]
     assert run["handoff"] == {"from": "Delegate", "root_job_id": root_id}
     assert run["title"] == "Write the weekly summary"
     assert run["routine_name"] == "Asked by Delegate"

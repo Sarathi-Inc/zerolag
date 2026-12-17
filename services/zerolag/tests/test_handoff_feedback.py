@@ -1,6 +1,8 @@
 """Level 9 plan 3, Task 1: a sent-back hand-off is feedback for its member (`source="handoff"`),
 at most one item per sent-back hand-off, and Level 8 always asks about what it taught."""
 
+import contextvars
+
 import httpx
 import pytest
 from cryptography.fernet import Fernet
@@ -46,14 +48,14 @@ class FakeTarget:
 @pytest.fixture
 def deployed_agent(app, monkeypatch):
     """Every deployed agent answers with a fresh run id each call."""
-    state = {"calls": 0}
+    state: dict = {"calls": 0, "run_id": None}
 
     async def handler(request: httpx.Request) -> httpx.Response:
         state["calls"] += 1
         return httpx.Response(
             200,
             json={
-                "run_id": f"run_{state['calls']}",
+                "run_id": state["run_id"] or f"run_{state['calls']}",
                 "status": "succeeded",
                 "output": f"Dear Sir, draft {state['calls']}.",
             },
@@ -211,3 +213,45 @@ async def test_handoff_feedback_always_asks(app, deployed_agent):
             update(FeedbackItem).where(FeedbackItem.id == item.id).values(source="owner")
         )
         assert await decide.ask_reason(db, row, None) is None
+
+
+async def test_agent_run_id_must_be_plain(app, deployed_agent, sorted_items):
+    """A run id that isn't a plain id isn't kept, and its send-back records no item."""
+    owner_id, _sales, _writer, _drafter = await _world(app)
+    deployed_agent["run_id"] = "../runs/1?x=<b>"
+    ctx = await _delegate_ctx(app, owner_id)
+    tool = _tool((await ask.ask_tools(ctx))[0], "Drafter")
+    first = (await tool.run(ctx, {"request": "Draft it."})).result
+    async with app.state.sessionmaker() as db:
+        row = await db.get(Handoff, first["handoff_id"])
+        assert jobs.unseal(row.result_json, app.state.settings) == {"text": "Dear Sir, draft 1."}
+    again = await tool.run(
+        ctx,
+        {
+            "request": "Draft it.",
+            "send_back": {"handoff_id": first["handoff_id"], "what_to_fix": FIX},
+        },
+    )
+    assert again.result["ok"] is True  # the send-back itself goes ahead
+    assert await _items(app) == [] and sorted_items == []
+
+
+STEP = contextvars.ContextVar("step", default=None)
+
+
+async def test_sorter_starts_outside_the_calling_context(app, deployed_agent, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(sorter, "start", lambda app, item_id: seen.append(STEP.get()) or True)
+    owner_id, _sales, _writer, _drafter = await _world(app)
+    ctx = await _delegate_ctx(app, owner_id)
+    tool = _tool((await ask.ask_tools(ctx))[0], "Drafter")
+    first = (await tool.run(ctx, {"request": "Draft it."})).result
+    STEP.set("the ask tool's step")
+    await tool.run(
+        ctx,
+        {
+            "request": "Draft it.",
+            "send_back": {"handoff_id": first["handoff_id"], "what_to_fix": FIX},
+        },
+    )
+    assert seen == [None]

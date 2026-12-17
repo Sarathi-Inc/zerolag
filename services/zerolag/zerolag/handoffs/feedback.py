@@ -10,6 +10,7 @@ The run is the member's: an AI employee's hand-off job, or the deployed agent's 
 (kept in the hand-off's sealed result).
 """
 
+import contextvars
 import logging
 from typing import Any
 
@@ -22,6 +23,7 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import feedback as employee_feedback
 from zerolag.feedback import sorter, store
 from zerolag.feedback.models import FeedbackItem
+from zerolag.handoffs import to_agent
 from zerolag.handoffs.models import Handoff
 
 log = logging.getLogger(__name__)
@@ -29,13 +31,12 @@ log = logging.getLogger(__name__)
 SOURCE = "handoff"
 
 
-def _run_id(handoff: Handoff, result: dict) -> str:
-    if handoff.callee_kind == "employee" and handoff.job_id:
+def _run_id(handoff: Handoff, result: dict) -> str | None:
+    """The member's run, or None when it isn't known (no item is recorded then)."""
+    if handoff.callee_kind == "employee":
         return handoff.job_id
     run_id = result.get("run_id")
-    if isinstance(run_id, str) and run_id:
-        return run_id
-    return handoff.id  # an agent's answer from before run ids were kept
+    return run_id if isinstance(run_id, str) and to_agent.RUN_ID.fullmatch(run_id) else None
 
 
 async def _recorded(app: Any, handoff: Handoff) -> list:
@@ -59,8 +60,11 @@ async def record_send_back(app: Any, db: Any, handoff: Handoff, what_to_fix: str
     settings = app.state.settings
     if await db.scalar(select(FeedbackItem.id).where(FeedbackItem.handoff_id == handoff.id)):
         return None
-    given = jobs.unseal(handoff.input_json, settings) or {}
     result = (jobs.unseal(handoff.result_json, settings) or {}) if handoff.result_json else {}
+    run_id = _run_id(handoff, result)
+    if run_id is None:
+        return None
+    given = jobs.unseal(handoff.input_json, settings) or {}
     content: dict[str, Any] = {
         "correction": what_to_fix,
         "input": str(given.get("request") or ""),
@@ -91,7 +95,7 @@ async def record_send_back(app: Any, db: Any, handoff: Handoff, what_to_fix: str
         owner_id=handoff.owner_id,
         source=SOURCE,
         origin=SOURCE,
-        run_id=_run_id(handoff, result),
+        run_id=run_id,
         rating="down",
         content_ciphertext=sealed,
         handoff_id=handoff.id,
@@ -104,5 +108,6 @@ async def record_send_back(app: Any, db: Any, handoff: Handoff, what_to_fix: str
         return None
     item_id = item.id
     await db.commit()
-    sorter.start(app, item_id)
+    # Started in a clean context: this runs inside the ask tool's step.
+    contextvars.Context().run(sorter.start, app, item_id)
     return item_id

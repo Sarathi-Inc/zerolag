@@ -75,15 +75,35 @@ async def _put(c, lead: str, ids: list[str]) -> None:
     await pools.wait_idle()
 
 
+PLAIN_CORE = {
+    "input": "What's on my calendar today?",
+    "checks": [{"kind": "judge", "rubric": "Lists today's meetings."}],
+}
+
+
+async def _with_core(app, owner_id: str, lead: str) -> None:
+    """A Core test that asks nobody (its pools were written before it led anyone)."""
+    from zerolag.builder.models import Project
+    from zerolag.versions import store as versions_store
+
+    async with app.state.sessionmaker() as db:
+        project = await db.get(Project, lead)
+        await versions_store.add_saved_case(
+            db, app.state.settings, project, owner_id, "generated", PLAIN_CORE, None, "core"
+        )
+        await db.commit()
+
+
 async def test_can_ask_change_tops_up_once(app, writes):
-    c, _owner, lead, a, b = await _lead(app)
+    c, owner, lead, a, b = await _lead(app)
+    await _with_core(app, owner.id, lead)
     try:
         await _put(c, lead, [a])
         assert writes == [{"project_id": lead, "pool": "core", "n": 1, "ask": pools.HANDOFF_ASK}]
-        (case,) = await _core(app, lead)
-        assert pools.asks_a_member(case)
+        plain, case = await _core(app, lead)
+        assert pools.asks_a_member(case) and not pools.asks_a_member(plain)
         await _put(c, lead, [a, b])  # changed again: it already has a hand-off test
-        assert len(writes) == 1 and len(await _core(app, lead)) == 1
+        assert len(writes) == 1 and len(await _core(app, lead)) == 2
     finally:
         await c.aclose()
     assert "lead to send it back" in pools.HANDOFF_ASK
@@ -96,6 +116,7 @@ async def test_can_ask_change_tops_up_once(app, writes):
 
 async def test_no_top_up_when_list_unchanged_or_off(app, writes):
     c, owner, lead, a, b = await _lead(app)
+    await _with_core(app, owner.id, lead)
     try:
         await _put(c, lead, [])  # unchanged (empty)
         async with app.state.sessionmaker() as db:
@@ -120,6 +141,22 @@ async def test_no_top_up_when_list_unchanged_or_off(app, writes):
             row.mode = "earned"
             await db.commit()
         await _put(c, lead, [])  # nobody to ask
-        assert writes == [] and await _core(app, lead) == []
+        assert writes == [] and len(await _core(app, lead)) == 1
     finally:
         await c.aclose()
+
+
+async def test_no_core_tests_writes_full_pools(app, writes, monkeypatch):
+    """A lead with no saved tests gets its full pools written, not one hand-off case."""
+    full: list[str] = []
+
+    async def generate(app_, project_id, owner_id):
+        full.append(project_id)
+
+    monkeypatch.setattr(pools, "generate_pools", generate)
+    c, _owner, lead, a, _b = await _lead(app)
+    try:
+        await _put(c, lead, [a])
+    finally:
+        await c.aclose()
+    assert full == [lead] and writes == [] and await _core(app, lead) == []

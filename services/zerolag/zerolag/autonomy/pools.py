@@ -501,7 +501,7 @@ def asks_a_member(case: dict[str, Any]) -> bool:
 def top_up_handoff_case(app: Any, project_id: str, owner_id: str) -> None:
     """The owner changed an AI employee's Can ask list: in the background, when it now has
     someone to ask and no Core test that records a member's answer, write one Core test whose
-    member answer is wrong (kept only if it catches a broken agent), as `after_plan_version`
+    member answer is wrong (with no Core tests at all, its full pools instead) (kept only if it catches a broken agent), as `after_plan_version`
     writes pools: not with self-improvement off, and only when the agent's run slot is free.
     Never raises."""
     if not app.state.settings.pools_on_plan:
@@ -530,8 +530,14 @@ async def _top_up(app: Any, project_id: str, owner_id: str) -> None:
             return
         if any(r.pool == "core" and asks_a_member(c) for r, c in zip(rows, existing, strict=True)):
             return
+        no_core = not any(r.pool == "core" for r in rows)
     except Exception:
         log.exception("could not check whether project %s needs a hand-off test", project_id)
+        return
+    if no_core:
+        # No Core tests yet: write its full pools (a lead's Core ask includes a wrong member
+        # answer), never one case that would stop them being written.
+        await generate_pools(app, project_id, owner_id)
         return
     if not runs.reserve(project_id):
         return  # another run holds the slot; the next change tries again

@@ -369,7 +369,7 @@ async def window_stats(
         .where(
             *where,
             FeedbackItem.rating == "down",
-            FeedbackItem.source.in_(("owner", "caller")),
+            FeedbackItem.source.in_(("owner", "caller", "handoff")),
         )
     )
     return Stats(

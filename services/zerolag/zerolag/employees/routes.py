@@ -70,8 +70,11 @@ def _handoff_title(title: str | None, caller: str) -> str:
     return title.removeprefix(ASKED_PREFIX).partition(": ")[2]
 
 
-async def _asked_by(db: Any, owner_id: str, handoff_ids: list[str]) -> dict[str, tuple[str, str]]:
-    """Each hand-off's caller name and root job id."""
+async def _asked_by(
+    db: Any, owner_id: str, handoff_ids: list[str]
+) -> dict[str, tuple[str | None, str]]:
+    """Each hand-off's caller name (None when the caller was deleted since) and root job id."""
+    from zerolag.builder.models import Project
     from zerolag.handoffs import members
     from zerolag.handoffs.models import Handoff
 
@@ -84,11 +87,17 @@ async def _asked_by(db: Any, owner_id: str, handoff_ids: list[str]) -> dict[str,
             )
         )
     ).all()
-    names: dict[str, str] = {}
+    callers = {caller for _hid, caller, _root in rows}
+    alive = set(
+        await db.scalars(
+            select(Project.id).where(Project.id.in_(callers), Project.owner_id == owner_id)
+        )
+    )
+    names: dict[str, str | None] = {}
     out = {}
     for hid, caller, root in rows:
         if caller not in names:
-            names[caller] = await members.name_of(db, owner_id, caller)
+            names[caller] = await members.name_of(db, owner_id, caller) if caller in alive else None
         out[hid] = (names[caller], root)
     return out
 
@@ -351,7 +360,8 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
             caller = caller or _caller_in_title(title) or "An agent"
             run["routine_name"] = f"Asked by {caller}"
             run["title"] = _handoff_title(title, caller)
-            run["handoff"] = {"from": caller, "root_job_id": root_job_id or job.id}
+            # no hand-off row (deleted since): no task to trace
+            run["handoff"] = {"from": caller, "root_job_id": root_job_id}
         if job.error:
             run["error"] = job.error
         runs.append(run)
