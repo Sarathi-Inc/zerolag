@@ -48,13 +48,6 @@ class Member:
     ready: bool  # an active employee, or a deployed chat or io agent
 
 
-def _employee_job(plan: dict) -> str:
-    role = (plan.get("employee") or {}).get("role") or {}
-    goals = role.get("goals")
-    first = goals[0] if isinstance(goals, list) and goals else role.get("instructions", "")
-    return str(first or "")
-
-
 async def _employee_member(db: AsyncSession, employee: Employee, title: str) -> Member:
     data = await db.scalar(
         select(PrdVersion.data).where(
@@ -66,7 +59,7 @@ async def _employee_member(db: AsyncSession, employee: Employee, title: str) -> 
         employee.project_id,
         await employee_name(db, employee) or title,
         "employee",
-        _employee_job(data if isinstance(data, dict) else {}),
+        str((data if isinstance(data, dict) else {}).get("job") or ""),
         employee.status == "active",
     )
 
@@ -91,6 +84,14 @@ async def _agent_member(db: AsyncSession, project: Project) -> Member | None:
     )
 
 
+async def _member_from(db: AsyncSession, project: Project) -> Member | None:
+    """The (already loaded, owner-visible) project as a member, or None when it can't be one."""
+    employee = await db.scalar(select(Employee).where(Employee.project_id == project.id))
+    if employee is not None:
+        return await _employee_member(db, employee, project.title)
+    return await _agent_member(db, project)
+
+
 async def _member_of(db: AsyncSession, owner_id: str, project_id: str) -> Member | None:
     """The owner's project as a member, or None when it can't be one."""
     project = await db.scalar(
@@ -98,12 +99,7 @@ async def _member_of(db: AsyncSession, owner_id: str, project_id: str) -> Member
             Project.id == project_id, Project.owner_id == owner_id, Project.owner_visible()
         )
     )
-    if project is None:
-        return None
-    employee = await db.scalar(select(Employee).where(Employee.project_id == project.id))
-    if employee is not None:
-        return await _employee_member(db, employee, project.title)
-    return await _agent_member(db, project)
+    return None if project is None else await _member_from(db, project)
 
 
 async def _all_members(db: AsyncSession, owner_id: str, exclude: str | None = None) -> list[Member]:
@@ -116,7 +112,7 @@ async def _all_members(db: AsyncSession, owner_id: str, exclude: str | None = No
     for project in rows:
         if project.id == exclude:
             continue
-        member = await _member_of(db, owner_id, project.id)
+        member = await _member_from(db, project)
         if member is not None:
             found.append(member)
     return found
@@ -165,7 +161,9 @@ async def set_can_ask(
     for pid in member_ids:
         if await _member_of(db, owner_id, pid) is None:
             task = await db.scalar(
-                select(Project.id).where(Project.id == pid, Project.owner_id == owner_id)
+                select(Project.id).where(
+                    Project.id == pid, Project.owner_id == owner_id, Project.owner_visible()
+                )
             )
             if task is not None and await _is_task_agent(db, pid):
                 raise CanAskError(TASK_AGENT)

@@ -33,7 +33,7 @@ async def _employee(db, owner, title="Emp", status="active") -> str:
             project_id=project.id,
             owner_id=owner.id,
             version=1,
-            data={"template": "employee", "employee": _plan()},
+            data={"template": "employee", "job": f"{title} job", "employee": _plan()},
         )
     )
     await db.flush()
@@ -72,7 +72,7 @@ async def test_delegate_members_are_owned_ready_and_typed(app):
         assert [found[p].ready for p in (e1, e2, chat, io)] == [True, False, True, False]
         assert found[chat].kind == "agent" and found[chat].job == "C job"
         assert found[chat].name == "C name"
-        assert found[e1].kind == "employee" and found[e1].job == "Keep the inbox short"
+        assert found[e1].kind == "employee" and found[e1].job == "E1 job"
 
 
 async def test_employee_members_follow_list_order(app):
@@ -190,7 +190,9 @@ async def test_put_commits_before_response(app):
             project_id = await db.scalar(
                 select(Employee.project_id).where(Employee.id == employee_id)
             )
-            owner = await db.get(User, await db.scalar(select(Employee.owner_id)))
+            owner = await db.get(
+                User, await db.scalar(select(Employee.owner_id).where(Employee.id == employee_id))
+            )
             agent = await _agent(db, owner)
             await db.commit()
         url = f"/api/employees/{project_id}/can-ask"

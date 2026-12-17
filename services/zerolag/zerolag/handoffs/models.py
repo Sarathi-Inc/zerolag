@@ -85,6 +85,7 @@ class CanAsk(Base):
     """One agent an AI employee may hand work to (the owner's setting, beside the employee)."""
 
     __tablename__ = "employee_can_ask"
+    __table_args__ = (Index("ix_employee_can_ask_member_project_id", "member_project_id"),)
 
     employee_project_id: Mapped[str] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True

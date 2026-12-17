@@ -87,6 +87,10 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
 
+    op.create_index(
+        "ix_employee_can_ask_member_project_id", "employee_can_ask", ["member_project_id"]
+    )
+
     op.add_column("assistant_jobs", sa.Column("handoff_id", sa.String()))
     op.create_foreign_key(
         "fk_assistant_jobs_handoff",
@@ -110,6 +114,7 @@ def downgrade() -> None:
     op.drop_index("ix_assistant_jobs_handoff_id", table_name="assistant_jobs")
     op.drop_constraint("fk_assistant_jobs_handoff", "assistant_jobs", type_="foreignkey")
     op.drop_column("assistant_jobs", "handoff_id")
+    op.drop_index("ix_employee_can_ask_member_project_id", table_name="employee_can_ask")
     op.drop_table("employee_can_ask")
     op.drop_index("ix_handoffs_job_id", table_name="handoffs")
     op.drop_index("ix_handoffs_owner_id_status", table_name="handoffs")
