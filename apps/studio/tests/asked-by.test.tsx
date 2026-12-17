@@ -80,6 +80,8 @@ describe("the chain on an approval card", () => {
   const line = (chain: string[] | null | undefined) => renderToStaticMarkup(createElement(ChainLine, { approval: { chain } }));
   it("shows who asked whom when a hand-off led here", () => {
     expect(line(["Delegate", "Lead", "Writer"])).toContain("Asked by Delegate → Lead → Writer");
+    // long names wrap on a compact card
+    expect(line(["Delegate", "Lead"])).toContain("break-words");
   });
   it("shows nothing for one name or none", () => {
     expect(line(["Lead"])).toBe("");

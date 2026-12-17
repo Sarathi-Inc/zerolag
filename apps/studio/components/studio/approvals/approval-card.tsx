@@ -170,7 +170,7 @@ export function RequestedBy({ approval }: { approval: Pick<Approval, "requestedB
 /** The hand-off chain that led here ("Asked by A → B → C"); nothing without one. */
 export function ChainLine({ approval }: { approval: Pick<Approval, "chain"> }) {
   const line = chainLine(approval.chain);
-  return line ? <p className="mt-0.5 text-xs text-muted">{line}</p> : null;
+  return line ? <p className="mt-0.5 text-xs break-words text-muted">{line}</p> : null;
 }
 
 /** One approval: what will happen (app, action, exact details) first, the agent's own words second. */

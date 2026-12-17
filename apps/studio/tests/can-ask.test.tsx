@@ -12,8 +12,13 @@ import {
   CAN_ASK_EMPTY,
   CAN_ASK_LEAD_NOTE,
   CAN_ASK_MAX,
+  CAN_ASK_LOAD_ERROR,
+  OPTIONS_LOAD_ERROR,
   afterSave,
   canAskView,
+  closesPicker,
+  collaboratorShown,
+  showCanAsk,
   loadCanAsk,
   pickable,
   saveCanAsk,
@@ -41,6 +46,8 @@ const state = (over: Partial<CanAskViewState> = {}): CanAskViewState => ({
   picking: false,
   busy: false,
   error: null,
+  loadError: null,
+  optionsError: false,
   isLead: false,
   canEdit: true,
   ...over,
@@ -130,5 +137,63 @@ describe("Can ask", () => {
     vi.mocked(getCanAsk).mockResolvedValueOnce([research]);
     vi.mocked(getCanAskOptions).mockResolvedValueOnce([research, writer]);
     expect(await loadCanAsk("prj_1", true, [])).toEqual({ members: [research], options: [research, writer] });
+  });
+
+  it("keeps the picker still while a save is on its way", () => {
+    const out = html(state({ picking: true, busy: true }));
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Add Idle agent"|<button[^>]*aria-label="Add Idle agent"[^>]*disabled=""/);
+    expect(html(state({ picking: true }))).not.toMatch(/aria-label="Add Idle agent"[^>]*disabled=""/);
+  });
+
+  it("offers to try again when the agents to add couldn't load", async () => {
+    vi.mocked(getCanAsk).mockResolvedValueOnce([research]);
+    vi.mocked(getCanAskOptions).mockRejectedValueOnce(new Error("down"));
+    expect(await loadCanAsk("prj_1", true, [])).toEqual({ members: [research], options: null, optionsError: true });
+    const out = html(state({ picking: true, options: null, optionsError: true }));
+    expect(out).toContain(esc(OPTIONS_LOAD_ERROR));
+    expect(out).toContain("Try again");
+    expect(out).not.toContain("No other agents to add");
+  });
+
+  it("says the list couldn't load instead of claiming it is empty", () => {
+    const out = html(state({ members: [], selection: [], loadError: CAN_ASK_LOAD_ERROR }));
+    expect(out).toContain(esc(CAN_ASK_LOAD_ERROR));
+    expect(out).not.toContain(esc(CAN_ASK_EMPTY));
+    expect(out).not.toContain("Add");
+  });
+
+  it("closes on Escape", () => {
+    expect(closesPicker("Escape")).toBe(true);
+    expect(closesPicker("Enter")).toBe(false);
+  });
+
+  it("shows a collaborator the block only for a team lead", () => {
+    expect(showCanAsk(false, false)).toBe(true);
+    expect(showCanAsk(false, true)).toBe(true);
+    expect(showCanAsk(true, true)).toBe(true);
+    expect(showCanAsk(true, false)).toBe(false);
+  });
+
+  it("leaves out a collaborator's team members that aren't built yet", () => {
+    const view = (over: object) => ({
+      role: "Finds sources",
+      why: "",
+      new: false,
+      agentId: "prj_r",
+      name: "Research agent",
+      template: "chat" as const,
+      found: true,
+      ready: true,
+      plan: null,
+      ...over,
+    });
+    const got = collaboratorShown([
+      view({}),
+      view({ new: true, ready: false, agentId: "prj_new", name: "Planned writer" }),
+      view({ new: true, ready: true, agentId: "prj_built", name: "Built writer", template: "employee" }),
+      view({ found: false, agentId: "prj_gone", name: "Gone" }),
+    ]);
+    expect(got.map((m) => m.name)).toEqual(["Research agent", "Built writer"]);
+    expect(got[1]).toMatchObject({ project_id: "prj_built", kind: "employee", job: "Finds sources", ready: true });
   });
 });

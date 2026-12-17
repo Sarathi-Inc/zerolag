@@ -7,11 +7,29 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { getChanges, type EmployeePlan, type ProjectAgent } from "@/lib/data";
 import { actionName, appName } from "@/lib/approvals";
-import { listConnections, statusChip, type Connection } from "@/lib/connections";
-import { pauseEmployee, resumeEmployee, routineWhen, type EmployeeSummary } from "@/lib/employees";
-import { useEmployee, useIsCollaborator, useProject, useRefreshAgent } from "@/components/studio/agent-context";
+import {
+  listConnections,
+  statusChip,
+  type Connection,
+} from "@/lib/connections";
+import {
+  pauseEmployee,
+  resumeEmployee,
+  routineWhen,
+  type EmployeeSummary,
+} from "@/lib/employees";
+import {
+  useEmployee,
+  useIsCollaborator,
+  useProject,
+  useRefreshAgent,
+} from "@/components/studio/agent-context";
 import { changeLabel } from "@/components/studio/employee/employee-header";
-import { CanAsk } from "@/components/studio/employee/can-ask";
+import {
+  CanAsk,
+  collaboratorShown,
+  showCanAsk,
+} from "@/components/studio/employee/can-ask";
 import { OutsideAccessSection } from "@/components/studio/employee/outside-access";
 import { Routines } from "@/components/studio/employee/routines";
 import { StatusChip } from "@/components/studio/status-chip";
@@ -40,7 +58,10 @@ function Block({
   return (
     <section
       aria-labelledby={id}
-      className={cn("flex min-w-0 flex-col gap-3 rounded-card border border-border bg-surface p-5", wide && "lg:col-span-2")}
+      className={cn(
+        "flex min-w-0 flex-col gap-3 rounded-card border border-border bg-surface p-5",
+        wide && "lg:col-span-2",
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id={id} className="text-[17px] font-semibold text-text">
@@ -56,7 +77,8 @@ function Block({
 
 /** What an app lets the employee do, in words: every action, or the named ones. */
 export function appActions(app: EmployeePlan["apps"][number]): string {
-  if (!app.actions || app.actions.length === 0) return "Any action. Risky ones wait for your approval.";
+  if (!app.actions || app.actions.length === 0)
+    return "Any action. Risky ones wait for your approval.";
   return app.actions.map(actionName).join(", ");
 }
 
@@ -69,18 +91,28 @@ export function rulesList(text: string | null | undefined): string[] {
 }
 
 /** A sign-in that no longer works: it links to Connections, where it is reconnected. */
-export const isBroken = (c: Pick<Connection, "status">) => c.status === "expired" || c.status === "error";
+export const isBroken = (c: Pick<Connection, "status">) =>
+  c.status === "expired" || c.status === "error";
 
 /** What a collaborator reads in place of the routines' controls. */
-export const ROUTINES_OWNER_ONLY = "Only the owner can turn routines on or run them.";
+export const ROUTINES_OWNER_ONLY =
+  "Only the owner can turn routines on or run them.";
 
 /** A collaborator's read-only list of the plan's routines. */
 function PlanRoutines({ plan }: { plan: EmployeePlan }) {
-  if (plan.routines.length === 0) return <p className="text-muted">No routines: it works when it is asked in the chat.</p>;
+  if (plan.routines.length === 0)
+    return (
+      <p className="text-muted">
+        No routines: it works when it is asked in the chat.
+      </p>
+    );
   return (
     <ul aria-label="Routines" className="flex flex-col divide-y divide-border">
       {plan.routines.map((r) => (
-        <li key={r.key} className="flex flex-col gap-0.5 py-3 first:pt-0 last:pb-0">
+        <li
+          key={r.key}
+          className="flex flex-col gap-0.5 py-3 first:pt-0 last:pb-0"
+        >
           <span className="font-medium">{r.name}</span>
           <span className="text-[14px] text-muted">{routineWhen(r)}</span>
         </li>
@@ -93,19 +125,35 @@ export const NO_RULES =
   "No learned rules yet. When you correct it in Work, the correction becomes a saved test, and after a few it proposes rules for you to approve.";
 
 /** The connected accounts and whether app connections are set up at all; null while loading. */
-export type Accounts = { configured: boolean; connections: Connection[] } | null;
+export type Accounts = {
+  configured: boolean;
+  connections: Connection[];
+} | null;
 
 /** The rules it follows now and the version they come from; null while loading. */
-export type CurrentRules = { text: string | null; version: number | null } | null;
+export type CurrentRules = {
+  text: string | null;
+  version: number | null;
+} | null;
 
-function AppAccounts({ plan, accounts }: { plan: EmployeePlan; accounts: Accounts }) {
-  if (plan.apps.length === 0) return <p className="text-muted">None. It works without apps.</p>;
+function AppAccounts({
+  plan,
+  accounts,
+}: {
+  plan: EmployeePlan;
+  accounts: Accounts;
+}) {
+  if (plan.apps.length === 0)
+    return <p className="text-muted">None. It works without apps.</p>;
   return (
     <ul className="flex flex-col divide-y divide-border">
       {plan.apps.map((a) => {
         const mine = accounts?.connections.filter((c) => c.app === a.app) ?? [];
         return (
-          <li key={a.app} className="flex flex-col gap-1.5 py-3 first:pt-0 last:pb-0">
+          <li
+            key={a.app}
+            className="flex flex-col gap-1.5 py-3 first:pt-0 last:pb-0"
+          >
             <div className="min-w-0">
               <span className="font-medium">{appName(a.app)}</span>
               <span className="text-muted"> · {appActions(a)}</span>
@@ -118,20 +166,32 @@ function AppAccounts({ plan, accounts }: { plan: EmployeePlan; accounts: Account
                   const chip = statusChip(c.status);
                   return (
                     <li key={c.id} className="flex min-w-0 items-center gap-2">
-                      <span className="min-w-0 truncate font-mono text-[13px] text-muted">{c.label}</span>
+                      <span className="min-w-0 truncate font-mono text-[13px] text-muted">
+                        {c.label}
+                      </span>
                       {isBroken(c) ? (
-                        <Link href="/connections" className="shrink-0 rounded-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none">
+                        <Link
+                          href="/connections"
+                          className="shrink-0 rounded-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+                        >
                           <StatusChip status={chip.status} label={chip.label} />
                         </Link>
                       ) : (
-                        <StatusChip status={chip.status} label={chip.label} className="shrink-0" />
+                        <StatusChip
+                          status={chip.status}
+                          label={chip.label}
+                          className="shrink-0"
+                        />
                       )}
                     </li>
                   );
                 })}
               </ul>
             ) : accounts.configured ? (
-              <Link href="/connections" className="w-fit rounded-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none">
+              <Link
+                href="/connections"
+                className="w-fit rounded-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+              >
                 <StatusChip status="needs_attention" label="Not connected" />
               </Link>
             ) : null}
@@ -164,7 +224,12 @@ export interface RoleViewProps {
 /** The Role tab: what the AI employee does, each thing once. "Always allowed" lives in Approvals. */
 export function RoleView(p: RoleViewProps) {
   const { plan } = p;
-  if (!plan) return <p className="text-[15px] text-muted">This agent&apos;s plan couldn&apos;t be read.</p>;
+  if (!plan)
+    return (
+      <p className="text-[15px] text-muted">
+        This agent&apos;s plan couldn&apos;t be read.
+      </p>
+    );
   const builder = `/agents/new/${p.projectId}`;
   const learning = `/agents/${p.projectId}/learning`;
   const rules = rulesList(p.rules?.text);
@@ -180,7 +245,11 @@ export function RoleView(p: RoleViewProps) {
               ))}
             </ul>
           ) : null}
-          {plan.role.instructions ? <p className="whitespace-pre-line text-muted">{plan.role.instructions}</p> : null}
+          {plan.role.instructions ? (
+            <p className="whitespace-pre-line text-muted">
+              {plan.role.instructions}
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <Button variant="secondary" asChild>
               <Link href={builder}>
@@ -189,19 +258,34 @@ export function RoleView(p: RoleViewProps) {
             </Button>
             {p.collaborator ? null : (
               <Button variant="tertiary" onClick={p.onToggle} disabled={p.busy}>
-                {p.paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />} {p.paused ? "Resume" : "Pause"}
+                {p.paused ? (
+                  <Play aria-hidden="true" />
+                ) : (
+                  <Pause aria-hidden="true" />
+                )}{" "}
+                {p.paused ? "Resume" : "Pause"}
               </Button>
             )}
           </div>
         </div>
       </Block>
       {p.collaborator ? (
-        <Block id="role-routines-h" title="Routines" wide note={ROUTINES_OWNER_ONLY}>
+        <Block
+          id="role-routines-h"
+          title="Routines"
+          wide
+          note={ROUTINES_OWNER_ONLY}
+        >
           <PlanRoutines plan={plan} />
         </Block>
       ) : (
         <>
-          <Block id="role-routines-h" title="Routines" wide note="Each run shows in Work.">
+          <Block
+            id="role-routines-h"
+            title="Routines"
+            wide
+            note="Each run shows in Work."
+          >
             {p.routines}
           </Block>
           <Block id="role-outside-h" title="Outside access" wide>
@@ -255,7 +339,8 @@ export function RoleView(p: RoleViewProps) {
         title="Rules it follows now"
         note={
           <>
-            {p.rules?.version != null ? `From v${p.rules.version}. ` : ""}How they changed, and why, is in{" "}
+            {p.rules?.version != null ? `From v${p.rules.version}. ` : ""}How
+            they changed, and why, is in{" "}
             <Link href={learning} className={linkClass}>
               Learning
             </Link>
@@ -279,7 +364,11 @@ export function RoleView(p: RoleViewProps) {
         id="role-kb-h"
         title="Knowledge it reads"
         action={
-          <Link href={builder} aria-label="Change the knowledge it reads" className={cn(linkClass, "text-[13px]")}>
+          <Link
+            href={builder}
+            aria-label="Change the knowledge it reads"
+            className={cn(linkClass, "text-[13px]")}
+          >
             Change
           </Link>
         }
@@ -296,7 +385,10 @@ export function RoleView(p: RoleViewProps) {
         {plan.knowledgeBases.length ? (
           <ul aria-label="Knowledge it reads" className="flex flex-wrap gap-2">
             {plan.knowledgeBases.map((k) => (
-              <li key={k} className="rounded-full bg-surface-muted px-3 py-1 text-[13px] text-text">
+              <li
+                key={k}
+                className="rounded-full bg-surface-muted px-3 py-1 text-[13px] text-text"
+              >
                 {k}
               </li>
             ))}
@@ -310,7 +402,13 @@ export function RoleView(p: RoleViewProps) {
 }
 
 /** Loads what Role shows beyond the plan (accounts, current rules) and handles Pause/Resume. */
-export function Role({ project, employee }: { project: ProjectAgent; employee: EmployeeSummary }) {
+export function Role({
+  project,
+  employee,
+}: {
+  project: ProjectAgent;
+  employee: EmployeeSummary;
+}) {
   const refresh = useRefreshAgent();
   const collaborator = useIsCollaborator();
   const projectId = project.draft.id;
@@ -328,7 +426,8 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
         () => live && setAccounts({ configured: false, connections: [] }),
       );
     getChanges(projectId).then(
-      (c) => live && setRules({ text: c.currentRules ?? null, version: c.current }),
+      (c) =>
+        live && setRules({ text: c.currentRules ?? null, version: c.current }),
       () => live && setRules({ text: null, version: null }),
     );
     return () => {
@@ -339,8 +438,14 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
   async function toggle() {
     setBusy(true);
     try {
-      const next = await (employee.status === "paused" ? resumeEmployee : pauseEmployee)(employee.id);
-      toast(next.status === "paused" ? "Paused. Its routines won't run." : "Resumed. Its routines run again.");
+      const next = await (
+        employee.status === "paused" ? resumeEmployee : pauseEmployee
+      )(employee.id);
+      toast(
+        next.status === "paused"
+          ? "Paused. Its routines won't run."
+          : "Resumed. Its routines run again.",
+      );
       // the change is made: a failed re-read only leaves the page a moment behind
       await refresh().catch(() => {});
     } catch (e) {
@@ -352,16 +457,7 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
 
   const paused = employee.status === "paused";
   const plan = project.draft.prd?.employee;
-  // a collaborator reads only the names its team plan already shows
-  const shown = (project.draft.team ?? [])
-    .filter((m) => m.found && m.agentId && m.name)
-    .map((m) => ({
-      project_id: m.agentId!,
-      name: m.name!,
-      kind: m.template === "employee" ? ("employee" as const) : ("agent" as const),
-      job: m.role,
-      ready: m.ready,
-    }));
+  const isLead = !!project.draft.prd?.team;
   return (
     <RoleView
       projectId={projectId}
@@ -371,11 +467,27 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
       paused={paused}
       busy={busy}
       onToggle={() => void toggle()}
-      routines={collaborator ? null : <Routines employeeId={employee.id} plan={plan} paused={paused} />}
-      accounts={collaborator ? { configured: false, connections: [] } : accounts}
+      routines={
+        collaborator ? null : (
+          <Routines employeeId={employee.id} plan={plan} paused={paused} />
+        )
+      }
+      accounts={
+        collaborator ? { configured: false, connections: [] } : accounts
+      }
       rules={rules}
       collaborator={collaborator}
-      canAsk={<CanAsk projectId={projectId} isLead={!!project.draft.prd?.team} canEdit={!collaborator} shown={shown} />}
+      canAsk={
+        showCanAsk(collaborator, isLead) ? (
+          // a collaborator reads only the names its team plan already shows
+          <CanAsk
+            projectId={projectId}
+            isLead={isLead}
+            canEdit={!collaborator}
+            shown={collaborator ? collaboratorShown(project.draft.team) : []}
+          />
+        ) : null
+      }
     />
   );
 }
