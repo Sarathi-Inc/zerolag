@@ -27,6 +27,9 @@ For each level:
 | 9 | Multi-agent | **Next**: plan 1 built (2026-12-17): hand-offs between the owner's own agents; plan 2 built (teams from the builder) |
 | 10 | Organisations, departments and sharing | Planned (after Level 9) |
 
+Alongside the levels: **Build from your own AI tool** (added 2026-12-17, after Level 9, before
+Level 10). Not an agent capability, so the builder's "not yet" list does not change.
+
 ---
 
 ## Level 1 — Simple prompt agent (built)
@@ -297,6 +300,57 @@ anything is installed. Built only once the loop is proven.
 
 **Not in Level 9:** outside agents over A2A, task agents as members (until they can learn),
 running several members at once, members creating new agents mid-task.
+
+---
+
+## Alongside the levels — Build from your own AI tool (planned)
+
+> Added 2026-12-17 (owner decision); comes after Level 9, before Level 10. Design approved 2026-12-17:
+> `docs/superpowers/specs/2026-12-17-zerolag-build-from-your-ai-tool-design.md`.
+> Not an agent capability: it changes how people reach Zerolag, so the builder's "not yet" list
+> and Studio's later-level panels stay as they are.
+
+**What it is:** a developer gives their AI tool (Claude Code or any MCP client) Zerolag's address,
+an API token and the links to Zerolag's skills and docs. The tool then designs, builds, connects,
+tests, deploys, edits and improves the company's agents and AI employees, and reads their logs,
+within the token's permissions, with a person confirming the risky steps.
+
+**Decisions so far (owner, 2026-12-17)**
+- Access works like Coolify's API: an address plus a token whose permissions are chosen when it
+  is made. Proposed permissions: `read`, `read:sensitive` (connection details, never secret
+  values), `build`, `use`, `deploy`, `admin`; limited to chosen agents or all; always expiring,
+  revocable, with its own daily spending cap and rate limit.
+- "Confirm risky actions in Zerolag" is on by default: deploying, giving an agent write access to
+  an app, raising autonomy and deleting become requests a person approves in Zerolag.
+- All building goes through the builder (plan, build, checks, tests); the tool never uploads agent
+  code. Every change is a new version that can be reverted; the Level 8 release standard applies.
+- Secrets never pass through the tool: app keys and sign-ins are entered once by the signed-in
+  owner on the Connections page; an app connected once serves every agent allowed to use it.
+- Both directions of integration: agents reach the firm's apps through connections; the firm's
+  backend calls agents with a Zerolag token that can only use that agent (one kind of key; a build
+  token may request such a use token, which the owner confirms).
+- Hosted Zerolag cannot reach private networks; the docs say so and offer a public HTTPS endpoint
+  or self-hosting (an outbound connector is later).
+- An agent's action approvals go to where the work started: in the firm's app for runs started
+  through its integration (a use token with `approve`; the agent can never approve; high-risk
+  actions and "always allow" stay in Zerolag), the Studio otherwise. WhatsApp, email and other
+  channels come later.
+- Logs and tool results come back labelled as untrusted data; every call is in an audit log;
+  revoking a token refuses it at once, cancels its queued work, and lets running work finish
+  without anything going live.
+- Public Docs, Skills and Security pages; skills are versioned, served only from Zerolag, generated
+  from its capabilities, and open with their guardrails and close with a settings checklist.
+- Last phase: setting up a whole company (interview, proposed roster, build, connect, one
+  checklist of what people still do).
+
+**Not in it:** tokens approving their own requests, tokens making tokens (except requesting a
+use token), reaching private networks from hosted Zerolag, the tool writing agent code, deleting
+agents, skills from other sources.
+
+**Done when:** a fresh Claude Code session with only the address, a token and the skill links
+builds, connects, tests, deploys and improves a working AI employee and wires it into a backend;
+a person confirms each risky step; every action is in the audit log; revoking the token stops new
+work and nothing it started goes live.
 
 ---
 
