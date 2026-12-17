@@ -107,6 +107,10 @@ class ModelToken(Base):
     actor_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), default=None
     )
+    # The personal token whose task this token's spend serves (counted toward its own cap).
+    personal_token_id: Mapped[str | None] = mapped_column(
+        ForeignKey("personal_tokens.id", ondelete="SET NULL"), default=None, index=True
+    )
     purpose: Mapped[Purpose] = mapped_column(String)
     name: Mapped[str] = mapped_column(String)
     token_hash: Mapped[str] = mapped_column(String, unique=True)
@@ -149,6 +153,7 @@ async def issue_token(
     expires_at: datetime | None = None,
     outside: bool = False,
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> tuple[str, ModelToken]:
     """Issue a token. All of one agent's tokens must carry the same long_running flag: the
     limit is read per token but the per-minute counts are per agent."""
@@ -169,6 +174,7 @@ async def issue_token(
         expires_at=expires_at,
         outside=outside,
         actor_user_id=actor_user_id,
+        personal_token_id=personal_token_id,
         name=name,
         token_hash=hash_token(plaintext),
         prefix=plaintext[:12],

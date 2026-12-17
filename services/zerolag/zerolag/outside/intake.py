@@ -118,9 +118,13 @@ async def check_can_start(app: FastAPI, caller: Caller) -> None:
         user = await db.get(User, caller.owner_id)
         if user is None:
             raise OutsideRefused(404, NOT_FOUND)
-        # Not stored: only its purpose and owner decide which limits apply (both purposes
+        # Not stored: only its purpose, owner and personal token decide which limits apply (both purposes
         # spend from the agents' share).
-        model_token = ModelToken(owner_id=caller.owner_id, purpose="employee")
+        model_token = ModelToken(
+            owner_id=caller.owner_id,
+            purpose="employee",
+            personal_token_id=caller.id if token else None,
+        )
         refusal = await spend_refusal(db, model_token, user, settings, now)
     if refusal is not None:  # the status the model gateway answers deployed agents with
         raise OutsideRefused(429, refusal.sentence)

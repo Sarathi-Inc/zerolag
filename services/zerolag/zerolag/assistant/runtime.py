@@ -591,6 +591,7 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
             expires_at=_now() + TOKEN_LIFETIME,
             outside=job.outside,  # counted apart from the owner's own work
             actor_user_id=job.actor_user_id,
+            personal_token_id=job.personal_token_id,
         )
         if job.token_id:
             await _revoke(db, job.token_id)
@@ -624,6 +625,7 @@ async def start_job(
     agent_id: str | None = None,
     outside: bool = False,
     handoff_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> str:
     """Create a job on a thread and start its workflow. `messages` are its first model
     messages (Anthropic shape, ending with the person's request). With `one_per_thread`, a
@@ -646,7 +648,10 @@ async def start_job(
     the owner's MAX_WAITING_JOBS.
 
     `handoff_id`: the hand-off this job serves (stored on the job). It runs on that hand-off's
-    thread (`thread.handoff`), which needs an AI employee, active like a routine's."""
+    thread (`thread.handoff`), which needs an AI employee, active like a routine's.
+
+    `personal_token_id`: the personal token whose task this job serves (stored on the job; its
+    model tokens carry it, so the token's own daily cap counts the spend)."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
@@ -744,6 +749,7 @@ async def start_job(
             # agent's helper allowance), though it runs as the owner.
             actor_user_id=thread.helper_user_id,
             handoff_id=handoff_id,
+            personal_token_id=personal_token_id,
         )
         db.add(job)
         await db.flush()

@@ -264,6 +264,10 @@ async def try_start(app: Any, handoff_id: str) -> bool:
             )
             messages = await _messages(db, row, settings)
             owner_id, thread_id = row.owner_id, row.thread_id
+            # A hand-off's job is the caller's token's work too: its spend counts there.
+            personal_token_id = await db.scalar(
+                select(AssistantJob.personal_token_id).where(AssistantJob.id == row.caller_job_id)
+            )
             callee, outside = row.callee_project_id, row.outside
             await db.commit()
         if thread_id is None:
@@ -283,6 +287,7 @@ async def try_start(app: Any, handoff_id: str) -> bool:
                     agent_id=callee,
                     outside=outside,
                     handoff_id=handoff_id,
+                    personal_token_id=personal_token_id,
                 )
             )
         except jobs.JobRefused as exc:

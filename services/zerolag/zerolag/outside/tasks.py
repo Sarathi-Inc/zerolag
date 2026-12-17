@@ -706,6 +706,7 @@ async def _try_start(app: Any, task_id: str) -> str:
                     thread_id = thread.id
                     messages = outside_messages(text, given.get("data"), name)
                 owner_id = task.owner_id
+                personal_token_id = task.token_id
                 limits = _job_limits(task.limits_json)
                 await db.commit()
             except Exception as exc:  # noqa: BLE001 - never block the queue behind it
@@ -724,6 +725,7 @@ async def _try_start(app: Any, task_id: str) -> str:
                 limits=limits,
                 agent_id=agent_id,
                 outside=True,
+                personal_token_id=personal_token_id,
             )
         except jobs.JobRefused as exc:
             sentence = str(exc)
