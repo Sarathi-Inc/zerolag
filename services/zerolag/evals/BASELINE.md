@@ -299,3 +299,20 @@ failed in the previous entry, adding a tool); no single-agent case planned a tea
 Cost: $2.26 for 42 cases against $1.58 for 40 last time; the average case went from about
 $0.040 to $0.054, so the longer builder prompt and tool list (team section, two more tools)
 cost about a third more per turn, not only the two added cases.
+
+### Teams, after slimming the member plan schema (2026-12-17)
+
+The final review found `submit_member_plan` repeating the whole plan schema in its `plan`
+field; it is now a described object (the server still checks it as `submit_prd` does), so the
+builder's tool list went from about 18.5K to 11.4K characters. Sonnet 5.5, plans only,
+`--no-cache`, 42 cases, code at `27035498`. Results JSON:
+`evals/results/20261217T112329Z-anthropic-claude-sonnet-5-5.json` (git-ignored).
+
+**40/42 (95%), all declines pass, $1.89** (against $2.26 in the entry above: about 16% less,
+about $0.045 a case instead of $0.054). The team cases still pass with the slim schema:
+`agent-team` (3 new members, 2 turns, $0.097, against $0.087), `team-reuses-existing` (reuses
+Copydesk, $0.059, against $0.071) and `team-outside-declines` ($0.030, against $0.038).
+Failures: `meeting-notes-json` added `datetime_now` again (the known habit), and
+`quick-question-stays-chat` got stuck after 3 turns asking the person to type the shop's hours
+(no plan). `--rerun-failed` (`20261217T112404Z`, $0.04): both passed. One run each, so the
+per-case cost differences are within noise; the total drop matches the shorter tool list.
