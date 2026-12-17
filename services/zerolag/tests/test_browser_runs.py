@@ -1049,7 +1049,8 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 MAIN_PROMPT_SHA = "ccde9ee25b8680fd314814eac420dc222fb715e3f6ecfbecd3bdb0244dd889f8"
 # Re-pinned 2026-12-13: Levels 8 and 9 swapped, so decline_out_of_scope's "Not yet" list changed.
 # The decline enum changed when Level 8 was marked built and Level 10 was added (2026-12-17).
-MAIN_TOOLS_SHA = "1e1d3f5243f826ff78aeedac98f89192321342f32b9514c845b958d79031f467"
+# Level 9 plan 2 Task 1 (2026-12-17): submit_prd's plan gained the lead's `team` section.
+MAIN_TOOLS_SHA = "69453cb4d298d3439c48b893c10aa0e2cfb6d5850e6651f06f7908a4fb92cbff"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

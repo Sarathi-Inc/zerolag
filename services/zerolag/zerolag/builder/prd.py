@@ -10,6 +10,13 @@ from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.router import Complexity as RouterComplexity
 from zerolag.models_catalog.router import pick_tier
 from zerolag.models_catalog.routing import configured_providers
+from zerolag.teams import (
+    MAX_NEW_MEMBERS,
+    MAX_TEAM_MEMBERS,
+    TEAM_NEEDS_EMPLOYEE,
+    TOO_MANY_MEMBERS,
+    TOO_MANY_NEW,
+)
 
 
 class _Strict(BaseModel):
@@ -212,6 +219,44 @@ class Complexity(_Strict):
     user_facing: bool = False
 
 
+class TeamMember(_Strict):
+    """One member of a lead's team: an existing agent of the owner's (`agent_id`, reused as
+    it is) or a new member planned with submit_member_plan (`draft_key`). Exactly one."""
+
+    role: Annotated[str, Field(min_length=1, max_length=120)]
+    why: Annotated[str, Field(min_length=1, max_length=240)]
+    agent_id: Annotated[str, Field(min_length=1)] | None = None
+    draft_key: Annotated[str, Field(pattern=r"^[a-z0-9-]{1,40}$")] | None = None
+
+    @model_validator(mode="after")
+    def _one_ref(self) -> "TeamMember":
+        if (self.agent_id is None) == (self.draft_key is None):
+            raise ValueError("A team member needs exactly one of agentId or draftKey.")
+        return self
+
+
+class TeamPlan(_Strict):
+    """A lead AI employee's team: its members and, in plain words, who asks whom for what
+    and what the lead checks."""
+
+    members: Annotated[list[TeamMember], Field(min_length=1)]
+    how: Annotated[str, Field(min_length=1, max_length=1000)]
+
+    @model_validator(mode="after")
+    def _limits(self) -> "TeamPlan":
+        if len(self.members) > MAX_TEAM_MEMBERS:
+            raise ValueError(TOO_MANY_MEMBERS)
+        ids = [m.agent_id for m in self.members if m.agent_id is not None]
+        keys = [m.draft_key for m in self.members if m.draft_key is not None]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Each existing agent can be in the team once.")
+        if len(set(keys)) != len(keys):
+            raise ValueError("Each new member's draftKey can be in the team once.")
+        if len(keys) > MAX_NEW_MEMBERS:
+            raise ValueError(TOO_MANY_NEW)
+        return self
+
+
 class Prd(_Strict):
     name: Annotated[str, Field(min_length=1, max_length=60)]
     job: Annotated[str, Field(min_length=1, max_length=240)]
@@ -234,6 +279,14 @@ class Prd(_Strict):
     # An AI employee's role, apps, routines, knowledge bases and approvals (template
     # "employee"). Approving such a plan activates the employee; nothing is built.
     employee: EmployeePlan | None = None
+    # An AI employee that leads a team (Level 9): the members it may ask.
+    team: TeamPlan | None = None
+
+    @model_validator(mode="after")
+    def _team_lead(self) -> "Prd":
+        if self.team is not None and self.template != "employee":
+            raise ValueError(TEAM_NEEDS_EMPLOYEE)
+        return self
 
     @model_validator(mode="after")
     def _employee_settings(self) -> "Prd":
@@ -339,7 +392,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
-    "tools", "task", "knowledge", "memory", "employee",
+    "tools", "task", "knowledge", "memory", "employee", "team",
 )  # fmt: skip
 
 
