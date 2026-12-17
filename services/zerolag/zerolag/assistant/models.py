@@ -80,7 +80,7 @@ class AssistantThread(Base):
             unique=True,
             postgresql_where=text(
                 "agent_id IS NOT NULL AND routine_id IS NULL AND NOT outside "
-                "AND helper_user_id IS NULL AND archived_at IS NULL"
+                "AND helper_user_id IS NULL AND archived_at IS NULL AND NOT handoff"
             ),
         ),
         # A collaborator's own conversation with an AI employee: one live thread each.

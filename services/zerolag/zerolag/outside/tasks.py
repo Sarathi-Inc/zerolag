@@ -49,10 +49,10 @@ from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import (
     ACTIVE,
     AssistantJob,
-    AssistantMessage,
     AssistantStep,
     AssistantThread,
 )
+from zerolag.assistant.results import final_of
 from zerolag.connections.models import Approval
 from zerolag.employees.models import Employee
 from zerolag.employees.spec import KIND, outside_messages, routine_limits
@@ -214,32 +214,6 @@ def _end_status(task: EmployeeTask, job: AssistantJob) -> str:
     return "stopped" if job.error in LIMITS else "failed"
 
 
-async def _job_end(
-    db: AsyncSession, job: AssistantJob, settings: Any
-) -> tuple[dict | None, str | None]:
-    """The job's final message: its `result` as `{text, data}`, or the `question` it ended
-    with (Delegate's `ask_person`)."""
-    found = (
-        await db.execute(
-            select(AssistantMessage.kind, AssistantMessage.body_json)
-            .where(
-                AssistantMessage.job_id == job.id,
-                AssistantMessage.kind.in_(("result", "question")),
-            )
-            .order_by(AssistantMessage.created_at.desc(), AssistantMessage.id.desc())
-            .limit(1)
-        )
-    ).first()
-    if found is None:
-        return None, None
-    text = (jobs.unseal(found.body_json, settings) or {}).get("text")
-    if not isinstance(text, str):
-        return None, None
-    if found.kind == "question":
-        return None, text
-    return {"text": text, "data": None}, None
-
-
 async def _sync(db: AsyncSession, app: Any, task: EmployeeTask, job: AssistantJob) -> bool:
     """Bring a locked open task in line with its job. True: the task ended now."""
     if task.job_id is None:
@@ -250,7 +224,7 @@ async def _sync(db: AsyncSession, app: Any, task: EmployeeTask, job: AssistantJo
         await _set_status(db, task, job.status, job)
         return False
     status = _end_status(task, job)
-    result, question = await _job_end(db, job, app.state.settings)
+    result, question = await final_of(db, job, app.state.settings)
     error = job.error if job.status == "error" else None
     task.result_json = jobs.seal({"result": result, "error": error}, app.state.settings)
     if question is not None and status == "succeeded" and task.token_id is not None:

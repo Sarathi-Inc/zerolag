@@ -5,7 +5,8 @@ or one of its routines' threads. Its spec:
 - the system prompt from `employees/prompt.py` (role, goals, instructions and the current
   version's learned rules, approvals, the untrusted-data rules, plan first; a routine's run
   adds that nobody is watching);
-- the Assistant's tools but `propose_employee` and `ask_person`, plus the employee-only tools
+- the Assistant's tools but `propose_employee` and `ask_person` (a hand-off's thread keeps
+  `ask_person`: its question goes back to the agent that asked), plus the employee-only tools
   registered with `add_tool` (Task 2), and memory's tools and prompt section when memory is on
   (a collaborator's helper thread: no memory and no browser tools). App access is
   limited by the employee's own permissions (the plan's apps), enforced by the tool gateway;
@@ -109,12 +110,14 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
             await db.commit()
         found = (
             await db.execute(
-                select(AssistantThread.routine_id, AssistantThread.helper_user_id).where(
-                    AssistantThread.id == ctx.thread_id
-                )
+                select(
+                    AssistantThread.routine_id,
+                    AssistantThread.helper_user_id,
+                    AssistantThread.handoff,
+                ).where(AssistantThread.id == ctx.thread_id)
             )
         ).first()
-        routine_id, helper_user_id = found if found is not None else (None, None)
+        routine_id, helper_user_id, handoff = found if found is not None else (None, None, False)
         helper = helper_user_id is not None
         routine_name: str | None = None
         if routine_id is not None:
@@ -124,7 +127,9 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
             routine_name = routine_name or "Routine"
     # A collaborator's helper thread never drives a browser (it could sign in to the owner's
     # accounts), so its tools leave the browser out.
-    skip = NOT_OFFERED + ((*browser_tools.NAMES, *HELPER_NOT_OFFERED) if helper else ())
+    # On a hand-off's thread the employee may ask one question: it goes back to its caller.
+    not_offered = (brain.PROPOSE_EMPLOYEE,) if handoff else NOT_OFFERED
+    skip = not_offered + ((*browser_tools.NAMES, *HELPER_NOT_OFFERED) if helper else ())
     tools = [t for t in brain.base_tools(ctx.app) if t.name not in skip]
     names = {t.name for t in tools}
     tools += [t for name, t in _EXTRA.items() if name not in names and name not in skip]
@@ -137,6 +142,7 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
             rules=rules,
             outside=outside,
             helper=helper,
+            handoff=bool(handoff),
         ),
         tools=tools,
         wrap_result=brain.wrap_result,

@@ -609,6 +609,7 @@ async def start_job(
     one_per_thread: bool = False,
     agent_id: str | None = None,
     outside: bool = False,
+    handoff_id: str | None = None,
 ) -> str:
     """Create a job on a thread and start its workflow. `messages` are its first model
     messages (Anthropic shape, ending with the person's request). With `one_per_thread`, a
@@ -628,7 +629,10 @@ async def start_job(
     task (a personal token's), counted by the outside caps under the Assistant identity.
     Outside jobs take at most MAX_OUTSIDE_RUNNING of the running slots (OUTSIDE_BUSY), and
     have their own waiting caps (OUTSIDE_WAITING_FULL): their waiting jobs never count toward
-    the owner's MAX_WAITING_JOBS."""
+    the owner's MAX_WAITING_JOBS.
+
+    `handoff_id`: the hand-off this job serves (stored on the job). It runs on that hand-off's
+    thread (`thread.handoff`), which needs an AI employee, active like a routine's."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
@@ -692,15 +696,21 @@ async def start_job(
             raise LookupError("no such thread for this owner and agent")
         if thread.helper_user_id is not None and (thread.routine_id is not None or outside):
             raise LookupError("a helper thread is a chat")
+        if (handoff_id is not None) != thread.handoff or (thread.handoff and agent_id is None):
+            raise LookupError("a hand-off's job runs on its own hand-off thread")
         if thread.helper_user_id is not None and not await _still_shared(db, thread):
             # Checked under the per-owner lock `stop_helper_jobs` also takes: a send that
             # passed the route's check just before the collaborator was removed starts nothing.
             raise JobRefused(NOT_SHARED)
         helper = thread.helper_user_id is not None  # a collaborator's test: the route checks too
-        # An employee's routine or outside task, or a collaborator's test, needs it active
-        # (Delegate is never paused).
+        # An employee's routine, outside task or hand-off, or a collaborator's test, needs it
+        # active (Delegate is never paused).
         if (
-            helper or (agent_id is not None and (thread.routine_id is not None or outside))
+            helper
+            or (
+                agent_id is not None
+                and (thread.routine_id is not None or outside or thread.handoff)
+            )
         ) and status != "active":
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
@@ -747,6 +757,7 @@ async def start_job(
             # A collaborator's helper thread: they caused the job (its spend counts toward the
             # agent's helper allowance), though it runs as the owner.
             actor_user_id=thread.helper_user_id,
+            handoff_id=handoff_id,
         )
         db.add(job)
         await db.flush()
@@ -1465,6 +1476,7 @@ async def launch(
     import zerolag.assistant.tools
     import zerolag.employees.routines
     import zerolag.employees.spec
+    import zerolag.handoffs.to_employee
     import zerolag.outside.tasks
     import zerolag.outside.webhooks  # noqa: F401  (outside tasks' observer and ticks)
 

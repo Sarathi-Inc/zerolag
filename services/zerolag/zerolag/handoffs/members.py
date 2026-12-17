@@ -185,3 +185,18 @@ async def set_can_ask(
 async def _is_task_agent(db: AsyncSession, project_id: str) -> bool:
     build = await current_build(db, project_id)
     return build is not None and (await plan_of(db, build)).get("template") == "task"
+
+
+async def name_of(db: AsyncSession, owner_id: str, agent_id: str) -> str:
+    """An agent's name as people see it: "Delegate", an employee's or an agent's name."""
+    from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+
+    project = await db.scalar(
+        select(Project).where(Project.id == agent_id, Project.owner_id == owner_id)
+    )
+    if project is None:
+        return "An agent"
+    if project.kind == ASSISTANT_KIND:
+        return "Delegate"
+    member = await _member_from(db, project)
+    return member.name if member is not None else project.title
