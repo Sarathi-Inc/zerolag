@@ -2,7 +2,7 @@
 
 Zerolag is a coding agent that builds AI agents as code and deploys them, so each agent
 runs on its own (API, MCP server, A2A agent) without Zerolag. Its web app is the
-Studio (`apps/studio/`); people see it simply as **Zerolag**. Read `README.md` for how it works end to end; this file holds
+Studio (`apps/studio/`); people see it simply as **Zerolag**. Read `README.md` and `docs/guide.md` for how it works end to end; this file holds
 only the rules and the map.
 
 ## Naming
