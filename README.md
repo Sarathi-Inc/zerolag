@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/logo.svg" alt="Zerolag logo" width="96" height="96">
+
 # Zerolag
 
 **AI employees you can actually depend on.**
