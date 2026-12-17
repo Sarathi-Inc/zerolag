@@ -208,7 +208,7 @@ async def ask_tools(
     tools = [
         jobs.JobTool(
             name,
-            f"Ask {_line(m.name, 80)} ({_KIND_WORD[m.kind]}): {_line(m.job, JOB_LINE_MAX)}",
+            describe(m),
             SCHEMA,
             _runner(m.project_id, m.name),
             repeatable=False,
@@ -217,6 +217,13 @@ async def ask_tools(
         for name, m in zip(names, found, strict=True)
     ]
     return tools, prompt_section(list(zip(names, found, strict=True)))
+
+
+def describe(member: members.Member) -> str:
+    """An ask tool's description."""
+    return f"Ask {_line(member.name, 80)} ({_KIND_WORD[member.kind]}): " + _line(
+        member.job, JOB_LINE_MAX
+    )
 
 
 def is_ask_tool(name: str) -> bool:

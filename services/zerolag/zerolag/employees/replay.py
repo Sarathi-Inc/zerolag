@@ -27,6 +27,8 @@ from zerolag.employees.plan import EmployeePlan
 from zerolag.employees.prompt import system_prompt
 from zerolag.generate.cases import Judge, evaluate, owner_criteria
 from zerolag.generate.runner import CapReached, ScoreFn, _cap_message, _revoke_shielded
+from zerolag.handoffs import members
+from zerolag.handoffs import tools as handoff_tools
 from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.tokens import issue_token
 from zerolag.versions.judge import judge_check
@@ -89,6 +91,28 @@ def offered_tools(app: Any) -> list[jobs.JobTool]:
     return tools + [t for name, t in spec._EXTRA.items() if name not in names]
 
 
+async def ask_offers(app: Any, owner_id: str, project_id: str) -> list[tuple[str, members.Member]]:
+    """The employee's Can ask list as its ask tools' names (Level 9: a team lead), ready or
+    not, so a test never depends on what is deployed. Named as a real job names them."""
+    async with app.state.sessionmaker() as db:
+        found = await members.members_for(db, owner_id, project_id)
+    if not found:
+        return []
+    names = handoff_tools.tool_names(found, [t.name for t in offered_tools(app)])
+    return list(zip(names, found, strict=True))
+
+
+def _ask_schemas(asks: list[tuple[str, members.Member]]) -> list[dict]:
+    return [
+        {
+            "name": name,
+            "description": handoff_tools.describe(m),
+            "input_schema": handoff_tools.SCHEMA,
+        }
+        for name, m in asks
+    ]
+
+
 def _schemas(tools: list[jobs.JobTool]) -> list[dict]:
     return [
         {"name": t.name, "description": t.description, "input_schema": t.input_schema}
@@ -129,10 +153,19 @@ async def _loop(
     case: EmployeeCase,
     call: jobs.ModelCall,
     called: list[str],
+    asks: list[tuple[str, members.Member]] | None = None,
 ) -> tuple[str, str | None]:
-    """(output, failure sentence or None). Appends each tool the model called to `called`."""
-    system = system_prompt(plan, routine_name=case.routine, rules=rules)
-    tools = _schemas(offered_tools(app))
+    """(output, failure sentence or None). Appends each tool the model called to `called`.
+    `asks`: a lead's ask tools; their calls are answered like any other tool's (recorded or
+    the stand-in, always untrusted)."""
+    asks = asks or []
+    system = system_prompt(
+        plan,
+        routine_name=case.routine,
+        rules=rules,
+        members=handoff_tools.prompt_section(asks),
+    )
+    tools = _schemas(offered_tools(app)) + _ask_schemas(asks)
     model = app.state.settings.assistant_model
     messages: list[dict] = [m.model_dump(mode="json") for m in case.history]
     messages.append({"role": "user", "content": case.input})
@@ -189,9 +222,10 @@ async def replay_case(
         return reply
 
     started = time.monotonic()
+    asks = await ask_offers(app, owner_id, project_id)
     try:
         output, failure = await asyncio.wait_for(
-            _loop(app, plan, rules, parsed, metered, called), CASE_TIMEOUT_S
+            _loop(app, plan, rules, parsed, metered, called, asks), CASE_TIMEOUT_S
         )
     except TimeoutError:
         output, failure = "", TOO_SLOW
