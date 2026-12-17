@@ -499,6 +499,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"start_url": "https://example.com/login"}}
     if path.endswith("/outside/keys") and method == "POST":
         return {"json": {"name": "B's key"}}
+    if path.endswith("/can-ask") and method == "PUT":
+        return {"json": {"member_ids": []}}
     if method == "PUT":
         return {"json": {"enabled": True}}
     if method == "PATCH":
@@ -624,6 +626,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/{project_id}/outside/keys"): _create_outside,
     ("DELETE", "/api/employees/{project_id}/outside/keys/{key_id}"): _create_outside,
     ("POST", "/api/employees/{project_id}/outside/webhook-secret"): _create_outside,
+    ("GET", "/api/employees/{project_id}/can-ask"): _create_helper_employee,
+    ("PUT", "/api/employees/{project_id}/can-ask"): _create_helper_employee,
+    ("GET", "/api/employees/{project_id}/can-ask/options"): _create_helper_employee,
     ("DELETE", "/api/personal-tokens/{token_id}"): _create_personal_token,
     ("PATCH", "/api/memory/{memory_id}"): _create_memory,
     ("DELETE", "/api/memory/{memory_id}"): _create_memory,
