@@ -242,18 +242,32 @@ async def prune_ticks(now: datetime) -> int:
 # (job id, event) -> None: told about outside jobs (`outside=True`) after each change is
 # committed: {"kind": "status", "status": ...} and {"kind": "tool_call", "name", "seq"}. May
 # hear an event twice (a step run again after a restart), never raises into the job.
+# An `all_jobs` observer also hears every other job's end ({"kind": "status"} with its final
+# status), and only that: hand-offs stop their chain with it.
 Observer = Callable[[str, dict], Awaitable[None]]
 _OBSERVERS: list[Observer] = []
+_END_OBSERVERS: list[Observer] = []
 
 
-def register_observer(fn: Observer) -> None:
-    _OBSERVERS.append(fn)
+def register_observer(fn: Observer, *, all_jobs: bool = False) -> None:
+    (_END_OBSERVERS if all_jobs else _OBSERVERS).append(fn)
 
 
 async def _notify(job_id: str, event: dict) -> None:
     for observe in _OBSERVERS:
         try:
             await observe(job_id, event)
+        except Exception:
+            log.exception("a job observer failed")
+
+
+async def _notify_end(job_id: str, status: str, outside: bool) -> None:
+    """A job's end: outside jobs' observers (outside jobs only), then every `all_jobs` one."""
+    if outside:
+        await _notify(job_id, _status(status))
+    for observe in _END_OBSERVERS:
+        try:
+            await observe(job_id, _status(status))
         except Exception:
             log.exception("a job observer failed")
 
@@ -643,39 +657,7 @@ async def start_job(
     limits = limits or Limits(max_usd=settings.assistant_job_usd)
     async with _sm(app)() as db:
         # Counted under a per-owner lock, so two requests can't both take the third slot.
-        key = f"assistant_jobs:{owner_id}"
-        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-        helping = on_helper_thread().label("helping")
-        rows = (
-            await db.execute(
-                select(
-                    AssistantJob.status,
-                    AssistantJob.outside,
-                    AssistantJob.agent_id,
-                    helping,
-                    func.count(),
-                )
-                .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
-                .group_by(AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id, helping)
-            )
-        ).all()
-
-        def count(
-            status: str,
-            *,
-            out: bool | None = None,
-            agent: str | None = None,
-            helper: bool = False,
-        ) -> int:
-            return sum(
-                int(n)
-                for s, o, a, h, n in rows
-                if s == status
-                and bool(h) == helper
-                and (out is None or o == out)
-                and (agent is None or a == agent)
-            )
-
+        count = await _owner_counts(db, owner_id)
         status = None
         if agent_id is not None:
             from zerolag.employees.models import Employee
@@ -772,6 +754,48 @@ async def start_job(
         await _end(app, job_id, "error", FAILED)
         raise
     return job_id
+
+
+Counter = Callable[..., int]
+
+
+async def _owner_counts(db: AsyncSession, owner_id: str) -> Counter:
+    """Take the owner's job lock (held to the end of `db`'s transaction) and count their
+    active jobs: `count(status, out=, agent=, helper=)`."""
+    key = f"assistant_jobs:{owner_id}"
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+    helping = on_helper_thread().label("helping")
+    rows = (
+        await db.execute(
+            select(
+                AssistantJob.status,
+                AssistantJob.outside,
+                AssistantJob.agent_id,
+                helping,
+                func.count(),
+            )
+            .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
+            .group_by(AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id, helping)
+        )
+    ).all()
+
+    def count(
+        status: str,
+        *,
+        out: bool | None = None,
+        agent: str | None = None,
+        helper: bool = False,
+    ) -> int:
+        return sum(
+            int(n)
+            for s, o, a, h, n in rows
+            if s == status
+            and bool(h) == helper
+            and (out is None or o == out)
+            and (agent is None or a == agent)
+        )
+
+    return count
 
 
 async def _start_workflow(job_id: str) -> None:
@@ -909,19 +933,33 @@ async def boundary(job_id: str) -> list | None:
     assert _rt is not None
     async with _sm(_rt.app)() as db:
         job = await db.get(AssistantJob, job_id)
-    if job is None:
-        return ["error", FAILED]
-    if job.status not in ACTIVE:
-        return [job.status, job.error]
-    if job.stop_requested:
-        return ["stopped", None]
-    if job.steps >= job.max_steps:
-        return ["error", STEP_LIMIT]
-    if job.spent_usd >= job.max_usd:
-        return ["error", SPEND_LIMIT]
-    if job.active_seconds >= job.max_seconds:
-        return ["error", TIME_LIMIT]
+        if job is None:
+            return ["error", FAILED]
+        if job.status not in ACTIVE:
+            return [job.status, job.error]
+        if job.stop_requested:
+            return ["stopped", None]
+        if job.steps >= job.max_steps:
+            return ["error", STEP_LIMIT]
+        if job.spent_usd >= job.max_usd or await _chain_spent(db, job):
+            return ["error", SPEND_LIMIT]
+        if job.active_seconds >= job.max_seconds:
+            return ["error", TIME_LIMIT]
     return None
+
+
+async def _chain_spent(db: AsyncSession, job: AssistantJob) -> bool:
+    """A job in a chain of hand-offs (one, or a root that made any) whose task's one budget
+    is used up: the root's `max_usd` binds every job in it, the root included."""
+    from zerolag.handoffs import chain
+    from zerolag.handoffs.models import Handoff
+
+    if job.handoff_id is None:
+        made = await db.scalar(select(Handoff.id).where(Handoff.root_job_id == job.id).limit(1))
+        if made is None:
+            return False
+    pos = await chain.position_of(db, job)
+    return await chain.budget_left(db, pos.root_job_id) <= 0
 
 
 async def _messages(db: AsyncSession, job: AssistantJob, spec: JobSpec, before: int) -> list:
@@ -1213,7 +1251,12 @@ async def _run_tool(ctx: JobContext, spec: JobSpec, name: str, data: Any) -> Too
 
 async def wait_poll(job_id: str, seq: int, polls: int) -> str:
     """One look at what step `seq` waits on: "wait", "done" (its result is stored for the
-    model) or "stop". Not counted as active time."""
+    model) or "stop". Not counted as active time.
+
+    A waiting job resumes only within the owner's running slots (MAX_RUNNING_JOBS; an outside
+    job also MAX_OUTSIDE_RUNNING, a helper thread's MAX_HELPER_RUNNING): with none free, a
+    ready result is kept on the step (`held`) and the job stays waiting; a later poll resumes
+    it with that result, without asking the waiter again."""
     assert _rt is not None
     app = _rt.app
     settings = app.state.settings
@@ -1229,42 +1272,69 @@ async def wait_poll(job_id: str, seq: int, polls: int) -> str:
         body = unseal(row.body_json, settings) or {}
         wait = body.get("wait") or {}
         ctx = _ctx(app, job)
-        outside = job.outside
-    poll = _WAITERS.get(wait.get("kind", ""))
-    result: dict | None
-    if poll is None:
-        result = {"ok": False, "error": FAILED}
-    else:
-        try:
-            result = await poll(ctx, str(wait.get("ref", "")))
-        except Exception as exc:  # noqa: BLE001 - try again at the next poll
-            log.error("assistant waiter %s failed: %s", wait.get("kind"), type(exc).__name__)
-            result = None
+        outside, owner_id = job.outside, job.owner_id
+        helper = (
+            await db.scalar(
+                select(AssistantThread.helper_user_id).where(AssistantThread.id == job.thread_id)
+            )
+            is not None
+        )  # a collaborator's helper-thread job: counted in the helpers' own slots
+    result: dict | None = body.get("held")
     if result is None:
-        bound = wait.get("max_seconds")
-        if bound is None:
-            bound = settings.approval_ttl_hours * 3600 + 3600
-        if _rt.waited_s(polls) < float(bound):
-            return "wait"
-        result = {"ok": False, "error": WAIT_TIMED_OUT}
-    body.update(result=result, flag="next")
+        result = await _poll_waiter(ctx, wait)
+        if result is None:
+            bound = wait.get("max_seconds")
+            if bound is None:
+                bound = settings.approval_ttl_hours * 3600 + 3600
+            if _rt.waited_s(polls) < float(bound):
+                return "wait"
+            result = {"ok": False, "error": WAIT_TIMED_OUT}
     async with _sm(app)() as db:
+        count = await _owner_counts(db, owner_id)
+        if helper:
+            full = count("running", helper=True) >= MAX_HELPER_RUNNING
+        else:
+            full = count("running") >= MAX_RUNNING_JOBS or (
+                outside and count("running", out=True) >= MAX_OUTSIDE_RUNNING
+            )
+        if full:
+            body["held"] = result  # no slot: the next poll resumes with it
+        else:
+            body.pop("held", None)
+            body.update(result=result, flag="next")
         await db.execute(
             update(AssistantStep)
             .where(AssistantStep.job_id == job_id, AssistantStep.seq == seq)
             .values(body_json=seal(body, settings))
         )
-        resumed = (
-            await db.execute(
-                update(AssistantJob)
-                .where(AssistantJob.id == job_id, AssistantJob.status == "waiting")
-                .values(status="running")
-            )
-        ).rowcount
+        resumed = 0
+        if not full:
+            resumed = (
+                await db.execute(
+                    update(AssistantJob)
+                    .where(AssistantJob.id == job_id, AssistantJob.status == "waiting")
+                    .values(status="running")
+                )
+            ).rowcount
         await db.commit()
+    if full:
+        return "wait"
     if outside and resumed:
         await _notify(job_id, _status("running"))
     return "done"
+
+
+async def _poll_waiter(ctx: JobContext, wait: dict) -> dict | None:
+    """The registered waiter's answer for `wait`, or None (still waiting, or it failed: tried
+    again at the next poll)."""
+    poll = _WAITERS.get(wait.get("kind", ""))
+    if poll is None:
+        return {"ok": False, "error": FAILED}
+    try:
+        return await poll(ctx, str(wait.get("ref", "")))
+    except Exception as exc:  # noqa: BLE001 - try again at the next poll
+        log.error("assistant waiter %s failed: %s", wait.get("kind"), type(exc).__name__)
+        return None
 
 
 async def finish(job_id: str, status: str, error: str | None) -> str:
@@ -1277,8 +1347,9 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
     """End the job once: its status and sentence, an `error` message for the person, its
     token revoked. Stopped or failed jobs cancel their pending approvals and browser jobs.
 
-    An outside job's observers hear its end after the commit; called again on an ended job
-    (a step run again after a restart), they hear it again, so a crash never loses it."""
+    The observers hear its end after the commit (an outside job's, and the `all_jobs` ones);
+    called again on an ended job (a step run again after a restart), they hear it again, so a
+    crash never loses it."""
     from zerolag.browser import runs as browser_runs
 
     settings = app.state.settings
@@ -1292,8 +1363,7 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
         if job.status not in ACTIVE:
             ended, outside = job.status, job.outside
             await db.rollback()
-            if outside:
-                await _notify(job_id, _status(ended))
+            await _notify_end(job_id, ended, outside)
             return
         outside = job.outside
         job.status = status
@@ -1334,8 +1404,7 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
     if _rt is not None:
         _rt.tokens.pop(job_id, None)
         _rt.specs.pop(job_id, None)
-    if outside:
-        await _notify(job_id, _status(status))
+    await _notify_end(job_id, status, outside)
 
 
 async def _expire_job_approvals(db: AsyncSession, job: AssistantJob) -> None:
@@ -1476,6 +1545,7 @@ async def launch(
     import zerolag.assistant.tools
     import zerolag.employees.routines
     import zerolag.employees.spec
+    import zerolag.handoffs.lifecycle
     import zerolag.handoffs.to_employee
     import zerolag.outside.tasks
     import zerolag.outside.webhooks  # noqa: F401  (outside tasks' observer and ticks)

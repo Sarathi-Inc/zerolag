@@ -69,10 +69,17 @@ async def running(app) -> AsyncIterator:
 # --- helpers ---------------------------------------------------------------------------------
 
 
-async def _setup(app, *, outside: bool = False, max_usd: str = "1.00", spent: str = "0"):
+async def _setup(
+    app,
+    *,
+    outside: bool = False,
+    max_usd: str = "1.00",
+    spent: str = "0",
+    email: str = "o@example.com",
+):
     """An owner, Delegate's (caller) job, and one active employee member."""
     async with app.state.sessionmaker() as db:
-        owner = await _user(db)
+        owner = await _user(db, email)
         writer = await _employee(db, owner, "Writer")
         delegate = (await ensure_identity(db, owner.id)).agent_id
         thread = AssistantThread(owner_id=owner.id, outside=outside)
