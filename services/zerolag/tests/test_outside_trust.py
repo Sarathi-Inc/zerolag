@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import func, select, text
@@ -29,7 +29,7 @@ from zerolag.employees import tools as et
 from zerolag.employees.prompt import UNATTENDED
 from zerolag.memory import tools as memory_tools
 
-DBOS_DB = "zerolag_dbos_test_outside_trust"
+DBOS_DB = side_db("zerolag_dbos_test_outside_trust")
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 FAST = {"poll_fast_s": 0.05, "poll_slow_s": 0.1, "poll_fast_for_s": 0.2}
 
