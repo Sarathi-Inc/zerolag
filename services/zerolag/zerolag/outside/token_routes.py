@@ -12,10 +12,12 @@ from sqlalchemy import select
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant.routes import session_only
+from zerolag.builder.models import Project
+from zerolag.employees.names import join_shown_name, shown_name
 from zerolag.http import require_json
 from zerolag.outside import permissions, tokens
 from zerolag.outside.keys import OutsideRefused
-from zerolag.outside.models import PersonalToken
+from zerolag.outside.models import PersonalToken, TokenEvent
 from zerolag.proxy.limits import effective_cap
 
 router = APIRouter(
@@ -27,6 +29,9 @@ Owner = Annotated[User, Depends(current_user)]
 EXPIRY_DAYS = (30, 90)
 DEFAULT_DAYS = 90
 DEFAULT_CAP = Decimal("10.00")
+EVENTS_PAGE = 50
+BAD_CURSOR = "That cursor isn't valid; use next_cursor from the last page."
+NOT_FOUND = "That token wasn't found."
 ONE_EXPIRY = "Choose 30 days, 90 days or a date for the token to expire."
 
 
@@ -113,3 +118,56 @@ async def revoke_token(token_id: str, request: Request, db: Db, owner: Owner) ->
         await tokens.revoke(db, request.app.state.settings, owner.id, token_id)
     except OutsideRefused as e:
         raise HTTPException(status_code=e.status, detail=e.sentence) from None
+
+
+@router.get("/{token_id}/events")
+async def token_events(
+    token_id: str, db: Db, owner: Owner, cursor: str | None = None
+) -> dict[str, Any]:
+    """The token's calls, newest first, 50 a page; `cursor` is the last event id of the page
+    before."""
+    token = await db.get(PersonalToken, token_id)
+    if token is None or token.owner_id != owner.id:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    query = select(TokenEvent).where(TokenEvent.token_id == token.id)
+    if cursor:
+        after = await db.scalar(
+            select(TokenEvent.created_at).where(
+                TokenEvent.id == cursor, TokenEvent.token_id == token.id
+            )
+        )
+        if after is None:
+            raise HTTPException(status_code=400, detail=BAD_CURSOR)
+        query = query.where(
+            (TokenEvent.created_at < after)
+            | ((TokenEvent.created_at == after) & (TokenEvent.id < cursor))
+        )
+    rows = list(
+        await db.scalars(
+            query.order_by(TokenEvent.created_at.desc(), TokenEvent.id.desc()).limit(
+                EVENTS_PAGE + 1
+            )
+        )
+    )
+    page = rows[:EVENTS_PAGE]
+    ids = {e.project_id for e in page if e.project_id}
+    names: dict[str, str] = {}
+    if ids:
+        found = await db.execute(
+            join_shown_name(select(Project.id, shown_name()).select_from(Project)).where(
+                Project.id.in_(ids)
+            )
+        )
+        names = {project_id: name for project_id, name in found.all() if name}
+    return {
+        "events": [
+            {
+                "call": e.call,
+                "agent": names.get(e.project_id) if e.project_id else None,
+                "outcome": e.outcome,
+                "at": _iso(e.created_at),
+            }
+            for e in page
+        ],
+        "next_cursor": page[-1].id if len(rows) > EVENTS_PAGE else None,
+    }

@@ -633,6 +633,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("PUT", "/api/employees/{project_id}/can-ask"): _create_helper_employee,
     ("GET", "/api/employees/{project_id}/can-ask/options"): _create_helper_employee,
     ("DELETE", "/api/personal-tokens/{token_id}"): _create_personal_token,
+    ("GET", "/api/personal-tokens/{token_id}/events"): _create_personal_token,
     ("PATCH", "/api/memory/{memory_id}"): _create_memory,
     ("DELETE", "/api/memory/{memory_id}"): _create_memory,
     ("POST", "/api/memory/{memory_id}/undo"): _create_memory,

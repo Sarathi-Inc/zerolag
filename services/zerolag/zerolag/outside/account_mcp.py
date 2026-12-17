@@ -10,6 +10,8 @@ the calling token can't ask Delegate, and those tools refuse such a token too. R
 `ToolError`s with plain sentences. The session manager runs in the API's lifespan.
 """
 
+import logging
+from collections.abc import Awaitable
 from typing import Any
 
 from fastapi import FastAPI
@@ -25,7 +27,7 @@ from zerolag.builder.models import Project
 from zerolag.employees.identity import NotAnEmployee, load_plan
 from zerolag.employees.models import Employee
 from zerolag.employees.names import join_shown_name, shown_name
-from zerolag.outside import intake, tokens
+from zerolag.outside import audit, intake, tokens
 from zerolag.outside import tasks as ot
 from zerolag.outside.guard import KeyGuard, token_caller
 from zerolag.outside.keys import NOT_FOUND, OutsideRefused
@@ -33,6 +35,7 @@ from zerolag.outside.mcp import Started, _guarded
 from zerolag.outside.models import PersonalToken
 from zerolag.outside.permissions import has
 
+log = logging.getLogger(__name__)
 PATH = "/mcp"
 NAME = "Zerolag"
 INSTRUCTIONS = (
@@ -70,6 +73,40 @@ def _with_delegate() -> PersonalToken:
     if not has(token, "delegate"):
         raise OutsideRefused(403, NO_DELEGATE)
     return token
+
+
+async def _audited[T](
+    app: FastAPI, call: str, work: Awaitable[T], seen: dict[str, str] | None = None
+) -> T:
+    """Runs a tool's work as `_guarded` does, then records and commits the event (in its own
+    session) before the tool answers. `seen["project_id"]` is the agent the work reached."""
+    token = _token()
+    result: tuple[str, int] = ("failed", 500)
+
+    async def run() -> T:
+        nonlocal result
+        try:
+            answer = await work
+        except OutsideRefused as exc:
+            result = ("refused", exc.status)
+            raise
+        except Exception:
+            result = ("failed", 500)
+            raise
+        result = ("done", 200)
+        return answer
+
+    try:
+        return await _guarded(run())
+    finally:
+        try:
+            async with app.state.sessionmaker() as db:
+                await audit.record(
+                    db, token, call, *result, project_id=(seen or {}).get("project_id")
+                )
+                await db.commit()
+        except Exception as exc:  # noqa: BLE001  (a lost event must not undo the call)
+            log.error("a token call could not be recorded: %s", type(exc).__name__)
 
 
 def _key(text: str) -> str:
@@ -136,7 +173,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
                 for e, name in await _reachable(app, _token())
             ]
 
-        return await _guarded(listed())
+        return await _audited(app, "list_employees", listed())
 
     @server.tool(
         description=(
@@ -146,13 +183,16 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
         )
     )
     async def ask_employee(employee: str, input: str, data: dict | None = None) -> Started:
+        seen: dict[str, str] = {}
+
         async def start() -> Started:
             token = _token()
             found = await _find(app, token, employee)
+            seen["project_id"] = found.project_id
             task = await intake.start(app, found, token, {"input": input, "data": data}, None)
             return Started(task_id=task.id, status=task.status)
 
-        return await _guarded(start())
+        return await _audited(app, "ask_employee", start(), seen)
 
     @server.tool(
         description=(
@@ -165,7 +205,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
             task = await intake.own_task(app, _token(), task_id)
             return await ot.view(app, task)
 
-        return await _guarded(get())
+        return await _audited(app, "get_task", get())
 
     @server.tool(description="Stop a task. Asking again, or for an ended task, changes nothing.")
     async def cancel_task(task_id: str) -> dict[str, Any]:
@@ -173,7 +213,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
             task = await ot.cancel(app, await intake.own_task(app, _token(), task_id))
             return await ot.view(app, task)
 
-        return await _guarded(cancel())
+        return await _audited(app, "cancel_task", cancel())
 
     @server.tool(
         description=(
@@ -186,7 +226,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
             task = await intake.start(app, None, _with_delegate(), {"input": input}, None)
             return Started(task_id=task.id, status=task.status)
 
-        return await _guarded(start())
+        return await _audited(app, "ask_delegate", start())
 
     @server.tool(
         description=(
@@ -199,7 +239,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
             task = await ot.reply(app, _with_delegate(), task_id, answer)
             return Started(task_id=task.id, status=task.status)
 
-        return await _guarded(answered())
+        return await _audited(app, "reply", answered())
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(

@@ -34,6 +34,7 @@ TaskStatus = Literal[
 ]
 TaskEventKind = Literal["status", "tool_call", "cost"]
 WebhookEvent = Literal["waiting", "ended"]
+TokenEventOutcome = Literal["done", "refused", "requested", "failed"]
 
 # How an outside task's key or token is named on approval cards, Work runs and Delegate history.
 FROM_OUTSIDE = "From outside · "
@@ -78,6 +79,28 @@ class PersonalToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class TokenEvent(Base):
+    """One call a personal token made: which call, on which agent, how it ended. Never its
+    arguments or result. Kept 90 days (`outside/audit.py`)."""
+
+    __tablename__ = "token_events"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('done','refused','requested','failed')", name="ck_token_events_outcome"
+        ),
+        Index("ix_token_events_token_id_created_at", "token_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("tev"))
+    token_id: Mapped[str] = mapped_column(ForeignKey("personal_tokens.id", ondelete="CASCADE"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    call: Mapped[str] = mapped_column(String(60))
+    project_id: Mapped[str | None] = mapped_column(String, default=None)
+    outcome: Mapped[TokenEventOutcome] = mapped_column(String)
+    status: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class EmployeeTask(Base):
