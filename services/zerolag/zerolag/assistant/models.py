@@ -114,6 +114,8 @@ class AssistantThread(Base):
     read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A thread an outside caller's task runs on (one per task): not the employee's chat.
     outside: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # A thread a hand-off runs on (one per hand-off): not the employee's chat.
+    handoff: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A private thread has no memory block, no memory tools and no saves.
     private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A collaborator's helper thread (owned by the owner's account): the collaborator.
@@ -194,6 +196,14 @@ class AssistantJob(Base):
     input_json: Mapped[str] = mapped_column(Text)  # Fernet ciphertext: the first messages
     # An AI employee's job: the version whose learned rules it loaded (Level 8).
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
+    # The hand-off this job serves (None: a job of its own).
+    handoff_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "handoffs.id", ondelete="SET NULL", use_alter=True, name="fk_assistant_jobs_handoff"
+        ),
+        default=None,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
