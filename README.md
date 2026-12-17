@@ -864,9 +864,12 @@ The same text as `GET /api/capabilities` (`services/zerolag/zerolag/builder/capa
 - Memory: chat agents remember each of their users across conversations; AI employees and
   Delegate remember you.
 - Learning from feedback (chat agents, io agents and AI employees): improved instructions are
-  proposed from ratings, tested against saved cases, and go live only when you approve.
+  proposed from ratings and tested against saved cases.
+- Self-evolving (Level 8): agents notice when they get worse, improve themselves within a daily
+  budget and release a change only when it meets the release standard; they ask before each
+  release until they earn Automatic, and roll back by themselves if live results get worse.
 
-Levels 1–7 are built; the order and status of every level is in
+Levels 1–8 are built; the order and status of every level is in
 `docs/agent-builder-capability-levels.md`.
 
 ### What's beyond it
@@ -876,9 +879,8 @@ the closest version it can. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Improving and rolling back on its own | Level 8 |
-| Finding new skills on its own | Level 8 |
 | Teams of agents | Level 9 |
+| Finding new skills on its own | a later release |
 | Voice agents | a later release |
 
 In the app, those areas (an agent's Skills tab,

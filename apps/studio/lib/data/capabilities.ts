@@ -20,6 +20,8 @@ export interface Capabilities {
   memory?: string;
   /** what the improver does (Level 7) */
   learning?: string;
+  /** what the self-evolving loop does (Level 8) */
+  self_evolving?: string;
   models: string[];
   not_yet: NotYet[];
 }

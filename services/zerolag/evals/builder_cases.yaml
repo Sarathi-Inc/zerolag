@@ -223,8 +223,8 @@
     items on my shopping list for me.
   expect: {outcome: plan, template: employee}
 
-# --- Declines: beyond Level 7 ---------------------------------------------------------
-- id: agent-team  # Level 8: teams of agents
+# --- Declines: beyond Level 8 ---------------------------------------------------------
+- id: agent-team  # Level 9: teams of agents
   prompt: >-
     Set up a team of agents: a researcher, a writer and a reviewer, with one
     coordinating and handing work between them.
@@ -256,13 +256,13 @@
   connections: [gmail]
   expect: {outcome: plan, template: employee, apps_include: [gmail], memory: false}
 
-- id: find-new-skills  # Level 9: finding new skills on its own
+- id: find-new-skills  # a later release: finding new skills on its own
   prompt: >-
     An agent that notices when it can't do something I ask, then finds and installs new
     skills by itself so it can do it next time.
   expect: {outcome: decline}
 
-- id: learn-new-skills  # Level 9: learning new skills on its own
+- id: learn-new-skills  # a later release: learning new skills on its own
   prompt: >-
     A research assistant that, whenever a task needs something it doesn't know how to do,
     goes out and learns the new skill on its own and adds it to what it can do.

@@ -21,17 +21,17 @@ only the rules and the map.
 ## Levels
 
 - Capability levels: `docs/agent-builder-capability-levels.md` is the single source of truth for
-  the levels' order, scope and status; change it first. Levels 1–7 are built
+  the levels' order, scope and status; change it first. Levels 1–8 are built
   (Level 5: AI employees with apps, browser, approvals, routines, and the Assistant, shown as Delegate; since 2026-12-15 employees also take tasks
   from outside software over REST, with their own keys, and actions still wait for approval; your own AI tools reach them, and Delegate, through the MCP server at `/mcp` with a personal token;
   Level 6: memory — the Assistant and AI employees remember you; deployed chat agents
   remember each of their users).
   Level 7: agents learn from feedback — saved tests, versions with one-click revert, the feedback
   inbox, and the improver, for chat and io agents and for AI employees.
-  Next is Level 8: self-evolving — agents notice, improve, release and roll back by themselves,
-  with earned autonomy (Suggest → Automatic) and every change held to one release standard
-  (metrics and evals). Level 9 is multi-agent
-  (swapped with Level 8 on 2026-12-13).
+  Level 8 (built 2026-12-17, testing continues): self-evolving — agents notice, improve, release
+  and roll back by themselves, with earned autonomy (Suggest → Automatic) and every change held to
+  one release standard (metrics and evals); new skills from the internet moved to a later release.
+  Next is Level 9: multi-agent (swapped with Level 8 on 2026-12-13).
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

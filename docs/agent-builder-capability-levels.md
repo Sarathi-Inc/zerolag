@@ -23,8 +23,8 @@ For each level:
 | 5 | Integration agent (apps, browser, approvals, Delegate, AI employees) | Built (2026-12-05) |
 | 6 | Memory agent | Built (2026-12-07) |
 | 7 | Learning agent (feedback, saved tests, versions, the improver) | Built (2026-12-10) |
-| 8 | Self-evolving agent (the loop, held to a release standard) | **Next** |
-| 9 | Multi-agent | Later |
+| 8 | Self-evolving agent (the loop, held to a release standard) | Built (2026-12-17) |
+| 9 | Multi-agent | **Next** |
 
 ---
 
@@ -162,7 +162,11 @@ For each level:
 
 ---
 
-## Level 8 — Self-evolving agent (next)
+## Level 8 — Self-evolving agent (built)
+
+> Status 2026-12-17: called built by the owner after the first days of the pilot (live since
+> 2026-12-15); it works well enough, and testing and improving go on. New skills from the
+> internet (below) are not built and move to a later release.
 
 > Status 2026-12-14: Level 8 plans 1–2 built. Plan 1: pools with teeth, quality scores,
 > anchors, itemised rules, the release gate and scorecard, the self-improvement setting. Plan 2:
@@ -253,7 +257,7 @@ judged on at least 20 runs): roll back by itself when failed runs rise by more t
 thumbs-down or tool errors or refused approvals double (at least 3), or cost per run rises over
 50%. The runs that went wrong become draft tests, and the agent returns to Suggest.
 
-**Later, optional: new skills from the internet.** The agent finds a skill or tool (skill repos,
+**Later, optional (a later release, not part of the built Level 8): new skills from the internet.** The agent finds a skill or tool (skill repos,
 MCP registries, GitHub; sources to be decided), checks it for safety, tries it in a sandbox, and
 adds it only if it meets the release standard. It starts as a suggestion the owner approves before
 anything is installed. Built only once the loop is proven.
@@ -262,7 +266,7 @@ anything is installed. Built only once the loop is proven.
 
 ---
 
-## Level 9 — Multi-agent
+## Level 9 — Multi-agent (next)
 
 **Agent can**
 - Work as a team of agents, with one coordinating.
