@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { whenWords } from "@/lib/employees";
 import { listProjects } from "@/lib/data/agents";
+import { getUsageToday } from "@/lib/data/usage";
 import type { ProjectSummary } from "@/lib/data/types";
 import {
   NAME_MAX,
@@ -13,6 +14,7 @@ import {
   REVOKE_TOKEN_CONFIRM,
   TOKEN_SHOWN_ONCE,
   canCreate,
+  defaultCap,
   capWords,
   claudeCodeConfig,
   curlExample,
@@ -179,18 +181,22 @@ export interface CreateFormProps {
   agents: ProjectSummary[];
   busy: boolean;
   onCreate: (body: Parameters<typeof createPersonalToken>[0]) => void;
+  /** the owner's own daily cap in dollars, when known: the form starts at the lower of it and $10 */
+  ownerCap?: number | null;
 }
 
 /** Name, permissions, reach, daily cap, risky-action confirmation and when it expires. */
-export function CreateTokenForm({ agents, busy, onCreate }: CreateFormProps) {
+export function CreateTokenForm({ agents, busy, onCreate, ownerCap = null }: CreateFormProps) {
   const [name, setName] = useState("");
   const [permissions, setPermissions] = useState<Permission[]>([]);
   const [all, setAll] = useState(true);
   const [chosen, setChosen] = useState<string[]>([]);
-  const [cap, setCap] = useState("10.00");
+  // Until the person types one, the cap follows the owner's (which may load after the form opens).
+  const [typedCap, setCap] = useState<string | null>(null);
+  const cap = typedCap ?? defaultCap(ownerCap);
   const [expiry, setExpiry] = useState<"30" | "90" | "date">("90");
   const [date, setDate] = useState("");
-  const ready = canCreate({ name, permissions, all, chosen, cap, expiry, date });
+  const ready = canCreate({ name, permissions, all, chosen, cap, expiry, date, ownerCap });
   const reach = needsReach(permissions);
   return (
     <form
@@ -265,9 +271,9 @@ export function CreateTokenForm({ agents, busy, onCreate }: CreateFormProps) {
         <label htmlFor="token-cap" className="text-[13px] font-semibold text-text">
           Daily spending cap (dollars)
         </label>
-        <Input id="token-cap" aria-describedby="token-cap-d" type="number" min="0.01" step="0.01" inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value)} className="max-w-32" />
+        <Input id="token-cap" aria-describedby="token-cap-d" type="number" min="0.50" max={ownerCap ?? undefined} step="0.01" inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value)} className="max-w-32" />
         <p id="token-cap-d" className="text-[13px] text-muted">
-          At most your own daily cap
+          At most your own daily cap{ownerCap != null ? ` of $${ownerCap.toFixed(2)}` : ""}, and at least $0.50
         </p>
       </div>
       <div className="flex flex-col gap-1">
@@ -309,6 +315,7 @@ export function PersonalAccess() {
   const [tokens, setTokens] = useState<PersonalToken[] | null>(null);
   const [baseUrl, setBaseUrl] = useState("");
   const [agents, setAgents] = useState<ProjectSummary[]>([]);
+  const [ownerCap, setOwnerCap] = useState<number | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -330,6 +337,14 @@ export function PersonalAccess() {
       (l) => live && setAgents(l),
       () => {},
     );
+    // So the cap starts where the server allows; without it the server's sentence shows.
+    getUsageToday().then(
+      (t) => {
+        const cap = Number(t.cap_usd);
+        if (live && Number.isFinite(cap)) setOwnerCap(cap);
+      },
+      () => {},
+    );
     return () => {
       live = false;
     };
@@ -348,6 +363,7 @@ export function PersonalAccess() {
       ) : creating ? (
         <CreateTokenForm
           agents={agents}
+          ownerCap={ownerCap}
           busy={busy}
           onCreate={(body) => {
             setBusy(true);

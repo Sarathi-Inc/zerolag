@@ -3,7 +3,8 @@ import { whenWords } from "./employees";
 
 /** Typed client for /api/personal-tokens: the owner's own AI tools reach Zerolag with these. */
 
-export type Permission = "read" | "read:sensitive" | "use" | "delegate" | "build" | "deploy" | "manage" | "admin";
+/** Mirrors the server's PERMISSIONS (`outside/permissions.py`), in its order. */
+export type Permission = "read" | "read:sensitive" | "build" | "use" | "approve" | "delegate" | "deploy" | "admin";
 
 /** The permissions this release offers, with the words the form and the rows use. */
 export const OFFERED_PERMISSIONS: { value: Permission; label: string; description: string }[] = [
@@ -11,7 +12,7 @@ export const OFFERED_PERMISSIONS: { value: Permission; label: string; descriptio
   {
     value: "read:sensitive",
     label: "Read details",
-    description: "Read details — also connection accounts and allowed actions. Never secret values.",
+    description: "Read details — also allowed actions and custom app addresses. Never secret values.",
   },
   { value: "use", label: "Use", description: "Use — give AI employees tasks." },
   {
@@ -126,8 +127,17 @@ export function sortTokens<T extends Pick<PersonalToken, "expires_at">>(tokens: 
   return [...tokens.filter((t) => !isExpired(t.expires_at, now)), ...tokens.filter((t) => isExpired(t.expires_at, now))];
 }
 
+/** The smallest daily cap a token may have (the server's MIN_CAP). */
+export const MIN_CAP = 0.5;
+/** The cap the form starts with: $10, or the owner's own daily cap when that is lower. */
+export function defaultCap(ownerCap: number | null | undefined): string {
+  const cap = ownerCap != null && Number.isFinite(ownerCap) && ownerCap > 0 ? Math.min(10, ownerCap) : 10;
+  return cap.toFixed(2);
+}
+
 /** The create form is ready with a name, a permission, reach when the permission needs it
- *  (all agents or some), a cap above zero and, for "On a date", a date. */
+ *  (all agents or some), a cap from $0.50 (as it is sent, to the cent) up to the owner's own
+ *  daily cap when known and, for "On a date", a date. */
 export function canCreate(f: {
   name: string;
   permissions: Permission[];
@@ -136,15 +146,18 @@ export function canCreate(f: {
   cap: string;
   expiry: "30" | "90" | "date";
   date: string;
+  /** the owner's own daily cap, when known */
+  ownerCap?: number | null;
 }): boolean {
-  const cap = Number(f.cap);
+  const cap = Number(Number(f.cap).toFixed(2)); // as it is sent
   return (
     !!f.name.trim() &&
     f.permissions.length > 0 &&
     (!needsReach(f.permissions) || f.all || f.chosen.length > 0) &&
     f.cap.trim() !== "" &&
     Number.isFinite(cap) &&
-    cap > 0 &&
+    cap >= MIN_CAP &&
+    (f.ownerCap == null || cap <= f.ownerCap) &&
     (f.expiry !== "date" || !!f.date)
   );
 }

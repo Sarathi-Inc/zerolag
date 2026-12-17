@@ -24,6 +24,7 @@ import {
   TOKEN_SHOWN_ONCE,
   canCreate,
   claudeCodeConfig,
+  defaultCap,
   curlExample,
   dateBounds,
   expiryFields,
@@ -98,7 +99,20 @@ describe("personal tokens", () => {
     expect(canCreate({ ...f, permissions: ["delegate"], name: " " })).toBe(false);
     expect(canCreate({ ...f, permissions: ["delegate"], cap: "" })).toBe(false);
     expect(canCreate({ ...f, permissions: ["delegate"], cap: "0" })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "0.49" })).toBe(false); // below $0.50
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "0.004" })).toBe(false); // sent as 0.00
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "0.50" })).toBe(true);
+    expect(canCreate({ ...f, permissions: ["delegate"], ownerCap: 5 })).toBe(false); // above the owner's
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "5", ownerCap: 5 })).toBe(true);
     expect(canCreate({ ...f, permissions: ["delegate"], expiry: "date" })).toBe(false);
+  });
+  it("starts the cap at $10 or the owner's lower cap", () => {
+    expect(defaultCap(null)).toBe("10.00");
+    expect(defaultCap(25)).toBe("10.00");
+    expect(defaultCap(2)).toBe("2.00");
+    const out = renderToStaticMarkup(createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {}, ownerCap: 2 }));
+    expect(out).toContain('value="2.00"');
+    expect(out).toContain("At most your own daily cap of $2.00, and at least $0.50");
   });
   it("names the reach in words", () => {
     expect(reachWords(token(), {})).toBe("All agents");
@@ -107,6 +121,9 @@ describe("personal tokens", () => {
   });
   it("offers four permissions with the agreed words", () => {
     expect(OFFERED_PERMISSIONS.map((p) => p.value)).toEqual(["read", "read:sensitive", "use", "delegate"]);
+    expect(OFFERED_PERMISSIONS[1].description).toBe(
+      "Read details — also allowed actions and custom app addresses. Never secret values.",
+    );
     expect(OFFERED_PERMISSIONS[3].description).toBe(
       "Delegate — ask Delegate. It can act across your account; actions still wait for your approval.",
     );
