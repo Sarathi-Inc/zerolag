@@ -148,7 +148,12 @@ def test_capabilities_build_employees_and_level_9_still_declines(app):
     assert c.employees == EMPLOYEES
     assert all(n.level != "Level 5" for n in c.not_yet)
     assert all("App integrations" not in n.feature for n in c.not_yet)
-    assert [n.level for n in c.not_yet] == ["Level 9", "a later release", "a later release"]
+    assert [n.level for n in c.not_yet] == [
+        "Level 9",
+        "Level 10",
+        "a later release",
+        "a later release",
+    ]
     assert all("Improving" not in n.feature for n in c.not_yet)
     txt = capability_text(c)
     assert f"- {EMPLOYEES}" in txt
