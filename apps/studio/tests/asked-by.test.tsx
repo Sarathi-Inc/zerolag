@@ -8,7 +8,7 @@ vi.mock("next/link", () => ({
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {} }) }));
 vi.mock("sonner", () => ({ toast: () => {} }));
 
-import { EmployeeThreadList, HandoffThreadBar, threadEntries } from "@/components/studio/employee/employee-chat";
+import { EmployeeThreadList, HandoffThreadBar, threadEntries, traceCloseHref } from "@/components/studio/employee/employee-chat";
 import { ChainLine } from "@/components/studio/approvals/approval-card";
 import { whoText } from "@/components/studio/project-feedback";
 import { HANDOFF_THREAD_NOTE, askedBy, canMessage, handoffHref, runHref, traceHref, type RoutineRun } from "@/lib/employees";
@@ -61,6 +61,15 @@ describe("Asked by other agents", () => {
     expect(bar).toContain("Hand-offs");
     expect(bar).toContain(`href="${traceHref("prj_1", "job_root")}"`);
     expect(traceHref("prj_1", "job_root")).toBe("/agents/prj_1?trace=job_root");
+  });
+
+  it("opens the trace over the hand-off's thread, so Close returns to it", () => {
+    const href = traceHref("prj_1", "job_root", "th_h");
+    expect(href).toBe("/agents/prj_1?thread=th_h&handoff=1&trace=job_root");
+    const bar = renderToStaticMarkup(createElement(HandoffThreadBar, { projectId: "prj_1", rootJobId: "job_root", threadId: "th_h" }));
+    expect(bar).toContain(`href="${href.replace(/&/g, "&amp;")}"`);
+    const q = new URL(href, "http://x").searchParams;
+    expect(traceCloseHref("prj_1", q.get("thread"), q.get("handoff") === "1")).toBe(handoffHref("prj_1", "th_h"));
   });
 
   it("shows no trace link when the hand-off is gone", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Square } from "lucide-react";
 import { toast } from "sonner";
@@ -50,7 +50,7 @@ import { Button } from "@/components/ui/button";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { MessageView, type RateTarget } from "@/components/studio/assistant/message-view";
-import { HandoffTrace } from "@/components/studio/handoff-trace";
+import { HandoffTrace, traceSpots } from "@/components/studio/handoff-trace";
 
 /** How often a quiet thread is checked for a new routine run or reply. */
 const IDLE_POLL_MS = 15_000;
@@ -183,32 +183,44 @@ export const threadOrigin = (isChat: boolean): RateTarget["from"] => (isChat ? "
 
 /** A thread's messages: each routine run under its divider, then its plan, progress, approvals and
  *  result, with thumbs under each finished job's final answer. `ownerApproves`: a collaborator's
- *  view, where approval cards show their own words (only the owner opens an approval). */
+ *  view, where approval cards show their own words (only the owner opens an approval).
+ *  `traces`: the owner's chat, routine or outside thread, where each job's hand-offs (its trace,
+ *  nothing without any) follow its last message; `job` is the thread's current job. */
 export function EmployeeMessages({
   messages,
   highlight,
   rate,
   ownerApproves = false,
+  traces,
 }: {
   messages: Msg[];
   highlight?: string | null;
   rate?: RateTarget;
   ownerApproves?: boolean;
+  traces?: { job: Job | null };
 }) {
+  const spots = traces ? traceSpots(messages, [traces.job?.id]) : null;
+  const trace = (id: string) => (
+    <HandoffTrace key={`trace-${id}`} jobId={id} running={traces?.job?.id === id && isActiveJob(traces.job)} />
+  );
   return (
     <>
       {messages.map((m) => {
         const name = dividerName(m);
+        const after = spots?.after.get(m.id);
         return (
-          <div
-            key={m.id}
-            data-msg={m.id}
-            className={cn(highlight === m.id && "rounded-card ring-2 ring-primary/40 ring-offset-4 ring-offset-background")}
-          >
-            {name !== null ? <RoutineDivider name={name} at={m.created_at} /> : <MessageView msg={m} all={messages} rate={rate} ownerApproves={ownerApproves} />}
-          </div>
+          <Fragment key={m.id}>
+            <div
+              data-msg={m.id}
+              className={cn(highlight === m.id && "rounded-card ring-2 ring-primary/40 ring-offset-4 ring-offset-background")}
+            >
+              {name !== null ? <RoutineDivider name={name} at={m.created_at} /> : <MessageView msg={m} all={messages} rate={rate} ownerApproves={ownerApproves} />}
+            </div>
+            {after?.map(trace)}
+          </Fragment>
         );
       })}
+      {spots?.trailing.map(trace)}
     </>
   );
 }
@@ -240,11 +252,14 @@ export function RoutineThreadFooter({
 export function HandoffThreadBar({
   projectId,
   rootJobId,
+  threadId = null,
   job = null,
   onStop = () => {},
 }: {
   projectId: string;
   rootJobId: string | null | undefined;
+  /** the hand-off's thread: the trace opens over it, so Close returns here */
+  threadId?: string | null;
   job?: Job | null;
   onStop?: () => void;
 }) {
@@ -254,7 +269,7 @@ export function HandoffThreadBar({
       <div className="flex items-center gap-2">
         {rootJobId ? (
           <Button variant="secondary" size="sm" asChild>
-            <Link href={traceHref(projectId, rootJobId)}>Hand-offs</Link>
+            <Link href={traceHref(projectId, rootJobId, threadId)}>Hand-offs</Link>
           </Button>
         ) : null}
         {isActiveJob(job) ? (
@@ -645,6 +660,7 @@ function ThreadView({
           highlight={highlight}
           rate={{ projectId, from: threadOrigin(isChat), job }}
           ownerApproves={ownerApproves}
+          traces={handoff || note || ownerApproves ? undefined : { job }}
         />
         {job?.status === "error" ? (
           <p role="alert" className="text-[15px] text-danger">
@@ -656,7 +672,7 @@ function ThreadView({
       </div>
       <div className="sticky bottom-0 bg-background pb-2">
         {handoff ? (
-          <HandoffThreadBar projectId={projectId} rootJobId={handoff.rootJobId} job={job} onStop={() => void stop()} />
+          <HandoffThreadBar projectId={projectId} rootJobId={handoff.rootJobId} threadId={threadId} job={job} onStop={() => void stop()} />
         ) : isChat ? (
           <AssistantComposerView
             locked={composerLocked(job)}

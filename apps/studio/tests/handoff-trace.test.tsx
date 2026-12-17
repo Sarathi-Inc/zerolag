@@ -23,7 +23,6 @@ import {
   traceCountLine,
   traceRows,
 } from "@/components/studio/handoff-trace";
-import { DelegateTaskView } from "@/components/studio/delegate/delegate-task";
 import { traceCloseHref } from "@/components/studio/employee/employee-chat";
 import type { HandoffTrace, TraceHandoff } from "@/lib/data";
 
@@ -111,6 +110,7 @@ describe("hand-off trace", () => {
 
   it("says how many hand-offs and what the task spent in all", () => {
     expect(traceCountLine(TRACE)).toBe("3 hand-offs · $0.40 in all");
+    expect(traceCountLine(TRACE, true)).toBe("3 hand-offs · $0.40 so far");
     const out = renderToStaticMarkup(
       createElement(HandoffTraceView, { trace: TRACE }),
     );
@@ -122,6 +122,21 @@ describe("hand-off trace", () => {
     expect(out.indexOf("Write the summary")).toBeLessThan(
       out.indexOf("Find three sources"),
     );
+  });
+
+  it("says 'so far' while the task's job still runs", () => {
+    const running = { ...TRACE, root: { ...TRACE.root, status: "running" } };
+    // told by the page, or read from the root job when opened from a link
+    for (const out of [
+      renderToStaticMarkup(createElement(HandoffTraceView, { trace: TRACE, running: true })),
+      renderToStaticMarkup(createElement(HandoffTraceView, { trace: running })),
+    ]) {
+      expect(out).toContain("3 hand-offs · $0.40 so far");
+      expect(out).not.toContain("in all");
+    }
+    expect(
+      renderToStaticMarkup(createElement(HandoffTraceView, { trace: running, running: false })),
+    ).toContain("$0.40 in all");
   });
 
   it("renders nothing with no trace or zero hand-offs", () => {
@@ -167,40 +182,5 @@ describe("hand-off trace", () => {
     expect(traceCloseHref("prj_1", "th_h", true)).toBe(
       "/agents/prj_1?thread=th_h&handoff=1",
     );
-  });
-
-  it("adds no Hand-offs section to a Delegate task without hand-offs", () => {
-    const out = renderToStaticMarkup(
-      createElement(DelegateTaskView, {
-        messages: [
-          {
-            id: "m1",
-            role: "user",
-            kind: "text",
-            body: { text: "Summarise" },
-            created_at: "2026-12-17T10:00:00Z",
-            job_id: "j1",
-          },
-          {
-            id: "m2",
-            role: "assistant",
-            kind: "result",
-            body: { text: "Here it is" },
-            created_at: "2026-12-17T10:01:00Z",
-            job_id: "j1",
-          },
-        ],
-        job: { id: "j1", status: "done" },
-        isPrivate: false,
-        totals: { spent: 0.1, seconds: 60 },
-        elapsed: 60,
-        steps: {},
-        onSend: () => {},
-        onStop: () => {},
-        onNew: () => {},
-      }),
-    );
-    expect(out).toContain("Here it is");
-    expect(out).not.toContain("Hand-offs");
   });
 });

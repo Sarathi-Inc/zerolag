@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { errorMessage } from "@/lib/api";
+import { POLL_EVERY_MS } from "@/lib/assistant";
 import {
   getTrace,
   traceTotal,
@@ -78,10 +79,27 @@ export function traceRows(trace: Trace): TraceRow[] {
   return out;
 }
 
-/** "3 hand-offs · $0.40 in all". */
-export function traceCountLine(trace: Trace): string {
+/** "3 hand-offs · $0.40 in all", or "… so far" while the task's job still runs. */
+export function traceCountLine(trace: Trace, soFar = false): string {
   const n = trace.handoffs.length;
-  return `${n} ${n === 1 ? "hand-off" : "hand-offs"} · $${traceTotal(trace)} in all`;
+  return `${n} ${n === 1 ? "hand-off" : "hand-offs"} · $${traceTotal(trace)} ${soFar ? "so far" : "in all"}`;
+}
+
+const ACTIVE = new Set(["queued", "running", "waiting"]);
+
+/** Where a thread's traces go: each job's after its last message (by message id), and the jobs
+ *  with no message there (`jobIds` not seen in `messages`) at the end. Each job is its own task
+ *  root; one without hand-offs renders nothing. */
+export function traceSpots(
+  messages: { id: string; job_id?: string | null }[],
+  jobIds: (string | null | undefined)[] = [],
+): { after: Map<string, string[]>; trailing: string[] } {
+  const last = new Map<string, string>();
+  for (const m of messages) if (m.job_id) last.set(m.job_id, m.id);
+  const after = new Map<string, string[]>();
+  for (const [job, id] of last) after.set(id, [...(after.get(id) ?? []), job]);
+  const trailing = [...new Set(jobIds.filter((j): j is string => !!j && !last.has(j)))];
+  return { after, trailing };
 }
 
 function Tag({ children }: { children: string }) {
@@ -96,16 +114,20 @@ function Tag({ children }: { children: string }) {
 export function HandoffTraceView({
   trace,
   closeHref,
+  running,
   className,
 }: {
   trace: Trace | null;
   /** opened from a link: Close goes here */
   closeHref?: string;
+  /** the task's job still runs (the total is "so far"); unset: read from the root job */
+  running?: boolean;
   className?: string;
 }) {
   const headingId = useId();
   if (!trace || trace.handoffs.length === 0) return null;
   const rows = traceRows(trace);
+  const soFar = running ?? ACTIVE.has(trace.root.status);
   return (
     <section
       aria-labelledby={headingId}
@@ -120,7 +142,7 @@ export function HandoffTraceView({
             Hand-offs
           </h2>
           <p className="font-mono text-[12.5px] text-ink-3">
-            {traceCountLine(trace)}
+            {traceCountLine(trace, soFar)}
           </p>
         </div>
         {closeHref ? (
@@ -165,32 +187,39 @@ export function HandoffTraceView({
   );
 }
 
-/** Loads a task's trace (any job of it); renders nothing until it has hand-offs to show. */
+/** Loads a task's trace (any job of it); renders nothing until it has hand-offs to show.
+ *  `running`: the job still runs, so it is read again while it does and once when it ends. */
 export function HandoffTrace({
   jobId,
   closeHref,
+  running,
   className,
 }: {
   jobId: string;
   closeHref?: string;
+  running?: boolean;
   className?: string;
 }) {
   const [trace, setTrace] = useState<Trace | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    getTrace(jobId).then(
-      (t) => {
-        if (!live) return;
-        setTrace(t);
-        setError(null);
-      },
-      (e) => live && setError(errorMessage(e, "The hand-offs couldn't load.")),
-    );
+    const load = () =>
+      getTrace(jobId).then(
+        (t) => {
+          if (!live) return;
+          setTrace(t);
+          setError(null);
+        },
+        (e) => live && setError(errorMessage(e, "The hand-offs couldn't load.")),
+      );
+    load();
+    const t = running ? window.setInterval(load, POLL_EVERY_MS) : undefined;
     return () => {
       live = false;
+      if (t !== undefined) window.clearInterval(t);
     };
-  }, [jobId]);
+  }, [jobId, running]);
   // Opened on purpose (a link): say so when it can't load; elsewhere stay quiet.
   if (error && closeHref)
     return (
@@ -202,6 +231,7 @@ export function HandoffTrace({
     <HandoffTraceView
       trace={trace}
       closeHref={closeHref}
+      running={running}
       className={className}
     />
   );

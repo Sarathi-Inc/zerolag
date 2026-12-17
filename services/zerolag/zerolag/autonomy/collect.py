@@ -339,7 +339,8 @@ async def window_stats(
     until: datetime | None,
 ) -> Stats:
     """The runs of `version_number` that started in [since, until): counts, the owner's and
-    callers' thumbs-down on them (runs rated down), and the mean cost of those with a known cost."""
+    callers' thumbs-down on them (runs rated down; a lead's send-backs are left out), and the
+    mean cost of those with a known cost."""
     where = [AgentRun.project_id == project_id, AgentRun.version_number == version_number]
     if since is not None:
         where.append(AgentRun.created_at >= since)
@@ -369,7 +370,9 @@ async def window_stats(
         .where(
             *where,
             FeedbackItem.rating == "down",
-            FeedbackItem.source.in_(("owner", "caller", "handoff")),
+            # a lead's send-backs feed improvements, never a rollback or drift verdict:
+            # older baselines have none, so a lead's normal send-backs would look like a drop
+            FeedbackItem.source.in_(("owner", "caller")),
         )
     )
     return Stats(

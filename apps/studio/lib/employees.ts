@@ -272,9 +272,12 @@ export const askedBy = (from: string) => `Asked by ${from}`;
 /** Where a hand-off's thread is shown: read-only in the employee's chat view. */
 export const handoffHref = (projectId: string, threadId: string) =>
   `/agents/${projectId}?${new URLSearchParams({ thread: threadId, handoff: "1" }).toString()}`;
-/** Where a task's hand-offs (its trace) are shown. */
-export const traceHref = (projectId: string, rootJobId: string) =>
-  `/agents/${projectId}?${new URLSearchParams({ trace: rootJobId }).toString()}`;
+/** Where a task's hand-offs (its trace) are shown; from a hand-off's thread (`fromThread`) it
+ *  opens over that thread, so Close returns to it. */
+export const traceHref = (projectId: string, rootJobId: string, fromThread?: string | null) => {
+  const q: Record<string, string> = fromThread ? { thread: fromThread, handoff: "1", trace: rootJobId } : { trace: rootJobId };
+  return `/agents/${projectId}?${new URLSearchParams(q).toString()}`;
+};
 export const HANDOFF_THREAD_NOTE = "This thread shows work another agent asked for. Ask in the chat instead.";
 
 /** The composer is shown only on the chat thread: a routine's thread is read-only. */

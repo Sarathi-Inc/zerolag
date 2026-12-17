@@ -501,9 +501,9 @@ def asks_a_member(case: dict[str, Any]) -> bool:
 def top_up_handoff_case(app: Any, project_id: str, owner_id: str) -> None:
     """The owner changed an AI employee's Can ask list: in the background, when it now has
     someone to ask and no Core test that records a member's answer, write one Core test whose
-    member answer is wrong (with no Core tests at all, its full pools instead) (kept only if it catches a broken agent), as `after_plan_version`
-    writes pools: not with self-improvement off, and only when the agent's run slot is free.
-    Never raises."""
+    member answer is wrong, kept only if it catches a broken agent. With no Core tests at all
+    it writes the full pools instead. As `after_plan_version` writes pools: not with
+    self-improvement off, and only when the agent's run slot is free. Never raises."""
     if not app.state.settings.pools_on_plan:
         return
     _spawn(_top_up(app, project_id, owner_id))
