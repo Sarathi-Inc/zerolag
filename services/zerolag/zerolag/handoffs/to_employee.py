@@ -28,6 +28,7 @@ from sqlalchemy import func, select, update
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantStep, AssistantThread
 from zerolag.assistant.results import final_of
+from zerolag.employees.models import Employee
 from zerolag.handoffs import chain, members
 from zerolag.handoffs.models import Handoff
 
@@ -112,6 +113,15 @@ def _wait_seconds(settings: Any) -> float:
     from zerolag.employees.spec import routine_limits
 
     return routine_limits(None, settings).max_seconds + settings.approval_ttl_hours * 3600
+
+
+def error_reason(error: str | None) -> str:
+    """A job's error as the reason in `chain.MEMBER_FAILED` ("X couldn't finish: <reason>"):
+    trimmed, lower-cased first letter, no closing full stop."""
+    text = " ".join((error or "").split()).rstrip(".").strip()
+    if not text:
+        return WENT_WRONG
+    return text[0].lower() + text[1:]
 
 
 async def caller_seq(db: Any, job_id: str) -> int:
@@ -296,6 +306,15 @@ async def try_start(app: Any, handoff_id: str) -> bool:
                 .where(Handoff.id == handoff_id, Handoff.status == "queued")
                 .values(status="running", job_id=job_id, started_at=_now())
             )
+            # A pause that committed while this job started (its scan ran before the job
+            # existed) stops it here; one that commits later finds it on its second pass
+            # (`lifecycle.stop_member`). Never lock the employee row for this inside
+            # `start_job`: see `lifecycle.stop_member`.
+            member_status = await db.scalar(
+                select(Employee.status).where(Employee.project_id == callee)
+            )
+            if member_status != "active":
+                await jobs.request_stop(db, owner_id, job_id)
             await db.commit()
         await lock_db.commit()
     return True
@@ -328,7 +347,7 @@ async def settle(db: Any, row: Handoff, job: AssistantJob, name: str, settings: 
         status = "stopped"
         stored = {"error": chain.MEMBER_FAILED.format(name=name, reason=STOPPED)}
     else:
-        reason = job.error or WENT_WRONG
+        reason = error_reason(job.error)
         status, stored = "failed", {"error": chain.MEMBER_FAILED.format(name=name, reason=reason)}
     row.status = status
     row.result_json = jobs.seal(stored, settings)

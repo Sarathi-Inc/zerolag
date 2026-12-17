@@ -115,7 +115,14 @@ async def settle_own(app: Any, handoff_id: str) -> None:
 async def stop_member(db: Any, owner_id: str, project_id: str, settings: Any) -> None:
     """An AI employee was paused: its work for hand-offs stops (its jobs serving one are asked
     to stop; its queued hand-offs end `stopped`); its routine runs and chats finish as before.
-    The caller commits. Takes each hand-off's start lock (never the owner's job lock)."""
+    The caller commits. Takes each hand-off's start lock (never the owner's job lock).
+
+    The pause route runs this twice: inside the pause (which holds the employee row) and again
+    after it commits, for a hand-off job whose start read the member as active while the first
+    pass ran. `try_start` re-reads the member after its start for the same race. Never lock the
+    employee row (FOR SHARE/UPDATE) inside `start_job` to close this instead: `try_start` holds
+    the hand-off's start lock on another pooled connection while it runs, and this holds the
+    employee row while it waits on that lock, so the two would hang."""
     ids = (
         await db.scalars(
             select(Handoff.id)

@@ -10,8 +10,13 @@ container's secrets, is refused, and every failure is a plain sentence (never a 
 container name).
 
 Cost is best-effort: the agent's metered model spend between the call's start and end
-(its end users' calls at the same moment may be included). It is kept on the hand-off, where
-the task's one budget counts it, and not charged to the caller's own job.
+(its end users' calls at the same moment may be included). It is kept on the hand-off (also
+when the call was stopped), where the task's one budget counts it, and not charged to the
+caller's own job.
+
+There is no per-call spend cap: a deployed agent's run is its own (bounded only by its own
+limits and the owner's daily cap), so a call is only refused up front when the task has less
+than `chain.MIN_START_USD` left for hand-offs; what it spent counts once it returns.
 """
 
 import json
@@ -21,12 +26,12 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from zerolag.assistant import runtime as jobs
 from zerolag.handoffs import chain, members
 from zerolag.handoffs.models import Handoff
-from zerolag.handoffs.to_employee import caller_seq
+from zerolag.handoffs.to_employee import STOPPED, caller_seq
 from zerolag.proxy.metering import UsageEvent
 from zerolag.runtime import activity, agents
 from zerolag.runtime.models import AgentRuntime
@@ -162,17 +167,22 @@ async def call(
 
     stored = {"text": answer} if error is None else {"error": error}
     async with app.state.sessionmaker() as db:
-        # Only while still running: a stop (the caller's task, or the sweep) wins.
-        await db.execute(
-            update(Handoff)
-            .where(Handoff.id == handoff_id, Handoff.status == "running")
-            .values(
-                status="done" if error is None else "failed",
-                result_json=jobs.seal(stored, settings),
-                cost_usd=cost,
-                ended_at=_now(),
-            )
-        )
+        row = await db.scalar(select(Handoff).where(Handoff.id == handoff_id).with_for_update())
+        if row is not None:
+            row.cost_usd = cost  # always: the task's one budget counts what the call spent
+            if row.status == "running":
+                row.status = "done" if error is None else "failed"
+                row.result_json = jobs.seal(stored, settings)
+                row.ended_at = _now()
+            else:
+                # A stop (the caller's task, or the sweep) won: the caller hears that, not
+                # the late answer.
+                kept = (jobs.unseal(row.result_json, settings) or {}).get("error")
+                error = (
+                    kept
+                    if isinstance(kept, str)
+                    else chain.MEMBER_FAILED.format(name=member.name, reason=STOPPED)
+                )
         await db.commit()
     if error is not None:
         return jobs.ToolOutcome({"ok": False, "handoff_id": handoff_id, "error": error})

@@ -24,6 +24,7 @@ from test_assistant_brain import PLAN, use
 from test_handoffs_employee import _filler_jobs, _row, _setup
 from test_handoffs_members import _employee, _user
 
+from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
 from zerolag.assistant.identity import ensure_identity
@@ -531,6 +532,60 @@ async def test_handoff_job_bound_by_root_budget(running):
     assert (await _ended(app, callee)).status == "error"
 
 
+async def _handoff_job(app, ctx, member, *, caller: str, depth: int, status: str, spent: str):
+    """A hand-off row from `caller` under ctx's root, and its job (spent `spent`)."""
+    async with app.state.sessionmaker() as db:
+        thread = AssistantThread(owner_id=ctx.owner_id, agent_id=member.project_id, handoff=True)
+        db.add(thread)
+        await db.flush()
+        row = Handoff(
+            owner_id=ctx.owner_id,
+            root_job_id=ctx.job_id,
+            caller_job_id=caller,
+            caller_seq=1,
+            caller_agent_id=ctx.agent_id,
+            callee_project_id=member.project_id,
+            callee_kind="employee",
+            depth=depth,
+            chain=[ctx.agent_id, member.project_id],
+            thread_id=thread.id,
+            status="running" if status == "running" else "done",
+            input_json=jobs.seal({"request": "x"}, app.state.settings),
+        )
+        db.add(row)
+        await db.flush()
+        job = AssistantJob(
+            thread_id=thread.id,
+            owner_id=ctx.owner_id,
+            agent_id=member.project_id,
+            kind="employee",
+            model="m",
+            status=status,
+            max_steps=10,
+            max_usd=Decimal("0.90"),
+            spent_usd=Decimal(spent),
+            max_seconds=600,
+            input_json="x",
+            handoff_id=row.id,
+        )
+        db.add(job)
+        await db.commit()
+    return job.id
+
+
+async def test_depth_two_spend_leaves_the_root_its_reserve(running):
+    """$1 root, $0.10 reserve: A (cap $0.90) spends $0.10 and asks B, which spends $0.80.
+    A ends once only the reserve is left, so the root can still finish with what it has."""
+    app = running
+    ctx, _pos, member = await _setup(app, max_usd="1.00", spent="0", email="deep@example.com")
+    a = await _handoff_job(
+        app, ctx, member, caller=ctx.job_id, depth=1, status="running", spent="0.10"
+    )
+    await _handoff_job(app, ctx, member, caller=a, depth=2, status="done", spent="0.80")
+    assert await jobs.boundary(a) == ["error", jobs.SPEND_LIMIT]
+    assert await jobs.boundary(ctx.job_id) is None  # the root keeps its reserve
+
+
 async def test_job_without_handoffs_unchanged(running):
     app = running
     ctx, _pos, _member = await _setup(app, max_usd="1.00", spent="0.99")
@@ -824,3 +879,61 @@ async def test_paused_member_stops_its_handoff_work(running):
         "handoff_id": ref,
         "error": f"{member.name} couldn't finish: it was stopped",
     }
+
+
+async def test_a_start_racing_a_pause_is_stopped(running, monkeypatch):
+    """A hand-off whose job starts while its member is being paused (the pause's scan missed
+    it, and the pause commits before the start finishes) has its new job stopped."""
+    from zerolag.employees.models import Employee
+
+    app = running
+    Gated(app, lambda messages, tools: None)
+    ctx, pos, member = await _setup(app, email="race@example.com")
+    real = jobs.start_job
+
+    async def start_then_pause(*args, **kwargs):
+        job_id = await real(*args, **kwargs)
+        async with app.state.sessionmaker() as db:  # the pause commits now
+            await db.execute(
+                update(Employee)
+                .where(Employee.project_id == member.project_id)
+                .values(status="paused")
+            )
+            await db.commit()
+        return job_id
+
+    monkeypatch.setattr(jobs, "start_job", start_then_pause)
+    out = await to_employee.start(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
+    row = await _row(app, out.wait.ref)
+    assert row.job_id is not None
+    assert await _stop_requested(app, row.job_id)
+
+
+async def test_pause_stops_a_handoff_job_that_starts_during_it(running, monkeypatch):
+    """A hand-off job committed after the pause's own scan is stopped by its second pass,
+    run after the pause commits."""
+    from zerolag.employees import routes as employee_routes
+    from zerolag.employees.models import Employee
+
+    app = running
+    ctx, _pos, member = await _setup(app, email="late@example.com")
+    real = lifecycle.stop_member
+    late: list[str] = []
+
+    async def scan_then_start(db, owner_id, project_id, settings):
+        await real(db, owner_id, project_id, settings)
+        if not late:  # a start slips in after the first scan
+            late.append(
+                await _handoff_job(
+                    app, ctx, member, caller=ctx.job_id, depth=1, status="running", spent="0"
+                )
+            )
+
+    monkeypatch.setattr(lifecycle, "stop_member", scan_then_start)
+    async with app.state.sessionmaker() as db:
+        owner = await db.get(User, ctx.owner_id)
+        employee_id = await db.scalar(
+            select(Employee.id).where(Employee.project_id == member.project_id)
+        )
+        await employee_routes._set_status(db, owner, employee_id, "paused", app.state.settings)
+    assert late and await _stop_requested(app, late[0])

@@ -1,6 +1,10 @@
 """Level 9: a hand-off's thread is not the AI employee's chat (the one-chat index skips it);
 hand-offs are found by the job that made them
 
+The downgrade deletes every hand-off thread (and, through their foreign keys, their messages
+and jobs): the restored one-chat index would otherwise refuse an employee with both a chat and
+a hand-off thread. Hand-off history is lost on a downgrade.
+
 Revision ID: 0049
 Revises: 0048
 """

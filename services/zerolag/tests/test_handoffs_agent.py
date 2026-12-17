@@ -300,3 +300,37 @@ async def test_a_stopped_row_is_not_overwritten_by_the_answer(app, agent_calls):
     out = await to_agent.call(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
     row = await _row(app, out.result["handoff_id"])
     assert row.status == "stopped" and row.result_json is None
+
+
+@pytest.mark.parametrize("stored", [False, True])
+async def test_a_stopped_call_keeps_its_cost_and_tells_the_caller(
+    app, agent_calls, monkeypatch, stored
+):
+    """Stopped mid-call: its cost still counts against the task's budget, and the caller
+    hears it was stopped (not the late answer)."""
+    from sqlalchemy import update
+
+    async def spent(app_, owner_id, project_id, start, end):
+        return Decimal("0.04")
+
+    monkeypatch.setattr(to_agent, "_spent", spent)
+    stopped = "Writer name couldn't finish: it was stopped"
+
+    async def reply(request):
+        values: dict = {"status": "stopped"}
+        if stored:  # as `lifecycle.stop` leaves it
+            values["result_json"] = jobs.seal({"error": stopped}, app.state.settings)
+        async with app.state.sessionmaker() as db:
+            await db.execute(update(Handoff).where(Handoff.status == "running").values(**values))
+            await db.commit()
+        return httpx.Response(200, json=OK)
+
+    agent_calls["reply"] = reply
+    ctx, pos, member = await _setup(app)
+    out = await to_agent.call(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
+    hid = out.result["handoff_id"]
+    assert out.result == {"ok": False, "handoff_id": hid, "error": stopped}
+    row = await _row(app, hid)
+    assert row.status == "stopped" and row.cost_usd == Decimal("0.04")
+    async with app.state.sessionmaker() as db:
+        assert await chain.budget_left(db, pos.root_job_id) == Decimal("0.96")

@@ -686,7 +686,11 @@ async def start_job(
             raise JobRefused(NOT_SHARED)
         helper = thread.helper_user_id is not None  # a collaborator's test: the route checks too
         # An employee's routine, outside task or hand-off, or a collaborator's test, needs it
-        # active (Delegate is never paused).
+        # active (Delegate is never paused). A plain read: never lock the employee row here
+        # (FOR SHARE/UPDATE). A hand-off's start calls this while holding its start lock on
+        # another pooled connection, and a pause holds the employee row while it waits on
+        # that start lock, so a lock here would hang both. A pause racing a start is caught
+        # after the start instead (`to_employee.try_start`, `lifecycle.stop_member`).
         if (
             helper
             or (
@@ -950,7 +954,9 @@ async def boundary(job_id: str) -> list | None:
 
 async def _chain_spent(db: AsyncSession, job: AssistantJob) -> bool:
     """A job in a chain of hand-offs (one, or a root that made any) whose task's one budget
-    is used up: the root's `max_usd` binds every job in it, the root included."""
+    is used up: the root's `max_usd` binds every job in it, the root included. A hand-off's
+    job ends once only the root's reserve is left (spend further down can eat into what it
+    was given at start), so the root can still finish with what comes back."""
     from zerolag.handoffs import chain
     from zerolag.handoffs.models import Handoff
 
@@ -958,8 +964,9 @@ async def _chain_spent(db: AsyncSession, job: AssistantJob) -> bool:
         made = await db.scalar(select(Handoff.id).where(Handoff.root_job_id == job.id).limit(1))
         if made is None:
             return False
+        return await chain.budget_left(db, job.id) <= 0
     pos = await chain.position_of(db, job)
-    return await chain.budget_left(db, pos.root_job_id) <= 0
+    return await chain.handoff_budget(db, pos.root_job_id) <= 0
 
 
 async def _messages(db: AsyncSession, job: AssistantJob, spec: JobSpec, before: int) -> list:

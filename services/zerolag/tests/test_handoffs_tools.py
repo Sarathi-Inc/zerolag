@@ -469,7 +469,9 @@ async def test_not_ready_members_are_not_offered(app):
         await members.set_can_ask(db, owner_id, sales, [paused, draft])
         await db.commit()
     assert await ask.ask_tools(await _employee_ctx(app, owner_id, sales)) == ([], "")
-    assert {writer, drafter}  # still members, just not on this list
+    async with app.state.sessionmaker() as db:  # still members, just not on this list
+        everyone = {m.project_id for m in await members.members_for(db, owner_id, None)}
+    assert {writer, drafter} <= everyone
 
 
 async def test_handoff_thread_refuses_messages(app):

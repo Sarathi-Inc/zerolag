@@ -285,7 +285,7 @@ async def test_failed_job_is_member_failed(running):
     assert result == {
         "ok": False,
         "handoff_id": out.wait.ref,
-        "error": f"{member.name} couldn't finish: This job reached its spending limit.",
+        "error": f"{member.name} couldn't finish: this job reached its spending limit",
     }
     assert (await _row(app, out.wait.ref)).status == "failed"
 
@@ -372,3 +372,16 @@ async def test_outside_results_unchanged(app, settings):
         assert await final_of(db, job, settings) == ({"text": "R", "data": None}, None)
         await jobs.post_message(db, settings, thread.id, "question", {"text": "Q?"}, job_id=job.id)
         assert await final_of(db, job, settings) == (None, "Q?")  # the latest one
+
+
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        ("This job reached its spending limit.", "this job reached its spending limit"),
+        ("  Something odd happened.  ", "something odd happened"),
+        ("", "something went wrong"),
+        (None, "something went wrong"),
+    ],
+)
+def test_error_reason_reads_as_a_sentence(error, reason):
+    assert to_employee.error_reason(error) == reason

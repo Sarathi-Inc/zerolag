@@ -386,7 +386,10 @@ with what to fix, at most twice.
 The chain rules: at most 3 hand-offs below the task, no agent twice in one chain, at most 10
 hand-offs per task (send-backs count), and one budget: every job in the chain, the task's own
 included, spends from the task's `max_usd`. Hand-offs leave the task a reserve to finish with
-(the larger of $0.05 and 10% of its budget), and none starts with less than $0.05 beyond it.
+(the larger of $0.05 and 10% of its budget), and none starts with less than $0.05 beyond it;
+a hand-off job ends once only that reserve is left. A deployed agent's call has no spend cap of
+its own (its run is bounded by its own limits and the owner's daily cap): what it spent counts
+against the task's budget once it returns, even when the call was stopped.
 Hand-offs under an outside task use the outside caps. A hand-off waits `queued` while all 3 of
 the owner's running slots are taken, and a waiting job resumes only when a slot is free.
 Stopping a task (or its failing) stops everything under it, and pending approvals there expire;
