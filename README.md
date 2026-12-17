@@ -11,7 +11,7 @@ puts it to work, and nothing gets sent, changed or paid for without your OK.
 
 </div>
 
-<!-- Demo video: upload the .mp4 to a GitHub issue or PR comment and paste the link it gives here. -->
+https://github.com/user-attachments/assets/25418e48-edc1-414f-b3c4-356f0679b0c4
 
 ## Why Zerolag
 
