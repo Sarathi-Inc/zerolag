@@ -1,6 +1,7 @@
 """Zerolag's own MCP server at `/mcp`, for the owner's AI tools (Claude Code, Cursor) holding a
-personal token. With `use`: `list_employees`, `ask_employee`, `get_task` (a task this token
-started), `cancel_task`; with `delegate`: `ask_delegate` and `reply`; with `read`: the `/v1`
+personal token. With `use`: `list_employees`, `ask_employee`; with `delegate`: `ask_delegate`
+and `reply`; with either: `get_task` (a task this token started) and `cancel_task` (without
+`use`, only its Delegate tasks); with `read`: the `/v1`
 read calls under their `/v1` names (`list_agents` … `list_connections`), each answering exactly
 what the `/v1` call does (the same `_view`); and `whoami` (`/v1/me`) for any live token.
 Streamable HTTP, stateless, JSON answers, like an employee's own MCP surface
@@ -38,7 +39,7 @@ from zerolag.outside import tasks as ot
 from zerolag.outside.guard import KeyGuard, token_caller
 from zerolag.outside.keys import NOT_FOUND, OutsideRefused
 from zerolag.outside.mcp import Started, _guarded
-from zerolag.outside.models import PersonalToken
+from zerolag.outside.models import EmployeeTask, PersonalToken
 from zerolag.outside.permissions import has
 from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_agents as v1_agents
@@ -77,11 +78,12 @@ READ_TOOLS = (
     "get_usage",
     "list_connections",  # details only with read:sensitive, as on /v1
 )
-TOOL_PERMISSIONS: dict[str, str] = {
+USE_OR_DELEGATE = ("use", "delegate")  # a task's own tools: an employee's or Delegate's
+TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "list_employees": "use",
     "ask_employee": "use",
-    "get_task": "use",
-    "cancel_task": "use",
+    "get_task": USE_OR_DELEGATE,
+    "cancel_task": USE_OR_DELEGATE,
     "ask_delegate": "delegate",
     "reply": "delegate",
     "whoami": ANY,
@@ -102,6 +104,8 @@ class EmployeeEntry(BaseModel):
 
 def _allowed(token: PersonalToken, name: str) -> bool:
     permission = TOOL_PERMISSIONS[name]
+    if isinstance(permission, tuple):
+        return any(has(token, p) for p in permission)
     return permission == ANY or has(token, permission)
 
 
@@ -121,6 +125,8 @@ def _check(token: PersonalToken, call: str) -> None:
     if _allowed(token, call):
         return
     permission = TOOL_PERMISSIONS[call]
+    if isinstance(permission, tuple):
+        permission = permission[0]
     raise OutsideRefused(
         403, NO_DELEGATE if permission == "delegate" else permission_sentence(permission)
     )
@@ -178,7 +184,7 @@ async def _view(
         token = _token()
         async with app.state.sessionmaker() as db:
             owner = await db.get(User, token.owner_id)
-            if owner is None or owner.disabled_at is not None:
+            if owner is None:  # the guard refused a missing or disabled owner already
                 raise OutsideRefused(401, tokens.BAD_TOKEN)
             request = request_for(app)
             try:
@@ -195,6 +201,15 @@ async def _view(
         return jsonable_encoder(answer)  # as /v1 encodes it
 
     return await _audited(app, call, read(), seen)
+
+
+async def _own_task(app: FastAPI, token: PersonalToken, task_id: str) -> EmployeeTask:
+    """A task this token started. Without `use` only its Delegate tasks (no employee): an
+    employee's task is not found, like one that doesn't exist."""
+    task = await intake.own_task(app, token, task_id)
+    if task.employee_id is not None and not has(token, "use"):
+        raise OutsideRefused(404, ot.TASK_NOT_FOUND)
+    return task
 
 
 def _key(text: str) -> str:
@@ -290,7 +305,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
     )
     async def get_task(task_id: str) -> dict[str, Any]:
         async def get() -> dict[str, Any]:
-            task = await intake.own_task(app, _token(), task_id)
+            task = await _own_task(app, _token(), task_id)
             return await ot.view(app, task)
 
         return await _audited(app, "get_task", get())
@@ -298,7 +313,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
     @server.tool(description="Stop a task. Asking again, or for an ended task, changes nothing.")
     async def cancel_task(task_id: str) -> dict[str, Any]:
         async def cancel() -> dict[str, Any]:
-            task = await ot.cancel(app, await intake.own_task(app, _token(), task_id))
+            task = await ot.cancel(app, await _own_task(app, _token(), task_id))
             return await ot.view(app, task)
 
         return await _audited(app, "cancel_task", cancel())
@@ -424,7 +439,9 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
         view = v1_activity.get_task_detail_view
         return await _view(app, "get_task_detail", view, agent_id, task_id)
 
-    @server.tool(description="Approvals for the agents this token reaches, newest first.")
+    @server.tool(
+        description="Approvals for the agents this token reaches, newest first." + UNTRUSTED
+    )
     async def list_approvals() -> dict[str, Any]:
         return await _view(app, "list_approvals", v1_activity.list_approvals_view)
 

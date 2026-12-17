@@ -46,6 +46,7 @@ READ_TOOLS = [
     "get_improvement", "get_autonomy", "list_runs", "get_run", "list_tasks", "get_task_detail",
     "list_approvals", "get_usage", "list_connections",
 ]  # fmt: skip
+TASK_TOOLS = ["get_task", "cancel_task"]  # `use` or `delegate`
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, "whoami", *READ_TOOLS]
 USE_TOOLS = [*EMPLOYEE_TOOLS, "whoami"]  # `use` alone doesn't imply `read`
 ASK = use("ask_person", {"question": "Which month should I use?"})
@@ -391,7 +392,7 @@ async def test_tools_follow_the_tokens_permissions(running):
     _row, plain = await _make_token(app, owner, permissions=["read", "delegate"])
     async with session(app, plain) as mcp:
         listed = [t.name for t in (await mcp.list_tools()).tools]
-    assert listed == [*DELEGATE_TOOLS, "whoami", *READ_TOOLS]
+    assert listed == [*TASK_TOOLS, *DELEGATE_TOOLS, "whoami", *READ_TOOLS]
 
 
 async def test_a_hidden_tool_called_directly_is_refused_and_recorded(running):
@@ -484,7 +485,8 @@ def test_tool_permissions_cover_every_tool():
 
     assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS)
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in READ_TOOLS} == {"read"}
-    assert {account_mcp.TOOL_PERMISSIONS[t] for t in EMPLOYEE_TOOLS} == {"use"}
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in EMPLOYEE_TOOLS[:2]} == {"use"}
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in TASK_TOOLS} == {("use", "delegate")}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in DELEGATE_TOOLS} == {"delegate"}
     assert account_mcp.INSTRUCTIONS == (
         "Read and use your Zerolag agents and AI employees, within this token's permissions. "
@@ -511,3 +513,126 @@ async def test_a_use_only_token_from_the_studio_cant_read(running):
         for name, args in (("list_agents", {}), ("get_plan", {"agent_id": pid})):
             got = await mcp.call_tool(name, args)
             assert _error(got).endswith(": " + NEEDS.format("read")), name
+
+
+async def test_a_delegate_only_token_follows_its_delegate_task(running):
+    """A token with `delegate` but not `use` (an old token with only the Delegate switch):
+    ask_delegate, then get_task until its question, reply, and cancel_task."""
+    app = running
+    owner, _ = await _owner(app)
+    token, plain = await _make_token(app, owner, permissions=["delegate"])
+    Script(app, [ASK], [FINAL])
+    async with session(app, plain) as mcp:
+        listed = [t.name for t in (await mcp.list_tools()).tools]
+        assert listed == [*TASK_TOOLS, *DELEGATE_TOOLS, "whoami"]
+        started = await mcp.call_tool("ask_delegate", {"input": "Book the usual report."})
+        assert not started.is_error, started.content
+        asked_id = started.structured_content["task_id"]
+        asked = await _until_view(mcp, asked_id, "succeeded")
+        assert asked["question"] == "Which month should I use?"
+        replied = await mcp.call_tool("reply", {"task_id": asked_id, "answer": "March."})
+        assert not replied.is_error, replied.content
+        done = await _until_view(mcp, replied.structured_content["task_id"], "succeeded")
+        assert done["result"] == {"text": "Done.", "data": None}
+        r = await mcp.call_tool("cancel_task", {"task_id": asked_id})
+        assert r.structured_content["status"] == "succeeded"  # ended: nothing changes
+    events = [(e.call, e.outcome) for e in await _events(app, token.id)]
+    assert ("get_task", "done") in events and ("cancel_task", "done") in events
+
+
+async def test_a_token_without_use_cant_see_its_employee_task(running):
+    app = running
+    owner, _ = await _owner(app)
+    await _employee(app, owner, _named("Sales helper"))
+    token, plain = await _token(app, owner, delegate=True)
+    opened = gate(app, [FINAL])
+    async with session(app, plain) as mcp:
+        started = await mcp.call_tool(
+            "ask_employee", {"employee": "Sales helper", "input": "Sort the leads."}
+        )
+        assert not started.is_error, started.content
+    task_id = started.structured_content["task_id"]
+    await _set(app, PersonalToken, token.id, permissions=["delegate"])
+    async with session(app, plain) as mcp:
+        for tool in ("get_task", "cancel_task"):
+            r = await mcp.call_tool(tool, {"task_id": task_id})
+            assert _error(r).endswith(": " + NO_TASK), tool
+    assert (await _task(app, task_id)).status != "cancelled"  # never reached
+    opened.set()
+    await _until(app, task_id, "succeeded")
+
+
+async def test_a_disabled_owners_token_is_401_on_mcp(running, client):
+    from zerolag.accounts.models import User
+
+    app = running
+    owner, _ = await _owner(app)
+    await _employee(app, owner, _named("Sales helper"))
+    _row, plain = await _token(app, owner, delegate=True)
+    await _set(app, User, owner, disabled_at=datetime.now(UTC))
+    call = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "list_employees", "arguments": {}},
+    }
+    for body in (LIST, call):
+        r = await client.post("/mcp", json=body, headers=RPC | _auth(plain))
+        assert (r.status_code, r.json()) == (401, {"detail": BAD_TOKEN}), body["method"]
+        assert "Sales helper" not in r.text
+        _assert_public_headers(r)
+
+
+OLD_SHAPES = {  # what the migration made of tokens from before permissions
+    "use, all agents": (["use"], True),
+    "use, chosen agents": (["use"], False),
+    "delegate": (["delegate"], True),
+    "use and delegate": (["use", "delegate"], True),
+}
+
+
+@pytest.mark.parametrize("shape", list(OLD_SHAPES))
+async def test_old_token_shapes_still_work_on_mcp(running, shape):
+    """Each token shape the migration produced still does what it did before permissions."""
+    app = running
+    perms, every = OLD_SHAPES[shape]
+    owner, _ = await _owner(app)
+    sales = await _employee(app, owner, _named("Sales helper"))
+    await _employee(app, owner, _named("Bookkeeper"))
+    _row, plain = await _make_token(
+        app,
+        owner,
+        permissions=perms,
+        all_agents=every,
+        project_ids=[] if every else [sales.project_id],
+    )
+    async with session(app, plain) as mcp:
+        if "use" in perms:
+            listed = (await mcp.call_tool("list_employees", {})).structured_content["result"]
+            want = ["Sales helper", "Bookkeeper"] if every else ["Sales helper"]
+            assert [e["name"] for e in listed] == want
+            Script(app, [FINAL])
+            started = await mcp.call_tool(
+                "ask_employee", {"employee": "Sales helper", "input": "Sort the leads."}
+            )
+            assert not started.is_error, started.content
+            task_id = started.structured_content["task_id"]
+            assert (await _until_view(mcp, task_id, "succeeded"))["result"]["text"] == "Done."
+            r = await mcp.call_tool("cancel_task", {"task_id": task_id})
+            assert r.structured_content["status"] == "succeeded"
+        if "delegate" in perms:
+            Script(app, [ASK], [FINAL])
+            started = await mcp.call_tool("ask_delegate", {"input": "Book the usual report."})
+            assert not started.is_error, started.content
+            asked_id = started.structured_content["task_id"]
+            asked = await _until_view(mcp, asked_id, "succeeded")
+            assert asked["question"] == "Which month should I use?"
+            replied = await mcp.call_tool("reply", {"task_id": asked_id, "answer": "March."})
+            assert not replied.is_error, replied.content
+            again = replied.structured_content["task_id"]
+            assert (await _until_view(mcp, again, "succeeded"))["result"]["text"] == "Done."
+            r = await mcp.call_tool("cancel_task", {"task_id": again})
+            assert r.structured_content["status"] == "succeeded"
+        else:
+            r = await mcp.call_tool("ask_delegate", {"input": "Plan my week."})
+            assert _error(r).endswith(": " + NO_DELEGATE)
