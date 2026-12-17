@@ -1,13 +1,47 @@
+<div align="center">
+
 # Zerolag
 
-Zerolag is a coding agent that builds AI agents as code and deploys them. You describe an agent
-in chat; Zerolag plans it with you, writes it, tests it and runs it as a container with its own
-REST API, MCP server and A2A agent card, which keeps working without Zerolag. It also runs AI
-employees that use your apps and a browser, remember you, and learn from feedback.
+**AI employees you can actually depend on.**
+
+Describe the job in plain words. Zerolag plans it with you, writes it as real code, tests it and
+puts it to work, and nothing gets sent, changed or paid for without your OK.
+
+[Run locally](#run-locally) · [How it works](docs/guide.md) · [What it can build](#what-zerolag-can-build)
+
+</div>
+
+https://github.com/user-attachments/assets/25418e48-edc1-414f-b3c4-356f0679b0c4
+
+## Why Zerolag
+
+- **Hire by describing.** Say what the job is, approve the plan, and your AI employee is live. No
+  code to write, nothing to deploy by hand.
+- **It asks before it acts.** AI employees work in your apps (Gmail, Slack, Drive…) and in a web
+  browser, on a schedule or when new email arrives, and stop for your approval before they send,
+  change or pay for anything.
+- **Hand anything to Delegate.** One sentence, and Delegate passes the task to the right AI
+  employee, with every hand-off traced, including its time and cost.
+- **It gets better at the job.** AI employees remember you, learn from your feedback and release an
+  improvement only when it passes your saved tests, with one-click revert.
+- **You own the agents you build.** Chat agents, input → output agents and long tasks are code in
+  their own container, with a REST API, an MCP server and an A2A agent card, and they keep working
+  without Zerolag.
+
+## How it works
+
+1. **Describe it.** "Every weekday at 9am, research the top AI-agent news and post a short brief to
+   our Team Board."
+2. **Approve the plan.** Zerolag checks your connected apps and drafts the job, the schedule and the
+   rules, such as "posting waits for your approval".
+3. **It's live.** The routine runs every weekday on its own. You can run it now, approve what it
+   wants to post and see a source for every story.
 
 Everything runs on your machine with Docker Compose: Postgres, the Zerolag API, the Studio web
 app and SearXNG (web search). Model calls go to Anthropic (and optionally OpenAI) through
-Zerolag's own metered gateway.
+Zerolag's own metered gateway, with a daily spending cap. Apache 2.0 licensed.
+
+If Zerolag looks useful, star the repo; it helps others find it.
 
 ## Run locally
 
