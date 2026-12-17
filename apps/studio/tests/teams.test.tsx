@@ -21,6 +21,8 @@ import {
   TEAM_READY_TITLE,
   TEAM_RETRY_NOTE,
   TeamBuildProgress,
+  approvedFooter,
+  deploySentence,
   needsDeploy,
   teamMemberNote,
 } from "@/components/studio/team-build";
@@ -155,7 +157,7 @@ const steps = (over: Partial<TeamBuild> = {}): TeamBuild => ({
 
 describe("the team build", () => {
   it("shows each member's step while it builds", () => {
-    const out = render(TeamBuildProgress, { leadId: "prj_lead", build: steps(), team, onRetry: noop, retrying: false });
+    const out = render(TeamBuildProgress, { leadId: "prj_lead", leadName: "Newsroom lead", build: steps(), team, onRetry: noop, retrying: false });
     expect(out).toContain(TEAM_BUILDING);
     expect(out).toContain("News researcher");
     expect(out).toContain("Building");
@@ -170,7 +172,7 @@ describe("the team build", () => {
       error: "News researcher couldn't be built: Some test cases still fail. Members built so far are kept; try again to continue.",
       steps: [{ ...steps().steps[0], status: "failed", error: "Some test cases still fail." }, steps().steps[1]],
     });
-    const out = render(TeamBuildProgress, { leadId: "prj_lead", build: failed, team, onRetry: noop, retrying: false });
+    const out = render(TeamBuildProgress, { leadId: "prj_lead", leadName: "Newsroom lead", build: failed, team, onRetry: noop, retrying: false });
     expect(out).toContain(TEAM_FAILED_TITLE);
     expect(out).toContain(html("News researcher couldn't be built"));
     expect(out).toContain(TEAM_RETRY_NOTE);
@@ -179,9 +181,9 @@ describe("the team build", () => {
 
   it("ready: links to each new member and Deploy for the ones not deployed", () => {
     const ready = steps({ status: "ready", steps: steps().steps.map((s) => ({ ...s, status: "done" as const })) });
-    const out = render(TeamBuildProgress, { leadId: "prj_lead", build: ready, team, onRetry: noop, retrying: false });
+    const out = render(TeamBuildProgress, { leadId: "prj_lead", leadName: "Newsroom lead", build: ready, team, onRetry: noop, retrying: false });
     expect(out).toContain(TEAM_READY_TITLE);
-    expect(out).toContain("Deploy News researcher so the lead can ask it.");
+    expect(out).toContain("Deploy News researcher so Newsroom lead can ask it.");
     expect(out).toContain('href="/agents/prj_res"');
     expect(out).toContain('href="/agents/prj_res/deploy"');
     expect(out).toContain(DEPLOY_HINT);
@@ -204,5 +206,30 @@ describe("the team build", () => {
     expect(calls[0][0]).toBe("/api/projects/prj_lead/team-build");
     expect(calls[1][0]).toBe("/api/projects/prj_lead/team-build/retry");
     expect(calls[1][1].method).toBe("POST");
+  });
+});
+
+describe("what follows an approved plan", () => {
+  const f = (over: Partial<Parameters<typeof approvedFooter>[0]>) =>
+    approvedFooter({ approved: true, employee: true, teamLead: true, teamBuild: null, status: "ready", ...over });
+
+  it("a team lead never shows the single build, and its note waits for a ready team", () => {
+    expect(f({ teamBuild: "building", status: "building" })).toBeNull();
+    expect(f({ teamBuild: "failed", status: "ready" })).toBeNull();
+    expect(f({ teamBuild: null, status: "building" })).toBeNull(); // not loaded yet
+    expect(f({ teamBuild: "ready", status: "building" })).toBeNull();
+    expect(f({ teamBuild: "ready", status: "ready" })).toBe("employee-note");
+  });
+
+  it("a single employee shows its note; a chat or io agent its build; nothing before approval", () => {
+    expect(f({ teamLead: false })).toBe("employee-note");
+    expect(f({ teamLead: false, employee: false, status: "building" })).toBe("build");
+    expect(f({ approved: false })).toBeNull();
+    expect(f({ approved: false, teamLead: false, employee: false })).toBeNull();
+  });
+
+  it("the deploy sentence names the lead, like the server's", () => {
+    expect(deploySentence(["A"], "Lead")).toBe("Deploy A so Lead can ask it.");
+    expect(deploySentence(["A", "B", "C"], "Lead")).toBe("Deploy A, B and C so Lead can ask them.");
   });
 });

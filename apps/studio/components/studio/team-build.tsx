@@ -12,6 +12,30 @@ import { cn } from "@/lib/utils";
 export const teamMemberNote = (lead: string) =>
   `This agent is part of ${lead}'s team plan. Approve the team from ${lead}'s plan.`;
 
+/**
+ * What an approved plan shows besides a team lead's team panel: an AI employee's "active" note,
+ * a single agent's build, or nothing. A team lead never shows the single build (it has none),
+ * and its note waits until the team build is ready and the lead isn't building any more.
+ */
+export function approvedFooter({
+  approved,
+  employee,
+  teamLead,
+  teamBuild,
+  status,
+}: {
+  approved: boolean;
+  employee: boolean;
+  teamLead: boolean;
+  /** the team build's status, null before it is loaded (or when there is none) */
+  teamBuild: TeamBuild["status"] | null;
+  status: string;
+}): "employee-note" | "build" | null {
+  if (!approved) return null;
+  if (teamLead) return teamBuild === "ready" && status !== "building" ? "employee-note" : null;
+  return employee ? "employee-note" : "build";
+}
+
 export const TEAM_STARTING = "Starting the team build…";
 export const TEAM_BUILDING = "Building the team";
 export const TEAM_BUILDING_BODY = "New members are built one after another, then the lead starts.";
@@ -49,6 +73,13 @@ export function needsDeploy(team: TeamMemberView[] | null | undefined): TeamMemb
     (m) => m.found && !m.ready && !!m.agentId && (m.template === "chat" || m.template === "io"),
   );
 }
+
+const joinNames = (names: string[]) =>
+  names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** The server's NEEDS_DEPLOY sentence: "Deploy {names} so {lead} can ask {it|them}." */
+export const deploySentence = (names: string[], lead: string) =>
+  `Deploy ${joinNames(names)} so ${lead} can ask ${names.length === 1 ? "it" : "them"}.`;
 
 function Shell({ children }: { children: ReactNode }) {
   return (
@@ -102,6 +133,7 @@ function Steps({ steps }: { steps: TeamBuildStep[] }) {
  */
 export function TeamBuildProgress({
   leadId,
+  leadName,
   build,
   team,
   starting = false,
@@ -109,6 +141,8 @@ export function TeamBuildProgress({
   retrying,
 }: {
   leadId: string;
+  /** the lead's name (its plan's), for the deploy sentence */
+  leadName: string;
   /** null while the first progress hasn't arrived */
   build: TeamBuild | null;
   /** the draft's team view: who is new, and who is ready to be asked */
@@ -157,7 +191,7 @@ export function TeamBuildProgress({
           icon={CircleCheck}
           tone="text-success"
           title={TEAM_READY_TITLE}
-          body={waiting.length ? `Deploy ${waiting.map((s) => s.name).join(", ")} so the lead can ask ${waiting.length === 1 ? "it" : "them"}.` : undefined}
+          body={waiting.length ? deploySentence(waiting.map((s) => s.name), leadName) : undefined}
         />
         {created.length || waiting.length ? (
           <ul aria-label="New members" className="mt-4 flex flex-col divide-y divide-border border-t border-border">

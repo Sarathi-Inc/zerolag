@@ -32,7 +32,7 @@ import { PlanCard, PrdPanel } from "@/components/studio/prd-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { LogoMark } from "@/components/studio/logo";
 import { BuildProgress } from "@/components/studio/build-progress";
-import { TeamBuildProgress, teamMemberNote } from "@/components/studio/team-build";
+import { TeamBuildProgress, approvedFooter, teamMemberNote } from "@/components/studio/team-build";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
@@ -53,7 +53,6 @@ const POLL_LIMIT_MS = 120_000;
 /** Failed polls in a row (other than 401/404) that are retried before offering Retry. */
 const POLL_RETRIES = 2;
 const STILL_WORKING = "Still working — refresh in a moment.";
-
 
 const detailOf = (e: unknown) => errorMessage(e, FAILED);
 
@@ -156,6 +155,15 @@ function DraftView({
   const owner = (draft.access?.role ?? "owner") === "owner";
   /** a member drafted in a lead's team plan, not built yet: approved only with its team */
   const draftedMember = !!draft.teamLead && conversing(draft);
+  /** what follows an approved plan besides the team panel: the employee note, the build, or nothing */
+  const afterApproval = approvedFooter({
+    approved,
+    employee: employeePlan,
+    teamLead,
+    // a collaborator can't read the team build: the lead's own status says whether it runs
+    teamBuild: owner ? (teamBuild?.status ?? null) : draft.status === "building" ? null : "ready",
+    status: draft.status,
+  });
   /** a single agent's build runs (a team lead's team build is polled on its own) */
   const building = !teamLead && (build ? build.status === "building" : draft.status === "building");
   const thinking = !!sending || polling;
@@ -543,6 +551,7 @@ function DraftView({
                   {teamLead && owner && (teamBuild || draft.status === "building") ? (
                     <TeamBuildProgress
                       leadId={draft.id}
+                      leadName={prd.name}
                       build={teamBuild}
                       team={draft.team}
                       starting={draft.status === "building"}
@@ -558,14 +567,14 @@ function DraftView({
                       </Button>
                     </div>
                   ) : null}
-                  {approved && employeePlan && !(teamLead && teamBuild && teamBuild.status !== "ready") ? (
+                  {afterApproval === "employee-note" ? (
                     <div role="status" className="flex flex-wrap items-center gap-3 text-[15px] text-muted">
                       <span>{EMPLOYEE_ACTIVE_NOTE}</span>
                       <Button variant="secondary" size="sm" asChild>
                         <Link href={`/agents/${draft.id}`}>Open its workspace</Link>
                       </Button>
                     </div>
-                  ) : approved ? (
+                  ) : afterApproval === "build" ? (
                     <BuildProgress
                       projectId={draft.id}
                       build={build}
