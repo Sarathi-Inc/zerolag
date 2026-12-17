@@ -352,3 +352,102 @@ async def test_via_label_on_user_message(app, upstream_mock):
         project = await db.get(Project, pid)
         project = await loop.run_turn(app, db, project, "Thanks")
     assert "via" not in project.messages[-2]
+
+
+async def test_busy_race_maps_to_busy_sentence(app, upstream_mock, monkeypatch):
+    """A Studio turn that wins the window between the row's commit and the lock."""
+    owner, pid = await _owner_project(app)
+    token = await _token(app, owner)
+
+    async def busy(*a, **k):
+        raise loop.BusyError()
+
+    monkeypatch.setattr(turns, "run_turn", busy)
+    turn = await _start(app, pid, "An FAQ bot", token)
+    done = await _until(app, turn.id, "failed")
+    assert done.error == BUSY
+    assert (await _view(app, done))["reply"] == []
+
+
+async def test_view_never_shows_another_turns_reply(app, upstream_mock):
+    owner, pid = await _owner_project(app)
+    token = await _token(app, owner)
+    async with app.state.sessionmaker() as db:
+        project = await db.get(Project, pid)
+        project.messages = [
+            {"role": "user", "text": "From Studio"},
+            {"role": "assistant", "text": "Studio's answer"},
+        ]
+        await db.commit()
+    row = await _row(
+        app,
+        project_id=pid,
+        owner_id=owner,
+        token_id=token.id,
+        status="failed",
+        started_at=datetime.now(UTC),
+    )
+    assert (await _view(app, row))["reply"] == []  # the message there isn't this turn's
+    async with app.state.sessionmaker() as db:
+        project = await db.get(Project, pid)
+        project.messages = [
+            {"role": "user", "text": "x", "via": "From outside · Claude Code"},
+            {"role": "assistant", "text": "Mine"},
+        ]
+        await db.commit()
+    assert (await _view(app, row))["reply"] == ["Mine"]
+    never = await _row(
+        app, project_id=pid, owner_id=owner, token_id=token.id, status="failed", error=BUSY
+    )
+    assert (await _view(app, never))["reply"] == []  # it never ran
+
+
+async def test_concurrent_duplicate_key_gets_same_turn(app, upstream_mock):
+    owner, pid = await _owner_project(app)
+    token = await _token(app, owner)
+    Script(upstream_mock, _msg([text("ok")], "end_turn"))
+    results = await asyncio.gather(
+        *[_start(app, pid, "An FAQ bot", token, "same") for _ in range(3)],
+        return_exceptions=True,
+    )
+    assert not [r for r in results if isinstance(r, Exception)], results
+    assert len({r.id for r in results}) == 1
+    await _until(app, results[0].id, "done")
+
+
+async def test_builder_error_and_limit_sentences_fail_the_turn(app, upstream_mock):
+    owner, pid = await _owner_project(app)
+    token = await _token(app, owner)
+    upstream_mock.handler = lambda request: httpx.Response(
+        400, json={"type": "error", "error": {"type": "invalid_request_error", "message": "x"}}
+    )
+    turn = await _start(app, pid, "An FAQ bot", token)
+    done = await _until(app, turn.id, "failed")
+    assert done.error == loop.ERROR_MESSAGE
+    assert (await _view(app, done))["error"] == loop.ERROR_MESSAGE
+
+    from zerolag.proxy.limits import LIMIT_PREFIXES
+
+    limit = LIMIT_PREFIXES[0] + "5.00. Try again later."
+    assert turns._failure([{"role": "assistant", "text": loop.GAVE_UP_MESSAGE}]) == (
+        loop.GAVE_UP_MESSAGE
+    )
+    assert turns._failure([{"role": "assistant", "text": limit}]) == limit
+    assert turns._failure([{"role": "assistant", "text": "Thanks!"}]) is None
+
+
+async def test_refusal_leaves_callers_objects_loaded(app, upstream_mock):
+    owner, pid = await _owner_project(app)
+    token = await _token(app, owner, name="Cursor")
+    lock = loop._locks.setdefault(pid, asyncio.Lock())
+    await lock.acquire()
+    try:
+        async with app.state.sessionmaker() as db:
+            project = await db.get(Project, pid)
+            tok = await db.get(type(token), token.id)
+            with pytest.raises(OutsideRefused):
+                await turns.start(app, db, project, "x", tok, None)
+            assert (project.id, tok.name) == (pid, "Cursor")  # no lazy load needed
+    finally:
+        lock.release()
+        loop._locks.pop(pid, None)

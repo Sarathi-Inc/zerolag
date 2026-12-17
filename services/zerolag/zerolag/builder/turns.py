@@ -27,11 +27,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.assistant import runtime as jobs
-from zerolag.builder.loop import TurnError, run_turn, turn_running
+from zerolag.builder.loop import (
+    ERROR_MESSAGE,
+    GAVE_UP_MESSAGE,
+    BusyError,
+    TurnError,
+    run_turn,
+    turn_running,
+)
 from zerolag.builder.models import BuilderTurn, PrdVersion, Project
 from zerolag.builder.tools import DECLINE_HEADING
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.models import PersonalToken
+from zerolag.proxy.limits import is_limit_refusal
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +51,8 @@ TURNS_PER_HOUR = 10
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
 STUCK_AFTER = timedelta(minutes=30)
 OPEN = ("queued", "running")
-VIA = "From outside · {name}"
+VIA_PREFIX = "From outside · "
+VIA = VIA_PREFIX + "{name}"
 TICK = "builder_turns_sweep"
 EVERY_MINUTE = "* * * * *"
 
@@ -84,6 +93,9 @@ async def start(
     from zerolag.generate.build import build_running  # import cycle
 
     now = datetime.now(UTC)
+    # The project's row lock: two starts of one project can't both pass the busy check, and a
+    # duplicate of an idempotency key sees the first one's turn once it has the lock.
+    await db.execute(select(Project.id).where(Project.id == project.id).with_for_update())
     if idem is not None:
         earlier = await _by_key(db, token.id, idem)
         if earlier is not None:
@@ -91,15 +103,12 @@ async def start(
                 return earlier  # a retry gets its turn back
             earlier.idempotency_key = None  # the key is free again after 24 hours
             await db.flush()
-    # The project's row lock: two starts of one project can't both pass the busy check.
-    await db.execute(select(Project.id).where(Project.id == project.id).with_for_update())
     if (
         turn_running(project.id)
         or build_running(project.id)
         or await token_turn_open(db, project.id)
     ):
-        await db.rollback()
-        raise OutsideRefused(409, BUSY)
+        await _refuse(db, project, token, OutsideRefused(409, BUSY))
     oldest = await db.scalar(
         select(func.min(BuilderTurn.created_at))
         .where(BuilderTurn.token_id == token.id, BuilderTurn.created_at > now - timedelta(hours=1))
@@ -107,9 +116,8 @@ async def start(
         .having(func.count() >= TURNS_PER_HOUR)
     )
     if oldest is not None:
-        await db.rollback()
         retry = max(1, int((oldest + timedelta(hours=1) - now).total_seconds()) + 1)
-        raise OutsideRefused(429, TOO_MANY_TURNS, retry)
+        await _refuse(db, project, token, OutsideRefused(429, TOO_MANY_TURNS, retry))
     await db.refresh(project)
     plan_before = await db.scalar(
         select(func.max(PrdVersion.version)).where(PrdVersion.project_id == project.id)
@@ -136,6 +144,18 @@ async def start(
         return existing
     _spawn(_run(app, turn.id, VIA.format(name=token.name), token.id), turn.id)
     return turn
+
+
+async def _refuse(
+    db: AsyncSession, project: Project, token: PersonalToken, refusal: OutsideRefused
+) -> None:
+    """End the transaction (it holds the project's row lock) and raise `refusal`, leaving the
+    caller's `project` and `token` loaded, not expired."""
+    await db.rollback()
+    for obj in (project, token):
+        if obj in db:  # an object of another session wasn't touched by the rollback
+            await db.refresh(obj)
+    raise refusal
 
 
 def _spawn(coro: Any, turn_id: str) -> None:
@@ -171,6 +191,11 @@ async def _run(app: FastAPI, turn_id: str, via: str, token_id: str) -> None:
             if project is None:
                 return  # the project (and so the turn) is gone
             await run_turn(app, db, project, text, via=via, personal_token_id=token_id)
+            turn = await db.get(BuilderTurn, turn_id)
+            if turn is not None:
+                error = _failure(_own_messages(project, turn))
+    except BusyError:  # a Studio turn won the window before the lock
+        error = BUSY
     except TurnError as exc:
         error = str(exc)  # already a plain sentence
     except Exception:
@@ -199,16 +224,37 @@ async def _finish(
         log.exception("could not record the end of builder turn %s", turn_id)
 
 
+def _own_messages(project: Project | None, turn: BuilderTurn) -> list[dict[str, Any]]:
+    """The messages of this turn: those after the person's own, up to the next person's
+    message. Empty when the turn never ran or the message at its place isn't its own (a Studio
+    turn that won the window wrote there instead)."""
+    messages = list(project.messages or []) if project else []
+    if turn.started_at is None or turn.messages_before >= len(messages):
+        return []
+    first = messages[turn.messages_before]
+    if first.get("role") != "user" or not str(first.get("via") or "").startswith(VIA_PREFIX):
+        return []
+    ours: list[dict[str, Any]] = []
+    for m in messages[turn.messages_before + 1 :]:
+        if m.get("role") == "user":
+            break
+        ours.append(m)
+    return ours
+
+
+def _failure(ours: list[dict[str, Any]]) -> str | None:
+    """The builder's error or limit sentence, when that is how its turn ended."""
+    last = next((m.get("text") for m in reversed(ours) if m.get("role") == "assistant"), None)
+    if last in (ERROR_MESSAGE, GAVE_UP_MESSAGE) or is_limit_refusal(last):
+        return str(last)
+    return None
+
+
 async def view(db: AsyncSession, turn: BuilderTurn) -> dict[str, Any]:
     """The turn as the caller sees it. Its messages are the ones after the person's own,
     up to the next person's message (a later turn's)."""
     project = await db.get(Project, turn.project_id)
-    after = list((project.messages if project else [])[turn.messages_before + 1 :])
-    ours: list[dict[str, Any]] = []
-    for m in after:
-        if m.get("role") == "user":
-            break
-        ours.append(m)
+    ours = _own_messages(project, turn)
     reply = [m["text"] for m in ours if m.get("role") == "assistant" and m.get("text")]
     question = None
     for m in reversed(ours):
