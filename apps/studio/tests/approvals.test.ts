@@ -178,3 +178,18 @@ describe("groupByAgent", () => {
     expect(groupByAgent([])).toEqual([]);
   });
 });
+
+describe("an approval's hand-off chain", () => {
+  it("joins two or more names with arrows", async () => {
+    const { chainLine } = await import("@/lib/approvals");
+    expect(chainLine(["Delegate", "Lead"])).toBe("Asked by Delegate → Lead");
+    expect(chainLine(["A", "B", "C"])).toBe("Asked by A → B → C");
+  });
+  it("is nothing without a chain of two", async () => {
+    const { chainLine } = await import("@/lib/approvals");
+    expect(chainLine(["Lead"])).toBeNull();
+    expect(chainLine([])).toBeNull();
+    expect(chainLine(null)).toBeNull();
+    expect(chainLine(undefined)).toBeNull();
+  });
+});

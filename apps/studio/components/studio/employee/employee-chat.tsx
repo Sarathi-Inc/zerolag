@@ -21,19 +21,23 @@ import {
   CHAT_EMPTY,
   HELPER_CHAT_NOTE,
   HELPER_NEW_CONFIRM,
+  HANDOFF_THREAD_NOTE,
   HELPER_THREAD_NOTE,
   OUTSIDE_THREAD_NOTE,
   ROUTINE_THREAD_NOTE,
   canMessage,
   dividerName,
   NEW_CONVERSATION_CONFIRM,
+  askedBy,
   getEmployee,
   getHelperThread,
+  handoffHref,
   listHelperThreads,
   newConversation,
   newHelperConversation,
   outsideHref,
   runAnchor,
+  traceHref,
   whenWords,
   type EmployeeSummary,
   type HelperThreadRow,
@@ -61,15 +65,19 @@ export interface ThreadEntry {
   helper?: boolean;
   /** a collaborator's conversation: when it was last active, or "Ended" */
   sub?: string;
+  /** a hand-off's thread: "Asked by <agent>", shown under its label */
+  asked?: string;
+  /** a hand-off's task (its trace); null when the hand-off is gone */
+  rootJobId?: string | null;
 }
 
 /** The employee's threads: its chat first, then one per routine (those not yet opened are left
- *  out), then its recent tasks from outside, newest first, then collaborators' test
- *  conversations (the owner's view). */
+ *  out), then its recent tasks from outside, newest first, then the work other agents asked
+ *  for, newest first, then collaborators' test conversations (the owner's view). */
 export function threadEntries(
   chatThreadId: string | null,
   routines: Pick<Routine, "name" | "thread_id">[],
-  runs: Pick<RoutineRun, "thread_id" | "routine_name" | "outside" | "title">[] = [],
+  runs: Pick<RoutineRun, "thread_id" | "routine_name" | "outside" | "title" | "handoff">[] = [],
   helpers: HelperThreadRow[] = [],
 ): ThreadEntry[] {
   const out: ThreadEntry[] = [];
@@ -78,6 +86,9 @@ export function threadEntries(
   for (const r of runs)
     if (r.outside && !out.some((e) => e.id === r.thread_id))
       out.push({ id: r.thread_id, label: r.title || "Task", routine: false, from: r.routine_name });
+  for (const r of runs)
+    if (r.handoff && !r.outside && !out.some((e) => e.id === r.thread_id))
+      out.push({ id: r.thread_id, label: r.title || "Task", routine: false, asked: askedBy(r.handoff.from), rootJobId: r.handoff.root_job_id });
   for (const h of helpers)
     if (!out.some((e) => e.id === h.threadId))
       out.push({ id: h.threadId, label: h.helperEmail, routine: false, helper: true, sub: h.archived ? "Ended" : whenWords(h.updatedAt) });
@@ -96,12 +107,15 @@ export function EmployeeThreadList({
   const routines = entries.filter((e) => e.routine);
   const outside = entries.filter((e) => e.from);
   const helpers = entries.filter((e) => e.helper);
+  const asked = entries.filter((e) => e.asked);
   const href = (e: ThreadEntry) =>
     e.from
       ? outsideHref(projectId, e.id)
-      : e.helper
-        ? `/agents/${projectId}?${new URLSearchParams({ thread: e.id, helper: "1" }).toString()}`
-        : `/agents/${projectId}?thread=${encodeURIComponent(e.id)}`;
+      : e.asked
+        ? handoffHref(projectId, e.id)
+        : e.helper
+          ? `/agents/${projectId}?${new URLSearchParams({ thread: e.id, helper: "1" }).toString()}`
+          : `/agents/${projectId}?thread=${encodeURIComponent(e.id)}`;
   const link = (e: ThreadEntry) => (
     <Link
       key={e.id}
@@ -113,12 +127,14 @@ export function EmployeeThreadList({
       )}
     >
       {e.label}
-      {e.from || e.sub ? <span className="block truncate text-[12px] font-normal text-muted">{e.from ?? e.sub}</span> : null}
+      {e.from || e.asked || e.sub ? (
+        <span className="block truncate text-[12px] font-normal text-muted">{e.from ?? e.asked ?? e.sub}</span>
+      ) : null}
     </Link>
   );
   return (
     <nav aria-label="Threads" className="flex flex-col gap-1">
-      {entries.filter((e) => !e.routine && !e.from && !e.helper).map(link)}
+      {entries.filter((e) => !e.routine && !e.from && !e.asked && !e.helper).map(link)}
       {routines.length ? (
         <>
           <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">Routines</p>
@@ -129,6 +145,12 @@ export function EmployeeThreadList({
         <>
           <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">From outside</p>
           {outside.map(link)}
+        </>
+      ) : null}
+      {asked.length ? (
+        <>
+          <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">Asked by other agents</p>
+          {asked.map(link)}
         </>
       ) : null}
       {helpers.length ? (
@@ -212,6 +234,38 @@ export function RoutineThreadFooter({
   );
 }
 
+/** Below a hand-off's thread: read-only (the asking agent got the answer), with a link to the
+ *  hand-offs of the task it belongs to (none when that hand-off is gone), and Stop for a run. */
+export function HandoffThreadBar({
+  projectId,
+  rootJobId,
+  job = null,
+  onStop = () => {},
+}: {
+  projectId: string;
+  rootJobId: string | null | undefined;
+  job?: Job | null;
+  onStop?: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-border bg-surface px-4 py-3">
+      <p className="min-w-0 flex-1 text-[14px] text-muted">{HANDOFF_THREAD_NOTE}</p>
+      <div className="flex items-center gap-2">
+        {rootJobId ? (
+          <Button variant="secondary" size="sm" asChild>
+            <Link href={traceHref(projectId, rootJobId)}>Hand-offs</Link>
+          </Button>
+        ) : null}
+        {isActiveJob(job) ? (
+          <Button type="button" variant="secondary" onClick={onStop}>
+            <Square aria-hidden="true" /> Stop
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /** A collaborator's view of a shared AI employee: their own test conversation, with New
  *  conversation. Nothing here is remembered, and approvals wait for the owner. */
 export function HelperChatFrame({ projectId, threadId, onNew }: { projectId: string; threadId: string; onNew: () => void }) {
@@ -289,6 +343,7 @@ export function EmployeeChat({
   thread,
   at,
   outside = false,
+  handoff = false,
   collaborator = false,
 }: {
   projectId: string;
@@ -297,11 +352,13 @@ export function EmployeeChat({
   at: string | null;
   /** the thread is an outside task's (not in the side list): open it as named */
   outside?: boolean;
+  /** the thread is a hand-off's (another agent asked): open it read-only */
+  handoff?: boolean;
   /** the reader is a collaborator: helper mode */
   collaborator?: boolean;
 }) {
   if (collaborator) return <HelperChat projectId={projectId} />;
-  return <OwnerChat projectId={projectId} employee={employee} thread={thread} at={at} outside={outside} />;
+  return <OwnerChat projectId={projectId} employee={employee} thread={thread} at={at} outside={outside} handoff={handoff} />;
 }
 
 function OwnerChat({
@@ -310,12 +367,14 @@ function OwnerChat({
   thread,
   at,
   outside,
+  handoff,
 }: {
   projectId: string;
   employee: EmployeeSummary;
   thread: string | null;
   at: string | null;
   outside: boolean;
+  handoff: boolean;
 }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
@@ -326,10 +385,13 @@ function OwnerChat({
   const chatThreadId = freshChat ?? employee.chat_thread_id;
   const entries = threadEntries(chatThreadId, routines ?? [], runs, helpers ?? []);
   // A run's link names its thread; once the routines are known, an unknown one opens the chat.
-  const known = !thread || outside || routines === null || helpers === null || entries.some((e) => e.id === thread);
+  const known = !thread || outside || handoff || routines === null || helpers === null || entries.some((e) => e.id === thread);
   const current = thread && known ? thread : chatThreadId;
   const isChat = canMessage(current, chatThreadId);
   const helperThread = !!current && entries.some((e) => e.id === current && e.helper);
+  const askedEntry = current ? entries.find((e) => e.id === current && e.asked) : undefined;
+  // a hand-off's thread: read-only; its task's trace once the runs say which it is
+  const handoffThread = !isChat && (!!askedEntry || (handoff && current === thread));
 
   useEffect(() => {
     let live = true;
@@ -379,6 +441,7 @@ function OwnerChat({
             at={at}
             outside={outside}
             note={helperThread ? HELPER_THREAD_NOTE : undefined}
+            handoff={handoffThread ? { rootJobId: askedEntry?.rootJobId ?? null } : undefined}
           />
         ) : (
           <p className="text-[15px] text-muted">{CHAT_EMPTY}</p>
@@ -429,6 +492,7 @@ function ThreadView({
   at,
   outside,
   note,
+  handoff,
   ownerApproves = false,
 }: {
   projectId: string;
@@ -436,6 +500,8 @@ function ThreadView({
   isChat: boolean;
   at: string | null;
   outside: boolean;
+  /** a hand-off's thread: read-only, with its task's trace when known */
+  handoff?: { rootJobId: string | null };
   /** a read-only thread's note in place of the composer (a collaborator's conversation) */
   note?: string;
   /** a collaborator's own conversation: approvals show their own words */
@@ -538,7 +604,10 @@ function ThreadView({
   }
 
   return (
-    <section aria-label={isChat ? "Chat" : note ? "Test conversation" : "Routine runs"} className="flex min-w-0 flex-1 flex-col gap-4">
+    <section
+      aria-label={isChat ? "Chat" : handoff ? "Asked by another agent" : note ? "Test conversation" : "Routine runs"}
+      className="flex min-w-0 flex-1 flex-col gap-4"
+    >
       <div ref={list} className="flex flex-col gap-3">
         {error ? (
           <p role="alert" className="text-[15px] text-danger">
@@ -551,7 +620,7 @@ function ThreadView({
               ? "Ask this AI employee to do something to test it."
               : isChat
                 ? CHAT_EMPTY
-                : note
+                : note || handoff
                   ? "Nothing here yet."
                   : "This routine hasn't run yet. Use Run now on the Routines tab to try it."}
           </p>
@@ -571,7 +640,9 @@ function ThreadView({
         <div ref={bottom} />
       </div>
       <div className="sticky bottom-0 bg-background pb-2">
-        {isChat ? (
+        {handoff ? (
+          <HandoffThreadBar projectId={projectId} rootJobId={handoff.rootJobId} job={job} onStop={() => void stop()} />
+        ) : isChat ? (
           <AssistantComposerView
             locked={composerLocked(job)}
             placeholder="Ask this agent to do something…"

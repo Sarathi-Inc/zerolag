@@ -105,7 +105,7 @@ export interface RoutineRun {
   /** an outside task's or a hand-off's first words */
   title?: string;
   /** another agent asked for this run: who, and the task it started from */
-  handoff?: { from: string; root_job_id: string };
+  handoff?: { from: string; root_job_id: string | null };
   thread_id: string;
   status: JobStatus;
   steps: number;
@@ -254,8 +254,9 @@ export function runAnchor(messages: Msg[], startedAt: string | null): string | n
 
 /** Where a run is shown: its routine's thread in the employee's chat, scrolled to the run, or an
  *  outside task's own thread. */
-export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "started_at" | "outside">): string {
+export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "started_at" | "outside" | "handoff">): string {
   if (run.outside) return outsideHref(projectId, run.thread_id);
+  if (run.handoff) return handoffHref(projectId, run.thread_id);
   const q = new URLSearchParams({ thread: run.thread_id });
   if (run.started_at) q.set("at", run.started_at);
   return `/agents/${projectId}?${q.toString()}`;
@@ -265,6 +266,16 @@ export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "
 export const outsideHref = (projectId: string, threadId: string) =>
   `/agents/${projectId}?${new URLSearchParams({ thread: threadId, outside: "1" }).toString()}`;
 export const OUTSIDE_THREAD_NOTE = "This thread shows a task from outside. Ask in the chat instead.";
+
+/** Who handed a run to this employee, as Work and Activity show it. */
+export const askedBy = (from: string) => `Asked by ${from}`;
+/** Where a hand-off's thread is shown: read-only in the employee's chat view. */
+export const handoffHref = (projectId: string, threadId: string) =>
+  `/agents/${projectId}?${new URLSearchParams({ thread: threadId, handoff: "1" }).toString()}`;
+/** Where a task's hand-offs (its trace) are shown. */
+export const traceHref = (projectId: string, rootJobId: string) =>
+  `/agents/${projectId}?${new URLSearchParams({ trace: rootJobId }).toString()}`;
+export const HANDOFF_THREAD_NOTE = "This thread shows work another agent asked for. Ask in the chat instead.";
 
 /** The composer is shown only on the chat thread: a routine's thread is read-only. */
 export const canMessage = (threadId: string | null | undefined, chatThreadId: string | null | undefined) =>
