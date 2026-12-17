@@ -228,8 +228,9 @@ async def test_get_usage_only_agents_in_reach(app, client):
     await _spend(app, oid, pid, "1.5")
     await _spend(app, oid, other, "2.5")
     body = (await client.get("/v1/usage", headers=h)).json()
-    assert set(body) == {"today_usd", "daily_cap_usd", "month_usd", "by_agent"}
+    assert set(body) == {"today_usd", "daily_cap_usd", "month_usd", "by_agent_days", "by_agent"}
     assert {a["id"]: a["usd"] for a in body["by_agent"]} == {pid: 1.5, other: 2.5}
+    assert body["by_agent_days"] == 30
     assert body["today_usd"] == 4.0 and body["month_usd"] == 4.0
     _t, plain = await _make_token(app, oid, all_agents=False, project_ids=[pid])
     body = (await client.get("/v1/usage", headers=_auth(plain))).json()
@@ -242,7 +243,8 @@ async def _connections(app, oid, pid):
                          status="active", provider_ref="ca_ref"))  # fmt: skip
         s.add(Connection(owner_id=oid, provider="http", app="custom-crm", label="CRM",
                          status="active", secret_ciphertext=SECRET,
-                         config={"base_url": "https://crm.example.com", "auth_header": "X-Key"}))  # fmt: skip
+                         config={"base_url": "https://u:pw@crm.example.com:8443/api?key=s3cret#frag",
+                                 "auth_header": "X-Key"}))  # fmt: skip
         s.add(AgentAppPermission(agent_id=pid, app="gmail", actions=["GMAIL_SEND_EMAIL"]))
         await s.commit()
 
@@ -257,7 +259,7 @@ async def test_list_connections(app, client):
     for c in rows.values():
         assert set(c) == {"id", "app", "name", "status"}
     assert rows["gmail"]["name"] == "Work mail" and rows["gmail"]["status"] == "active"
-    assert SECRET not in r.text and "crm.example.com" not in r.text
+    assert SECRET not in r.text and "crm.example.com" not in r.text and "s3cret" not in r.text
     _t, plain = await _make_token(app, oid, permissions=["read:sensitive"])
     r = await client.get("/v1/connections", headers=_auth(plain))
     rows = {c["app"]: c for c in r.json()["connections"]}
@@ -265,7 +267,10 @@ async def test_list_connections(app, client):
     assert rows["gmail"]["actions"] == ["GMAIL_SEND_EMAIL"]
     assert set(rows["custom-crm"]) == {"id", "app", "name", "status", "account", "actions",
                                        "address"}  # fmt: skip
-    assert rows["custom-crm"]["address"] == "https://crm.example.com"
+    assert rows["custom-crm"]["address"] == "https://crm.example.com:8443/api"
+    for leak in ("s3cret", "u:pw", "frag"):
+        assert leak not in r.text
+    assert rows["gmail"]["account"] is None and "ca_ref" not in r.text
     assert SECRET not in r.text
 
 
@@ -286,3 +291,27 @@ async def test_no_secret_anywhere(app, client, agent_runs):
         r = await client.get(path, headers=h)
         assert SECRET not in r.text, path
         assert r.status_code in (200, 404), (path, r.status_code, r.text)
+
+
+async def test_bad_ids_are_not_found(app, client, agent_runs):
+    _oid, pid, h = await _setup(app)
+    for bad in ("x%3FallUsers%3Dfalse", "a" * 129, "a%20b", "x%26y"):
+        for tail, sentence in (
+            ("runs", "No run with that id."),
+            ("tasks", "No task with that id."),
+        ):
+            r = await client.get(f"/v1/agents/{pid}/{tail}/{bad}", headers=h)
+            assert r.json() == {"detail": sentence}
+            assert r.status_code == 404, (tail, bad, r.status_code)
+
+
+async def test_approvals_list_all_statuses(app, client):
+    from zerolag.connections.models import Approval
+
+    oid, pid, h = await _setup(app)
+    a = await _make(app, oid, pid)
+    async with app.state.sessionmaker() as s:
+        (await s.get(Approval, a.id)).status = "rejected"
+        await s.commit()
+    (row,) = (await client.get("/v1/approvals", headers=h)).json()["approvals"]
+    assert (row["id"], row["status"]) == (a.id, "rejected")

@@ -6,6 +6,7 @@ secret, a key's value or an approval's arguments."""
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -25,8 +26,9 @@ from zerolag.usage.summary import usage_summary
 
 BAD_CURSOR = "That page marker isn't valid."
 USAGE_DAYS = 30  # the Studio's default window for by-agent spend
-APPROVALS_MAX = 200
 _CURSOR = re.compile(activity.CURSOR_PATTERN)
+_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")  # the Studio's path pattern, which a direct call skips
+APPROVALS_MAX = 100
 
 
 def _cursor(ctx: Ctx) -> str | None:
@@ -72,6 +74,8 @@ async def list_runs(ctx: Ctx, project_id: str) -> dict[str, Any]:
 @call("GET", "/v1/agents/{project_id}/runs/{run}", "get_run", "read")
 async def get_run(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
     access = await agent(ctx, project_id)
+    if not _ID.fullmatch(run):
+        raise OutsideRefused(404, activity.NO_RUN_MESSAGE)
     row = await _read(ctx, activity.get_run(run, ctx.request, access.project))
     return {
         "id": row["id"],
@@ -112,6 +116,8 @@ async def list_tasks(ctx: Ctx, project_id: str) -> dict[str, Any]:
 @call("GET", "/v1/agents/{project_id}/tasks/{task}", "get_task_detail", "read")
 async def get_task_detail(ctx: Ctx, project_id: str, task: str) -> dict[str, Any]:
     access = await agent(ctx, project_id)
+    if not _ID.fullmatch(task):
+        raise OutsideRefused(404, activity.NO_TASK_MESSAGE)
     row = await _read(ctx, activity.get_task(task, ctx.request, access.project))
     return {
         "id": row["id"],
@@ -139,7 +145,6 @@ async def list_approvals(ctx: Ctx) -> dict[str, Any]:
             .where(
                 Approval.owner_id == ctx.owner.id,
                 Approval.agent_id.in_(reach),
-                Approval.status == "pending",
             )
             .order_by(Approval.created_at.desc())
             .limit(APPROVALS_MAX)
@@ -174,12 +179,29 @@ async def get_usage(ctx: Ctx) -> dict[str, Any]:
         "today_usd": summary["today"]["spentUsd"],
         "daily_cap_usd": summary["today"]["capUsd"],
         "month_usd": float(round(month, 6)),
+        "by_agent_days": USAGE_DAYS,
         "by_agent": [
             {"id": a["projectId"], "usd": a["costUsd"]}
             for a in summary["byAgent"]
             if a["projectId"] in reach
         ],
     }
+
+
+def _address(url: Any) -> str | None:
+    """Scheme, host, port and path only: a URL can carry a key in its userinfo or query."""
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return None
+    if not host or parts.scheme not in ("http", "https"):
+        return None
+    shown = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme}://{shown}{port}{parts.path}"
 
 
 @call("GET", "/v1/connections", "list_connections", "read")
@@ -199,11 +221,11 @@ async def list_connections(ctx: Ctx) -> dict[str, Any]:
         shown = connection_routes._dto(c)
         item = views.project({**shown, "name": shown["label"]}, ("id", "app", "name", "status"))
         if sensitive:
-            item["account"] = c.provider_ref if c.provider == "composio" else None
+            item["account"] = None  # no account label is stored; never the provider's id
             item["actions"] = sorted(allowed.get(c.app, ()))
             if c.provider in ("http", "mcp"):
-                item["address"] = (c.config or {}).get(
-                    "base_url" if c.provider == "http" else "url"
+                item["address"] = _address(
+                    (c.config or {}).get("base_url" if c.provider == "http" else "url")
                 )
         out.append(item)
     return {"connections": out}
