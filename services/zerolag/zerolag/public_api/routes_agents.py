@@ -1,0 +1,214 @@
+"""`/v1` read calls for an agent: it, its plan, versions, saved tests, feedback, the latest
+improvement and its autonomy. Each answer is the Studio function's output projected through an
+allowlist (a field the Studio adds later never reaches `/v1`); text people or apps wrote is
+marked untrusted."""
+
+from typing import Any
+
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from zerolag.autonomy import routes as autonomy_routes
+from zerolag.builder import routes as builder_routes
+from zerolag.employees.models import Employee
+from zerolag.feedback import routes as feedback_routes
+from zerolag.improve import routes as improve_routes
+from zerolag.outside import tokens
+from zerolag.outside.keys import OutsideRefused
+from zerolag.public_api import views
+from zerolag.public_api.core import Ctx, agent, call
+from zerolag.versions import cases as saved
+from zerolag.versions import routes as version_routes
+from zerolag.versions.models import CaseRun
+
+KINDS = ("chat", "io", "task")
+NO_PLAN = "That agent has no plan yet."
+BAD_CURSOR = "That page marker isn't valid."
+MAX_CURSOR = 100
+
+
+def _kind(template: Any) -> str:
+    """The plan's template as a kind: an AI employee runs jobs, so it is a `task`."""
+    if template in KINDS:
+        return str(template)
+    return "task" if template == "employee" else "chat"
+
+
+async def _agent_rows(ctx: Ctx, projects: list[Any]) -> list[dict[str, Any]]:
+    """The agents' common fields, from the Agents list's rows (Studio's names mapped)."""
+    db = ctx.db
+    rows = await builder_routes._rows(db, ctx.owner, projects)
+    ids = [p.id for p in projects]
+    employees = set(
+        await db.scalars(select(Employee.project_id).where(Employee.project_id.in_(ids)))
+    )
+    out = []
+    for p, row in zip(projects, rows, strict=True):
+        plan = await saved.plan_data(db, p.id)
+        out.append(
+            {
+                "id": row["id"],
+                "name": row["title"],
+                "kind": _kind(plan.get("template") or ("employee" if p.id in employees else "")),
+                "employee": p.id in employees,
+                "status": row["status"],
+                "deployment": row["deployment"],
+                "version": row.get("version"),
+                "updated_at": row["updatedAt"],
+            }
+        )
+    return out
+
+
+@call("GET", "/v1/agents", "list_agents", "read")
+async def list_agents(ctx: Ctx) -> dict[str, Any]:
+    projects = await tokens.reachable_projects(ctx.db, ctx.token)
+    return {"agents": await _agent_rows(ctx, projects)}
+
+
+@call("GET", "/v1/agents/{project_id}", "get_agent", "read")
+async def get_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    access = await agent(ctx, project_id)
+    (row,) = await _agent_rows(ctx, [access.project])
+    draft = await builder_routes._draft(ctx.db, access.project, ctx.request.app.state.settings)
+    build = draft["build"]
+    lead = draft["teamLead"]
+    members = [m["agentId"] for m in draft["team"] or [] if m.get("agentId")]
+    change = draft["change"]
+    return {
+        **row,
+        "build": None if build is None else views.project(build, ("status", "error")),
+        "change_waiting": change is not None and change["phase"] == "waiting",
+        "team": {"lead": lead["id"] if lead else None, "members": members},
+    }
+
+
+@call("GET", "/v1/agents/{project_id}/plan", "get_plan", "read")
+async def get_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    access = await agent(ctx, project_id)
+    versions = await builder_routes.list_versions(access)
+    draft = await builder_routes._draft(ctx.db, access.project, ctx.request.app.state.settings)
+    if not versions or draft["prd"] is None:
+        raise OutsideRefused(404, NO_PLAN)
+    return {
+        "version": versions[0]["version"],
+        "approved": versions[0]["approvedAt"] is not None,
+        "plan": draft["prd"],
+    }
+
+
+@call("GET", "/v1/agents/{project_id}/versions", "list_versions", "read")
+async def list_versions(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    access = await agent(ctx, project_id)
+    changes = await version_routes._changes(
+        access.scope, access.project, ctx.request.app.state.settings
+    )
+    actors = {c["versionNumber"]: c["actor"] for c in changes["changes"]}
+    return {
+        "versions": [
+            {
+                "number": v["number"],
+                "summary": v["summary"],
+                "by": actors.get(v["number"], "owner"),  # "agent": it made the change itself
+                "at": v["createdAt"],
+                "live": v["number"] == changes["live"],
+            }
+            for v in changes["versions"]
+        ]
+    }
+
+
+@call("GET", "/v1/agents/{project_id}/tests", "list_tests", "read")
+async def list_tests(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    access = await agent(ctx, project_id)
+    listed = await version_routes.list_cases(access, ctx.request)
+    cases = [
+        {
+            "id": c["id"],
+            "name": f"Test {n}",  # saved cases have no name of their own
+            "input": views.untrusted(c["case"].get("input")),
+            "expect": c["case"].get("checks"),
+        }
+        for n, c in enumerate(listed["cases"], 1)
+    ]
+    try:
+        run = await version_routes.get_latest_run(access, ctx.request)
+    except HTTPException:  # no run yet
+        return {"cases": cases, "latest_run": None}
+    row = await ctx.db.get(CaseRun, run["id"])
+    return {
+        "cases": cases,
+        "latest_run": {
+            "id": run["id"],
+            "status": run["status"],
+            "passed": run["passed"],
+            "failed": run["total"] - run["passed"],
+            "at": builder_routes._iso(row.created_at) if row else None,
+        },
+    }
+
+
+@call("GET", "/v1/agents/{project_id}/feedback", "list_feedback", "read")
+async def list_feedback(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    access = await agent(ctx, project_id)
+    cursor = ctx.request.query_params.get("cursor")
+    if cursor is not None and len(cursor) > MAX_CURSOR:
+        raise OutsideRefused(422, BAD_CURSOR)
+    page = await feedback_routes.list_feedback(
+        access, ctx.request, status=None, label=None, cursor=cursor
+    )
+    return {
+        "items": [
+            {
+                "id": i["id"],
+                "rating": i["rating"],
+                "status": i["status"],
+                "at": i["createdAt"],
+                "text": views.untrusted(i["correction"] or i["input"]),
+            }
+            for i in page["items"]
+        ],
+        "next_cursor": page["nextCursor"],
+    }
+
+
+@call("GET", "/v1/agents/{project_id}/improvements/latest", "get_improvement", "read")
+async def get_improvement(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    access = await agent(ctx, project_id)
+    latest = (await improve_routes.latest_improvement(access, ctx.request))["improvement"]
+    if latest is None:
+        return {"improvement": None}
+    return {
+        "id": latest["id"],
+        "status": latest["status"],
+        "summary": latest["sentence"],
+        "at": latest["createdAt"],
+    }
+
+
+@call("GET", "/v1/agents/{project_id}/autonomy", "get_autonomy", "read")
+async def get_autonomy(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    access = await agent(ctx, project_id)
+    project, plan = await autonomy_routes._project(access)
+    view = await autonomy_routes._view(ctx.request, access.scope, project, plan)
+    watch = view["watch"]
+    return {
+        # Earned autonomy reaches Automatic; Suggest and Off never act by themselves
+        "level": "automatic"
+        if view["mode"] == "earned" and view["standing"] == "automatic"
+        else "suggest",
+        "available": view["available"],
+        "watch": None
+        if watch is None
+        else {
+            "version": watch["version"],
+            "previous": watch["previous"],
+            "kind": watch["kind"],
+            "stage": watch["stage"],
+            "runs": watch["runs"],
+            "runs_needed": watch["runsNeeded"],
+            "started_at": watch["startedAt"],
+            "shadow": watch["shadow"],
+            "canary": watch["canary"],
+        },
+    }
