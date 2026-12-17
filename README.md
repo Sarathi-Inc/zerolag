@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="Zerolag logo" width="96" height="96">
-
-# Zerolag
+<img src="docs/assets/readme-banner.png" alt="Zerolag: self-improving AI employees. Your feedback becomes a saved test for future versions. Open source, self-hosted." width="100%">
 
 **AI employees you can actually depend on.**
 
