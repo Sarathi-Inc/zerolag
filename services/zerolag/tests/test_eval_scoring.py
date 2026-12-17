@@ -220,3 +220,49 @@ def test_employee_expectations() -> None:
     assert score(case(knowledge_bases=False), plan(with_kb), built=False) == [
         "expected no knowledge base in the employee's plan"
     ]
+
+
+TEAM = {
+    "members": [
+        {"role": "Writes the line", "why": "It already does this.", "agentId": "prj_copy"},
+        {"role": "Researches", "why": "Nothing you have does this.", "draftKey": "research"},
+        {"role": "Reviews", "why": "Nothing you have does this.", "draftKey": "review"},
+    ],
+    "how": "The lead asks the researcher, then Copydesk, then the reviewer.",
+}
+
+
+def test_team_expectations() -> None:
+    lead = prd(template="employee", employee=EMPLOYEE_PLAN, team=TEAM)
+    names = {"prj_copy": "Copydesk"}
+    ok = case(template="employee", team=True, team_reuses=["Copydesk"], team_new_min=2)
+    assert score(ok, plan(lead, agent_names=names), built=False) == []
+    single = prd(template="employee", employee=EMPLOYEE_PLAN)
+    assert score(case(team=True), plan(single), built=False) == ["expected a team"]
+    assert score(case(team=False), plan(lead), built=False) == ["expected no team"]
+    assert score(case(team_reuses=["Copydesk"]), plan(single), built=False) == ["expected a team"]
+    assert score(case(team_reuses=["Copydesk"]), plan(lead), built=False) == [
+        "the team doesn't reuse Copydesk"
+    ]
+    assert score(case(team_new_min=3), plan(lead), built=False) == [
+        "the team adds 2 new members, expected at least 3"
+    ]
+    # a single-agent case says nothing about teams
+    assert score(case(), plan(lead), built=False) == []
+
+
+def test_case_seeds_agents() -> None:
+    c = EvalCase(
+        id="c-1",
+        prompt="p",
+        agents=[{"name": "Copydesk", "template": "io", "job": "Writes one line."}],
+        expect=Expect(outcome="plan"),
+    )
+    assert c.agents[0].deployed is True
+    with pytest.raises(ValidationError):
+        EvalCase(
+            id="c-1",
+            prompt="p",
+            agents=[{"name": "T", "template": "task", "job": "j"}],
+            expect=Expect(outcome="plan"),
+        )

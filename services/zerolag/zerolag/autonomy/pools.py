@@ -91,12 +91,24 @@ HIDDEN_ASK = (
 )
 
 
-def _shape(template: str) -> str:
+TEAM_SHAPE = (
+    " A case may also give the answers its team members send back when it asks them: "
+    '"recorded": [{"tool": "ask_…", "input": {"request": "…"}, "result": {"ok": true, '
+    '"from": "<the member\'s name>", "answer": "…"}}], using the members\' tool names from '
+    "the plan."
+)
+TEAM_CORE_ASK = (
+    " At least one case must record a member answer that is wrong or incomplete; its checks "
+    "require the lead to send it back or say what is wrong."
+)
+
+
+def _shape(template: str, team: bool = False) -> str:
     if template == "employee":
         return (
             'Each test case is {"input": "<the owner\'s message to this AI employee>", '
             '"checks": [<checks>]}. Checks may only be judge, contains, not_contains, '
-            "max_words."
+            "max_words." + (TEAM_SHAPE if team else "")
         )
     if template == "io":
         return (
@@ -125,14 +137,34 @@ def input_line(case: dict[str, Any]) -> str:
     return " ".join(value.split())
 
 
-def _prompt(plan: dict[str, Any], pool: str, n: int, avoid: list[dict[str, Any]]) -> str:
+def _prompt(
+    plan: dict[str, Any],
+    pool: str,
+    n: int,
+    avoid: list[dict[str, Any]],
+    team: list[dict[str, str]] | None = None,
+) -> str:
+    """`team`: a lead's members (name, job, ask tool name), shown in the plan; its Core
+    tests must include a wrong member answer."""
     template = str(plan.get("template") or "")
-    parts = [f"<plan>\n{_inert(_shown_plan(plan))}\n</plan>"]
+    shown = {**plan, "members": team} if team else plan
+    parts = [f"<plan>\n{_inert(_shown_plan(shown))}\n</plan>"]
     for case in avoid[-MAX_AVOID:]:
         parts.append(f"<avoid>\n{_inert(input_line(case)[:MAX_SHOWN])}\n</avoid>")
-    parts.append((CORE_ASK if pool == "core" else HIDDEN_ASK).format(n=n))
-    parts.append(_shape(template))
+    ask = (CORE_ASK if pool == "core" else HIDDEN_ASK).format(n=n)
+    parts.append(ask + (TEAM_CORE_ASK if team and pool == "core" else ""))
+    parts.append(_shape(template, bool(team)))
     return "\n".join(parts)
+
+
+async def _team(app: Any, project_id: str, owner_id: str, plan: dict[str, Any]) -> list[dict]:
+    """A lead employee's members as its replay names their ask tools ([] for anyone else)."""
+    if plan.get("template") != "employee":
+        return []
+    return [
+        {"name": m.name, "job": m.job, "tool": name}
+        for name, m in await replay.ask_offers(app, owner_id, project_id)
+    ]
 
 
 def _parsed(text: str) -> list[Any]:
@@ -179,6 +211,7 @@ async def write_pool_cases(
     ones are dropped. Raises `PoolsFailed` when the model can't be reached and `CapReached`
     when the daily cap refuses the call."""
     model = app.state.settings.builder_model
+    team = await _team(app, project_id, owner_id, plan)
     async with app.state.sessionmaker() as s:
         plaintext, token = await issue_token(
             s, owner_id, "improver", TOKEN_NAME, agent_id=project_id
@@ -191,7 +224,7 @@ async def write_pool_cases(
             call(
                 model,
                 SYSTEM,
-                [{"role": "user", "content": _prompt(plan, pool, n, avoid)}],
+                [{"role": "user", "content": _prompt(plan, pool, n, avoid, team)}],
                 [],
                 MAX_TOKENS,
             ),

@@ -199,16 +199,19 @@ async def ask_tools(
         )
         if helper is not None:
             return [], ""
-        # Only members that are ready now are offered; one paused after the offer still
-        # refuses at call time (`NOT_READY`).
-        found = [m for m in await members.members_for(db, ctx.owner_id, _caller(ctx)) if m.ready]
-    if not found:
+        listed = await members.members_for(db, ctx.owner_id, _caller(ctx))
+    # Named over every member, ready or not, so a member keeps its tool name whether or not
+    # another of the same name is deployed (a lead's saved tests replay these names). Only
+    # members that are ready now are offered; one paused after the offer still refuses at
+    # call time (`NOT_READY`).
+    named = [(n, m) for n, m in zip(tool_names(listed, taken), listed, strict=True) if m.ready]
+    if not named:
         return [], ""
-    names = tool_names(found, taken)
+    names, found = [n for n, _ in named], [m for _, m in named]
     tools = [
         jobs.JobTool(
             name,
-            f"Ask {_line(m.name, 80)} ({_KIND_WORD[m.kind]}): {_line(m.job, JOB_LINE_MAX)}",
+            describe(m),
             SCHEMA,
             _runner(m.project_id, m.name),
             repeatable=False,
@@ -217,6 +220,13 @@ async def ask_tools(
         for name, m in zip(names, found, strict=True)
     ]
     return tools, prompt_section(list(zip(names, found, strict=True)))
+
+
+def describe(member: members.Member) -> str:
+    """An ask tool's description."""
+    return f"Ask {_line(member.name, 80)} ({_KIND_WORD[member.kind]}): " + _line(
+        member.job, JOB_LINE_MAX
+    )
 
 
 def is_ask_tool(name: str) -> bool:

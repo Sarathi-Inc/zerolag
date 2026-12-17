@@ -185,7 +185,7 @@ export interface TestReply {
 // --- Creation --------------------------------------------------------------
 export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
-  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge" | "memory" | "employee";
+  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge" | "memory" | "employee" | "team";
 
 /** The built-in tools a plan can give its agent (Zerolag's tool registry names). */
 export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now" | "knowledge_search";
@@ -248,6 +248,58 @@ export interface EmployeePlan {
   approvals: string;
 }
 
+/** One member of a lead's team in the plan (services/zerolag/zerolag/builder/prd.py TeamMember):
+ *  an existing agent (`agentId`, reused as it is) or a new one planned with it (`draftKey`). */
+export interface TeamPlanMember {
+  role: string;
+  why: string;
+  agentId?: string | null;
+  draftKey?: string | null;
+}
+
+/** A lead AI employee's team (prd.py TeamPlan). */
+export interface TeamPlan {
+  members: TeamPlanMember[];
+  /** who asks whom for what, in plain words */
+  how: string;
+}
+
+/** A team member as the plan view shows it (the draft's `team`, teams/drafts.py team_view). */
+export interface TeamMemberView {
+  role: string;
+  why: string;
+  /** planned with this team (built on approval) rather than one of the owner's agents */
+  new: boolean;
+  /** the member's agent (a new member's drafted project); null when not found */
+  agentId: string | null;
+  name: string | null;
+  template: AgentTemplate | null;
+  /** false: the reused agent was deleted or can't be a member any more */
+  found: boolean;
+  /** the lead can ask it now: an active employee or a deployed chat or io agent */
+  ready: boolean;
+  /** a new member's full latest plan; null for a reused agent */
+  plan: Prd | null;
+}
+
+/** One step of a team build (GET /api/projects/{id}/team-build). */
+export interface TeamBuildStep {
+  name: string;
+  kind: string;
+  action: "build" | "activate" | "reuse";
+  status: "waiting" | "running" | "done" | "failed";
+  /** a plain sentence when this step failed */
+  error: string | null;
+  agentId: string | null;
+}
+
+/** A lead's latest team build: its new members built in order, then the lead. */
+export interface TeamBuild {
+  status: "building" | "ready" | "failed";
+  steps: TeamBuildStep[];
+  error: string | null;
+}
+
 export interface Prd {
   version: number;
   name: string;
@@ -269,6 +321,8 @@ export interface Prd {
   memory?: MemoryPlan | null;
   /** an AI employee's role, apps, routines and approvals; only when template is "employee" */
   employee?: EmployeePlan | null;
+  /** an AI employee that leads a team (Level 9): its members and how they work together */
+  team?: TeamPlan | null;
   /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
   modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */
@@ -358,6 +412,10 @@ export interface Draft {
   hasReadyBuild: boolean;
   /** the reader's role (a collaborator acts as the owner for this agent, minus owner-only things) */
   access?: ProjectAccess;
+  /** a team lead's members as its plan shows them; null without a team */
+  team?: TeamMemberView[] | null;
+  /** a member drafted in a lead's team plan: its lead (approved only with its team) */
+  teamLead?: { id: string; name: string } | null;
   createdAt: string;
   updatedAt: string;
 }

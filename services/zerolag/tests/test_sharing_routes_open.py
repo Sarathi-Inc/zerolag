@@ -460,6 +460,9 @@ OWNER_ONLY = [
     ("PUT", "/api/knowledge/agents/{pid}/connections/{kb}", {"enabled": True}),
     ("PUT", "/api/knowledge/agents/{pid}/documents/doc_missing", {"enabled": False}),
     ("POST", "/api/knowledge/agents/{pid}/documents", FILES),
+    # a team lead's team build and Try again (Level 9)
+    ("GET", "/api/projects/{pid}/team-build", None),
+    ("POST", "/api/projects/{pid}/team-build/retry", {}),
 ]
 # Sharing management: owner-only except a collaborator removing themselves; tested in
 # test_sharing_routes.py.

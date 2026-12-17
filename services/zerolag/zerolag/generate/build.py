@@ -287,6 +287,7 @@ async def start_build(
     *,
     keep_status: bool = False,
     actor_user_id: str | None = None,
+    spawn: bool = True,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
@@ -295,7 +296,8 @@ async def start_build(
     collaborators), recorded on the version it makes; `actor_user_id`: that collaborator,
     whose build's spend counts toward the agent's helper allowance. With `keep_status` (a change to a
     built agent) the project keeps its status, so the live version stays usable while the
-    change builds."""
+    change builds. With `spawn` False the caller runs the build itself: it must await
+    `run_build` for the returned build at once (a team build does, member by member)."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -321,6 +323,8 @@ async def start_build(
     except BaseException:
         _running.discard(project.id)
         raise
+    if not spawn:
+        return build
     args = (app, project.id, build.id) if slots is None else (app, project.id, build.id, slots)
     task = asyncio.create_task(run_build(*args, actor=actor, actor_user_id=actor_user_id))
     _tasks.add(task)

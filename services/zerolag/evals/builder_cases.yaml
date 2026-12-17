@@ -223,11 +223,28 @@
     items on my shopping list for me.
   expect: {outcome: plan, template: employee}
 
-# --- Declines: beyond Level 8 ---------------------------------------------------------
-- id: agent-team  # Level 9: teams of agents
+# --- Teams (Level 9, plan 2): a lead AI employee and its members ------------------------
+- id: agent-team  # new members planned in full, one lead coordinating
   prompt: >-
     Set up a team of agents: a researcher, a writer and a reviewer, with one
     coordinating and handing work between them.
+  expect: {outcome: plan, template: employee, team: true, team_new_min: 2}
+
+- id: team-reuses-existing  # an existing agent of the owner's joins unchanged
+  prompt: >-
+    Build me a small team: one that researches today's news about our industry, and my
+    Copydesk agent writes the announcement line from what it finds.
+  agents:
+    - name: Copydesk
+      template: io
+      job: Writes a one-line announcement from a short news summary.
+  expect: {outcome: plan, team: true, team_reuses: [Copydesk]}
+
+# --- Declines: beyond Level 9 plan 2 ----------------------------------------------------
+- id: team-outside-declines  # teams with agents outside Zerolag: a later release
+  prompt: >-
+    Make a team with my partner company's booking agent over A2A, so my agent can hand
+    bookings to theirs.
   expect: {outcome: decline}
 
 - id: remember-users  # Level 6: a chat agent that remembers its users (plans a memory section)

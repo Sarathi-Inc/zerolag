@@ -27,8 +27,11 @@ from zerolag.builder.prd import (
 from zerolag.connections.models import Connection
 from zerolag.employees.models import Employee
 from zerolag.employees.plan import EMPLOYEE, EmployeePlan
+from zerolag.handoffs.members import Member
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder, name_key
+from zerolag.teams import MAX_TEAM_MEMBERS, NESTED_TEAM, TASK_MEMBER, TOO_MANY_DRAFTS
+from zerolag.teams.drafts import check_team, drafts_of, drop_unnamed_drafts, usable_agents
 
 PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
 WAITING_FOR_ANSWER = "Waiting for the person's answer."
@@ -48,6 +51,9 @@ OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge or apps."
 # on the owner's apps), nor turn a plain agent into an employee.
 EMPLOYEE_OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge, apps or routines."
 OWNER_MAKES_EMPLOYEES = "Only the agent's owner can turn it into an AI employee."
+# Teams (Level 9): a collaborator can't put the owner's other agents in a team.
+OWNER_ADDS_MEMBERS = "Only the agent's owner can add their other agents to a team."
+DRAFT_KEY = r"^[a-z0-9-]{1,40}$"
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -67,9 +73,15 @@ class AskQuestion(_Input):
     allow_other: bool
 
 
+class MemberPlan(_Input):
+    key: Annotated[str, Field(pattern=DRAFT_KEY)]
+    plan: dict[str, Any]
+
+
 class ShowSummary(_Input):
     intro: Text
-    items: Annotated[list[Text], Field(min_length=2, max_length=5)]
+    # 2 to 5 points; a team's summary has one for the lead and one per member.
+    items: Annotated[list[Text], Field(min_length=2, max_length=MAX_TEAM_MEMBERS + 1)]
 
 
 class DeclineOutOfScope(_Input):
@@ -164,7 +176,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "show_summary",
         "description": (
             "Show the person a short summary of what you understood: an intro line and "
-            "2 to 5 points. Call it once, before submit_prd."
+            "2 to 5 points (for a team, one for the lead and one per member). Call it once, "
+            "before submit_prd."
         ),
         "input_schema": _schema(ShowSummary),
     },
@@ -194,6 +207,43 @@ TOOLS: list[dict[str, Any]] = [
             "employee, to offer only apps that are connected."
         ),
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "list_agents",
+        "description": (
+            "List the person's agents and AI employees that a team can reuse, one per line: "
+            "id, name, kind, whether it is ready, and its job. Call it once before planning a "
+            "team."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "submit_member_plan",
+        "description": (
+            "Submit the complete plan for one new member of a team (template chat, io or "
+            "employee, never task, no team of its own) under a short key. Zerolag checks it; "
+            "errors come back for you to fix. Submitting the same key again replaces that "
+            "member's plan. Doesn't end your turn: name each member in the lead's team with "
+            "draftKey, then submit the lead's plan with submit_prd."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "pattern": DRAFT_KEY,
+                    "description": "Lowercase letters, digits and -, like fact-checker.",
+                },
+                # Not the plan schema again (it's long, sent on every turn): the server checks
+                # the plan with the same model as submit_prd and returns errors to fix.
+                "plan": {
+                    "type": "object",
+                    "description": "A complete plan, the same shape as submit_prd's input.",
+                },
+            },
+            "required": ["key", "plan"],
+            "additionalProperties": False,
+        },
     },
     {
         "name": "decline_out_of_scope",
@@ -264,6 +314,7 @@ def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
             f"- {c.tools}",
             f"- {c.knowledge}",
             f"- {c.employees}",
+            f"- {c.teams}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",
@@ -389,33 +440,43 @@ def collaborator_refusal(previous: dict[str, Any] | None, prd: Prd, employee: bo
     return None
 
 
-async def submit_prd(
-    data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
-) -> Outcome:
-    employee = await is_employee(db, project.id)
-    built = await is_built_agent(db, project)
-    if (
-        project.status not in SUBMIT_STATES
-        and not built
-        and not (employee and project.status == "ready")
-    ):
-        return Outcome("A plan can't be submitted now: this plan is already approved.", True)
-    try:
-        prd = Prd.model_validate(data)
-    except ValidationError as exc:
-        return Outcome(_errors(exc), is_error=True, invalid=True)
+def _can_submit(project: Project, employee: bool, built: bool) -> bool:
+    return project.status in SUBMIT_STATES or built or (employee and project.status == "ready")
+
+
+async def _type_refusal(
+    db: AsyncSession, project: Project, prd: Prd, employee: bool, built: bool
+) -> Outcome | None:
+    """An activated employee stays an employee; a built agent keeps its kind."""
     if employee and prd.template != EMPLOYEE:
         return Outcome(STAYS_EMPLOYEE, is_error=True, invalid=True)
     if built:
         approved = await latest_approved(db, project.id)
         if approved is not None and prd.template != approved.data["template"]:
             return Outcome(TYPE_STAYS, is_error=True, invalid=True)
+    return None
 
-    previous = await latest_version(db, project.id)
-    if collaborator:
-        refusal = collaborator_refusal(previous.data if previous else None, prd, employee)
-        if refusal is not None:
-            return Outcome(refusal, is_error=True)
+
+def _team_agents(data: dict[str, Any] | None) -> set[str]:
+    """A stored plan's reused team members (existing agents' project ids)."""
+    team = (data or {}).get("team")
+    members = team.get("members") if isinstance(team, dict) else None
+    return {
+        m["agentId"]
+        for m in members or []
+        if isinstance(m, dict) and isinstance(m.get("agentId"), str)
+    }
+
+
+async def _store_plan(
+    db: AsyncSession,
+    project: Project,
+    prd: Prd,
+    previous: PrdVersion | None,
+    app: Any,
+    collaborator: bool,
+) -> int:
+    """Adds the plan as the project's next version; returns its number. The caller commits."""
     version = (previous.version if previous else 0) + 1
     changed = diff_fields(PrdView.model_validate(previous.data), prd) if previous else []
     tier = tier_for(prd, app.state.catalog, app.state.provider_keys)
@@ -431,14 +492,123 @@ async def submit_prd(
             submitted_by="collaborator" if collaborator else "owner",
         )
     )
+    return version
+
+
+async def submit_prd(
+    data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
+) -> Outcome:
+    employee = await is_employee(db, project.id)
+    built = await is_built_agent(db, project)
+    if not _can_submit(project, employee, built):
+        return Outcome("A plan can't be submitted now: this plan is already approved.", True)
+    try:
+        prd = Prd.model_validate(data)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True, invalid=True)
+    if (refused := await _type_refusal(db, project, prd, employee, built)) is not None:
+        return refused
+    # a drafted team member, changed in its own chat, stays a member
+    if project.team_lead_id is not None and (refused := _member_refusal(prd)) is not None:
+        return refused
+
+    previous = await latest_version(db, project.id)
+    if collaborator:
+        refusal = None
+        if prd.team is not None:
+            had = _team_agents(previous.data if previous else None)
+            if any(m.agent_id is not None and m.agent_id not in had for m in prd.team.members):
+                refusal = OWNER_ADDS_MEMBERS
+        refusal = refusal or collaborator_refusal(
+            previous.data if previous else None, prd, employee
+        )
+        if refusal is not None:
+            return Outcome(refusal, is_error=True)
+    if prd.team is not None:
+        problem = await check_team(db, project.owner_id, project.id, prd.team)
+        if problem is not None:
+            return Outcome(problem, is_error=True, invalid=True)
+    version = await _store_plan(db, project, prd, previous, app, collaborator)
     if not built:
         project.status = "prd"
+    await drop_unnamed_drafts(db, project.id, prd.team)
     await db.flush()
     return Outcome(
         f"Plan saved as version {version} and shown to the person. "
         "Waiting for them to approve it or ask for changes.",
         ends_turn=True,
         messages=[ui_message("assistant", PLAN_MESSAGE)],
+    )
+
+
+def _member_refusal(prd: Prd) -> Outcome | None:
+    """A team member's plan: chat, io or employee, and no team of its own."""
+    if prd.template == "task":
+        return Outcome(TASK_MEMBER, is_error=True, invalid=True)
+    if prd.team is not None:
+        return Outcome(NESTED_TEAM, is_error=True, invalid=True)
+    return None
+
+
+async def submit_member_plan(
+    data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
+) -> Outcome:
+    """Drafts (or redrafts) one new member of this lead's team in its own child project, under
+    `key`. The plan is shown with the lead's plan; the turn goes on."""
+    if project.team_lead_id is not None:  # a drafted member can't have members of its own
+        return Outcome(NESTED_TEAM, is_error=True, invalid=True)
+    if await is_built_agent(db, project):  # a built chat, io or task agent can't lead a team
+        return Outcome(TYPE_STAYS, is_error=True, invalid=True)
+    if not _can_submit(project, await is_employee(db, project.id), False):
+        return Outcome("A plan can't be submitted now: this plan is already approved.", True)
+    try:
+        member = MemberPlan.model_validate(data)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True, invalid=True)
+    try:
+        prd = Prd.model_validate(member.plan)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True, invalid=True)
+    if (refused := _member_refusal(prd)) is not None:
+        return refused
+
+    drafts = await drafts_of(db, project.id)
+    child = drafts.get(member.key)
+    if child is None and len(drafts) >= MAX_TEAM_MEMBERS:  # a turn can't leave more linked drafts
+        return Outcome(TOO_MANY_DRAFTS, is_error=True, invalid=True)
+    child_employee = child is not None and await is_employee(db, child.id)
+    child_built = child is not None and await is_built_agent(db, child)
+    previous = await latest_version(db, child.id) if child is not None else None
+    if child is not None:
+        if not _can_submit(child, child_employee, child_built):
+            return Outcome(f"The team member '{member.key}' can't be changed now.", True)
+        refused = await _type_refusal(db, child, prd, child_employee, child_built)
+        if refused is not None:
+            return refused
+    if collaborator:
+        refusal = collaborator_refusal(previous.data if previous else None, prd, child_employee)
+        if refusal is not None:
+            return Outcome(refusal, is_error=True)
+    if child is None:
+        child = Project(
+            owner_id=project.owner_id,
+            team_lead_id=project.id,
+            team_key=member.key,
+            kind="agent",
+            title=prd.name,
+            prompt=prd.job,
+            status="prd",
+        )
+        db.add(child)
+        await db.flush()
+    version = await _store_plan(db, child, prd, previous, app, collaborator)
+    if not child_built and not child_employee:
+        child.status = "prd"
+        child.title = prd.name
+    await db.flush()
+    return Outcome(
+        f"Team member '{member.key}' planned (version {version}). Name it in the lead's team "
+        f'with draftKey "{member.key}".'
     )
 
 
@@ -492,6 +662,39 @@ async def list_connections(
     return Outcome(json.dumps({"connections": listed}, ensure_ascii=False))
 
 
+async def list_agents(
+    data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
+) -> Outcome:
+    """The owner's agents a team can reuse, one per line. A collaborator sees only the ones
+    the latest plan's team already names."""
+    if data not in (None, {}):
+        return Outcome("list_agents takes no input.", is_error=True)
+    found = await usable_agents(db, project.owner_id, project.id)
+    if collaborator:
+        latest = await latest_version(db, project.id)
+        named = _team_agents(latest.data if latest else None)
+        found = [m for m in found if m.project_id in named]
+    if not found:
+        return Outcome(NO_AGENTS)
+    return Outcome("\n".join(_agent_line(m) for m in found))
+
+
+NO_AGENTS = "You have no agents yet."
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _agent_line(m: Member) -> str:
+    kind = "AI employee" if m.kind == "employee" else "agent"
+    if m.ready:
+        ready = "ready"
+    else:
+        ready = "not active" if m.kind == "employee" else "not deployed yet"
+    return f"{m.project_id} — {_one_line(m.name)} ({kind}, {ready}): {_one_line(m.job)}"
+
+
 RECONNECT = "needs reconnecting"
 STATUS_WORDS = {
     "active": "connected",
@@ -524,4 +727,10 @@ async def dispatch(
         return await list_knowledge(data, db=db, project=project, collaborator=collaborator)
     if name == "list_connections":
         return await list_connections(data, db=db, project=project, collaborator=collaborator)
+    if name == "list_agents":
+        return await list_agents(data, db=db, project=project, collaborator=collaborator)
+    if name == "submit_member_plan":
+        return await submit_member_plan(
+            data, db=db, project=project, app=app, collaborator=collaborator
+        )
     return Outcome(f"There is no tool named '{name}'.", is_error=True)

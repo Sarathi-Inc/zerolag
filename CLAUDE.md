@@ -31,7 +31,8 @@ only the rules and the map.
   Level 8 (built 2026-12-17, testing continues): self-evolving — agents notice, improve, release
   and roll back by themselves, with earned autonomy (Suggest → Automatic) and every change held to
   one release standard (metrics and evals); new skills from the internet moved to a later release.
-  Next is Level 9: multi-agent (swapped with Level 8 on 2026-12-13).
+  Next is Level 9: multi-agent (swapped with Level 8 on 2026-12-13); plan 1 (hand-offs, Can ask)
+  and plan 2 (teams from the builder: a lead AI employee plus reused and new members) are built.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

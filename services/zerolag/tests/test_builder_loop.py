@@ -79,9 +79,9 @@ QUESTION = {
     "allow_other": True,
 }
 DECLINE = {
-    "explanation": "I can't build that yet. Teams of agents aren't available.",
+    "explanation": "I can't build that yet. Departments and sharing aren't available.",
     "not_yet": [
-        "Teams of agents",
+        "Organisations, departments and sharing",
         "Finding new skills on its own",
     ],
     "closest_version": "I can build an agent you paste an email into that drafts a reply. "
@@ -149,6 +149,8 @@ async def test_turn_asks_question_and_stops(app, upstream_mock):
         "submit_prd",
         "list_knowledge",
         "list_connections",
+        "list_agents",
+        "submit_member_plan",
         "decline_out_of_scope",
     }
     assert p.status == "conversing"
@@ -544,6 +546,7 @@ def _expected_decline(app, explanation, names, closest) -> str:
             f"- {c.tools}",
             f"- {c.knowledge}",
             f"- {c.employees}",
+            f"- {c.teams}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",
@@ -570,8 +573,8 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     assert rendered == expected
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
-    # only the named items, in capabilities() order (Level 9 before a later release)
-    assert rendered.index("Teams of agents (Level 9)") < rendered.index(
+    # only the named items, in capabilities() order (Level 10 before a later release)
+    assert rendered.index("Organisations, departments and sharing (Level 10)") < rendered.index(
         "Finding new skills on its own (a later release)"
     )
     assert "Improving and rolling back on its own" not in rendered
@@ -622,7 +625,7 @@ async def test_decline_invalid_retried_at_most_twice(app, upstream_mock):
     "over",
     [
         {"not_yet": []},
-        {"not_yet": ["Teams of agents"] * 5},
+        {"not_yet": ["Voice agents"] * 5},
         {"explanation": "Sorry, no."},
         {"closest_version": "I can build a drafting agent."},
     ],

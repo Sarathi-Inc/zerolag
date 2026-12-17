@@ -1,6 +1,6 @@
 """Score one builder run against its case, and the whole run against the pass bar."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal
 
@@ -19,6 +19,8 @@ class Outcome:
     last_text: str = ""
     error: str | None = None
     build_status: str | None = None
+    # the seeded agents' names by id, to read a team's reused members
+    agent_names: dict[str, str] = field(default_factory=dict)
 
 
 def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
@@ -57,6 +59,7 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
             want = "a memory section" if expect.memory else "no memory section"
             fails.append(f"expected {want}")
         fails += _employee_fails(prd, expect)
+        fails += _team_fails(prd, expect, outcome.agent_names)
     if outcome.turns > expect.max_turns:
         fails.append(_turns(outcome, case))
     if outcome.cost_usd > expect.max_cost_usd:
@@ -79,6 +82,22 @@ def _employee_fails(prd: PrdView, expect: Expect) -> list[str]:
     if expect.knowledge_bases is not None and has_bases != expect.knowledge_bases:
         want = "a knowledge base" if expect.knowledge_bases else "no knowledge base"
         fails.append(f"expected {want} in the employee's plan")
+    return fails
+
+
+def _team_fails(prd: PrdView, expect: Expect, names: dict[str, str]) -> list[str]:
+    wants_team = expect.team is True or bool(expect.team_reuses) or expect.team_new_min is not None
+    if expect.team is False:
+        return ["expected no team"] if prd.team is not None else []
+    if not wants_team:
+        return []
+    if prd.team is None:
+        return ["expected a team"]
+    reused = {names.get(m.agent_id, m.agent_id) for m in prd.team.members if m.agent_id}
+    fails = [f"the team doesn't reuse {n}" for n in expect.team_reuses if n not in reused]
+    added = sum(1 for m in prd.team.members if m.draft_key)
+    if expect.team_new_min is not None and added < expect.team_new_min:
+        fails.append(f"the team adds {added} new members, expected at least {expect.team_new_min}")
     return fails
 
 

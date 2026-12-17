@@ -65,6 +65,7 @@ from zerolag.outside.models import (
     PersonalToken,
     WebhookDelivery,
 )
+from zerolag.teams.limits import is_lead, lead_usd
 
 log = logging.getLogger(__name__)
 
@@ -136,16 +137,21 @@ def title_for(input: str) -> str:
     return "From outside: " + " ".join(_one_line(input).split()[:TITLE_WORDS])
 
 
-def task_limits(limits: dict | None, settings: Any, *, delegate: bool = False) -> dict:
+def task_limits(
+    limits: dict | None, settings: Any, *, delegate: bool = False, lead: bool = False
+) -> dict:
     """The employee's routine limits (Delegate's job limits for a Delegate task), lowered
     (never raised) by the caller's `limits` (`max_steps`, `max_usd`, `max_minutes`). Stored on
-    the task as plain JSON."""
+    the task as plain JSON. A team lead's (`lead`) dollars start at `TEAM_LEAD_USD`, never
+    above `employee_run_usd_max`."""
     base = (
         jobs.Limits(max_usd=Decimal(str(settings.assistant_job_usd)))
         if delegate
         else routine_limits(None, settings)
     )
     steps, usd, minutes = base.max_steps, base.max_usd, base.max_seconds // 60
+    if lead and not delegate:
+        usd = lead_usd(usd, settings)
     given = limits or {}
     if given.get("max_steps") is not None:
         steps = max(1, min(steps, int(given["max_steps"])))
@@ -443,7 +449,12 @@ async def create_task(
                 thread_id=thread_id,
                 status="queued",
                 input_json=jobs.seal({"input": input, "data": data}, settings),
-                limits_json=task_limits(limits, settings, delegate=employee_id is None),
+                limits_json=task_limits(
+                    limits,
+                    settings,
+                    delegate=employee_id is None,
+                    lead=employee is not None and await is_lead(db, employee.project_id),
+                ),
                 idempotency_key=idempotency_key,
                 webhook_url=None if token else webhook_url,  # tokens never send webhooks
                 created_at=_now(),

@@ -39,6 +39,14 @@ class Project(Base):
             unique=True,
             postgresql_where=text("kind = 'assistant'"),
         ),
+        # A team lead's drafted members: one per key (Level 9).
+        Index(
+            "uq_projects_team_lead_id_team_key",
+            "team_lead_id",
+            "team_key",
+            unique=True,
+            postgresql_where=text("team_lead_id IS NOT NULL AND team_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("prj"))
@@ -63,6 +71,12 @@ class Project(Base):
         ),
         default=None,
     )
+    # A project drafted as a member of a lead AI employee's team (Level 9), under `team_key`
+    # (the plan's draftKey). Null for every other project.
+    team_lead_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), index=True, default=None
+    )
+    team_key: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now

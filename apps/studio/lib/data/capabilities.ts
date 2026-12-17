@@ -22,6 +22,8 @@ export interface Capabilities {
   learning?: string;
   /** what the self-evolving loop does (Level 8) */
   self_evolving?: string;
+  /** what teams can do: a lead AI employee and its members (Level 9) */
+  teams?: string;
   models: string[];
   not_yet: NotYet[];
 }
