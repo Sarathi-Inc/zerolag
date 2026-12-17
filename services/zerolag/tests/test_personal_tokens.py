@@ -384,3 +384,11 @@ async def test_cancel_queued_needs_a_caller(app):
     async with app.state.sessionmaker() as db:
         with pytest.raises(ValueError):
             await ot.cancel_queued(db, app.state.settings)
+
+
+async def test_a_bad_spending_cap_is_a_sentence_not_a_500(app, owner):
+    c, _ = owner
+    for bad in ("1e30", "0.499", "0.49"):
+        r = await c.post(URL, json={**_body(), "daily_cap_usd": bad})
+        assert r.status_code == 422, bad
+        assert r.json()["detail"] == tokens.BAD_CAP, bad

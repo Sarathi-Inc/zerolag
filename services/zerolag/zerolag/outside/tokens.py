@@ -91,9 +91,10 @@ async def create(
     owner = await db.get(User, owner_id)
     if owner is None:
         raise OutsideRefused(404, NOT_FOUND)
-    cap = Decimal(daily_cap_usd).quantize(Decimal("0.01"))
-    if cap < MIN_CAP or cap > effective_cap(owner, settings or Settings()):
+    cap = Decimal(daily_cap_usd)
+    if not cap.is_finite() or cap < MIN_CAP or cap > effective_cap(owner, settings or Settings()):
         raise OutsideRefused(422, BAD_CAP)
+    cap = cap.quantize(Decimal("0.01"))
     plaintext = TOKEN_PREFIX + secrets.token_urlsafe(32)
     token = PersonalToken(
         owner_id=owner_id,

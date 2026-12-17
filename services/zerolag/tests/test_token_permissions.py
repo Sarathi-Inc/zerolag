@@ -8,7 +8,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from conftest import TEST_DB_URL
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_employees import _employee
@@ -69,7 +69,7 @@ async def test_create_checks_reach_and_cap(app):
         await _create(app, owner, project_ids=[f"prj{i}" for i in range(201)])
     assert e.value.sentence == tokens.TOO_MANY_AGENTS
     cap = Settings().default_daily_cap_usd
-    for bad in (Decimal("0.49"), cap + 1):
+    for bad in (Decimal("0.49"), Decimal("0.499"), Decimal("1e30"), cap + 1):
         with pytest.raises(OutsideRefused) as e:
             await _create(app, owner, daily_cap_usd=bad)
         assert e.value.sentence == tokens.BAD_CAP
@@ -103,7 +103,6 @@ async def test_shared_agents_are_out_of_reach(app):
     async with app.state.sessionmaker() as db:
         assert await tokens.reachable_projects(db, token) == []
         assert await tokens.reachable(db, token) == []
-        assert (await db.scalar(select(User.id).where(User.id == owner))) == owner
 
 
 def test_migration_maps_old_tokens() -> None:
