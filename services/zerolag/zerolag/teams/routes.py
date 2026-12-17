@@ -10,6 +10,8 @@ from zerolag.builder.routes import CurrentUser, Json
 from zerolag.sharing.access import OwnerAgent
 from zerolag.teams.build import TeamRefused, latest_team_build, retry_team, view
 
+NO_TEAM_BUILD = "This agent has no team build."
+
 router = APIRouter(prefix="/api/projects", tags=["teams"])
 
 
@@ -17,7 +19,7 @@ router = APIRouter(prefix="/api/projects", tags=["teams"])
 async def get_team_build(access: OwnerAgent) -> dict[str, Any]:
     row = await latest_team_build(access.scope.db, access.project.id)
     if row is None:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise HTTPException(status_code=404, detail=NO_TEAM_BUILD)
     return view(row)
 
 
