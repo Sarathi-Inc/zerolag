@@ -50,6 +50,7 @@ import { Button } from "@/components/ui/button";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { MessageView, type RateTarget } from "@/components/studio/assistant/message-view";
+import { HandoffTrace } from "@/components/studio/handoff-trace";
 
 /** How often a quiet thread is checked for a new routine run or reply. */
 const IDLE_POLL_MS = 15_000;
@@ -266,6 +267,12 @@ export function HandoffThreadBar({
   );
 }
 
+/** Where a trace opened from a link closes to: the thread it was opened over, else the chat. */
+export function traceCloseHref(projectId: string, thread: string | null, handoff: boolean): string {
+  if (!thread) return `/agents/${projectId}`;
+  return handoff ? handoffHref(projectId, thread) : `/agents/${projectId}?thread=${encodeURIComponent(thread)}`;
+}
+
 /** A collaborator's view of a shared AI employee: their own test conversation, with New
  *  conversation. Nothing here is remembered, and approvals wait for the owner. */
 export function HelperChatFrame({ projectId, threadId, onNew }: { projectId: string; threadId: string; onNew: () => void }) {
@@ -344,12 +351,15 @@ export function EmployeeChat({
   at,
   outside = false,
   handoff = false,
+  trace = null,
   collaborator = false,
 }: {
   projectId: string;
   employee: EmployeeSummary;
   thread: string | null;
   at: string | null;
+  /** a task's job whose hand-offs (its trace) open above the thread (owner only) */
+  trace?: string | null;
   /** the thread is an outside task's (not in the side list): open it as named */
   outside?: boolean;
   /** the thread is a hand-off's (another agent asked): open it read-only */
@@ -358,7 +368,9 @@ export function EmployeeChat({
   collaborator?: boolean;
 }) {
   if (collaborator) return <HelperChat projectId={projectId} />;
-  return <OwnerChat projectId={projectId} employee={employee} thread={thread} at={at} outside={outside} handoff={handoff} />;
+  return (
+    <OwnerChat projectId={projectId} employee={employee} thread={thread} at={at} outside={outside} handoff={handoff} trace={trace} />
+  );
 }
 
 function OwnerChat({
@@ -368,6 +380,7 @@ function OwnerChat({
   at,
   outside,
   handoff,
+  trace,
 }: {
   projectId: string;
   employee: EmployeeSummary;
@@ -375,6 +388,7 @@ function OwnerChat({
   at: string | null;
   outside: boolean;
   handoff: boolean;
+  trace: string | null;
 }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
@@ -422,6 +436,7 @@ function OwnerChat({
         <div className="md:hidden">
           <EmployeeThreadList projectId={projectId} entries={entries} current={current} />
         </div>
+        {trace ? <HandoffTrace key={trace} jobId={trace} closeHref={traceCloseHref(projectId, thread, handoff)} /> : null}
         {isChat && current ? (
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button variant="tertiary" size="sm" onClick={() => setAsking("forget")}>

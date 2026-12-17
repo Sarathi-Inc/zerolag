@@ -38,6 +38,7 @@ import {
 } from "@/lib/delegate";
 import { notifyIfMemoryMessages } from "@/lib/memory";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
+import { HandoffTrace } from "@/components/studio/handoff-trace";
 import { EmployeeCard, MessageView } from "@/components/studio/assistant/message-view";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -164,6 +165,7 @@ export function DelegateTaskView({
             <div key={m.id} id={`dg-msg-${m.id}`} className="flex scroll-mt-6 flex-col gap-[18px]">
               <TaskMessage msg={m} all={messages} isPrivate={isPrivate} />
               {done && m === lastResult ? <TaskReceipt receipt={done} /> : null}
+              {m.kind === "result" && m.job_id ? <HandoffTrace jobId={m.job_id} /> : null}
             </div>
           ))}
           {done && !lastResult ? <TaskReceipt receipt={done} /> : null}
