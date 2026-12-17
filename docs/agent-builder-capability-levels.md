@@ -310,6 +310,8 @@ running several members at once, members creating new agents mid-task.
 > Not an agent capability: it changes how people reach Zerolag, so the builder's "not yet" list
 > and Studio's later-level panels stay as they are.
 
+**Status:** plan 1 (personal tokens with permissions, and the `/v1` read API with matching `/mcp` read tools) built 2026-12-17, not merged yet.
+
 **What it is:** a developer gives their AI tool (Claude Code or any MCP client) Zerolag's address,
 an API token and the links to Zerolag's skills and docs. The tool then designs, builds, connects,
 tests, deploys, edits and improves the company's agents and AI employees, and reads their logs,
