@@ -39,6 +39,7 @@ from zerolag.builder.tools import (
 )
 from zerolag.models_catalog.routing import resolve_model_name
 from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
+from zerolag.teams import MAX_NEW_MEMBERS
 
 __all__ = [
     "ERROR_MESSAGE",
@@ -58,6 +59,9 @@ GAVE_UP_MESSAGE = "I couldn't put the plan together — try rephrasing what you 
 MAX_CALLS = 6
 MAX_PRD_RETRIES = 2
 MAX_TOKENS = 4000
+# A team plan drafts each new member with submit_member_plan before the lead's plan: a model
+# call that drafts members doesn't count toward MAX_CALLS, for this many member drafts a turn.
+FREE_MEMBER_SUBMITS = MAX_NEW_MEMBERS + 2
 TURN_STATES = ("conversing", "prd")
 _SKIPPED = "Not run: your turn had already ended."
 
@@ -189,7 +193,7 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict
 
 # Builder tools whose results list the owner's whole account (all company knowledge, all
 # connected apps). On a collaborator's turn the model never sees an earlier turn's copy.
-_OWNER_LISTS = frozenset({"list_knowledge", "list_connections"})
+_OWNER_LISTS = frozenset({"list_knowledge", "list_connections", "list_agents"})
 LISTED_FOR_OWNER = "Listed earlier for the owner."
 
 
@@ -330,7 +334,7 @@ async def _run(
             agent_id=project.id if actor_user_id is not None else None,
             actor_user_id=actor_user_id,
         ) as client:
-            calls = invalid = 0
+            calls = invalid = member_submits = 0
             while True:
                 if calls == MAX_CALLS or invalid > MAX_PRD_RETRIES:
                     _say(project, ui_message("assistant", GAVE_UP_MESSAGE))
@@ -380,6 +384,14 @@ async def _run(
                             replied = True
                         invalid += outcome.invalid
                         ended = ended or outcome.ends_turn
+                drafted = sum(
+                    1
+                    for b in response.content
+                    if b.type == "tool_use" and b.name == "submit_member_plan"
+                )
+                member_submits += drafted
+                if drafted and member_submits <= FREE_MEMBER_SUBMITS:
+                    calls -= 1  # drafting a team's members doesn't use up the turn
                 turn = [{"role": "assistant", "content": blocks}] if blocks else []
                 if results:
                     turn.append({"role": "user", "content": results})

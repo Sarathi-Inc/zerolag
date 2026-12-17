@@ -149,6 +149,8 @@ async def test_turn_asks_question_and_stops(app, upstream_mock):
         "submit_prd",
         "list_knowledge",
         "list_connections",
+        "list_agents",
+        "submit_member_plan",
         "decline_out_of_scope",
     }
     assert p.status == "conversing"

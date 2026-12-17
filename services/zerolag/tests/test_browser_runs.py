@@ -1050,7 +1050,9 @@ MAIN_PROMPT_SHA = "ccde9ee25b8680fd314814eac420dc222fb715e3f6ecfbecd3bdb0244dd88
 # Re-pinned 2026-12-13: Levels 8 and 9 swapped, so decline_out_of_scope's "Not yet" list changed.
 # The decline enum changed when Level 8 was marked built and Level 10 was added (2026-12-17).
 # Level 9 plan 2 Task 1 (2026-12-17): submit_prd's plan gained the lead's `team` section.
-MAIN_TOOLS_SHA = "69453cb4d298d3439c48b893c10aa0e2cfb6d5850e6651f06f7908a4fb92cbff"
+# Level 9 plan 2 Task 2: list_agents and submit_member_plan, and show_summary allows a team's
+# lead and members (up to 9 points).
+MAIN_TOOLS_SHA = "7325ba889f4e887bd270bc39abe5e9c6c5354eea45d5dcbaeb1493cd6590560a"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):
