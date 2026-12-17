@@ -186,7 +186,7 @@ describe("team words", () => {
   it("says who a member is and whether it can be asked", () => {
     expect(memberLine(member("a", { name: "Researcher" }))).toBe("Researcher · agent · deployed");
     expect(memberLine(member("a", { name: "Researcher", ready: false }))).toBe("Researcher · agent · not deployed");
-    expect(memberLine(member("a", { name: "Writer", kind: "employee" }))).toBe("Writer · AI employee · deployed");
+    expect(memberLine(member("a", { name: "Writer", kind: "employee" }))).toBe("Writer · AI employee · active");
     expect(memberLine(member("a", { name: "Writer", kind: "employee", ready: false }))).toBe("Writer · AI employee · paused");
   });
 

@@ -126,10 +126,10 @@ const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en
 /** A lead's tag: "Team · 3" (its shown members). */
 export const teamTag = (n: number) => `Team · ${n}`;
 
-/** A nested member: "Researcher · agent · deployed", "Writer · AI employee · paused". */
+/** A nested member: "Researcher · agent · deployed", "Writer · AI employee · active" or "· paused". */
 export function memberLine(m: TeamMember): string {
   const kind = m.kind === "employee" ? "AI employee" : "agent";
-  const state = m.ready ? "deployed" : m.kind === "employee" ? "paused" : "not deployed";
+  const state = m.kind === "employee" ? (m.ready ? "active" : "paused") : m.ready ? "deployed" : "not deployed";
   return `${m.name} · ${kind} · ${state}`;
 }
 

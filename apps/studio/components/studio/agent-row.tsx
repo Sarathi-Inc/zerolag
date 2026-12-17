@@ -5,7 +5,13 @@ import type { DraftStatus, ProjectSummary, SharedProject } from "@/lib/data";
 import { EMPLOYEE_BADGE } from "@/lib/employees";
 import {
   EMPLOYEE_STATE_LABEL,
+  canAskLine,
+  deployedTeamsLine,
   inProgressHref,
+  isLead,
+  memberLine,
+  memberOfLine,
+  teamTag,
   initials,
   metaLine,
   runsAs,
@@ -94,14 +100,26 @@ export function RosterHead({ second }: { second: string }) {
 }
 
 /** An agent's initials in a circle; `lg` in an AI employee's workspace header. */
-export function Avatar({ name, tone, size = "md" }: { name: string; tone: "employee" | "deployed"; size?: "md" | "lg" }) {
+export function Avatar({
+  name,
+  tone,
+  size = "md",
+}: {
+  name: string;
+  tone: "employee" | "lead" | "deployed";
+  size?: "sm" | "md" | "lg";
+}) {
   return (
     <span
       aria-hidden="true"
       className={cn(
         "grid shrink-0 place-items-center rounded-full font-bold",
-        size === "lg" ? "size-14 text-[17px]" : "size-10 text-[13px]",
-        tone === "employee" ? "bg-primary-soft text-primary-ink" : "bg-surface-muted text-text",
+        size === "lg" ? "size-14 text-[17px]" : size === "sm" ? "size-7 text-[11px]" : "size-10 text-[13px]",
+        tone === "lead"
+          ? "bg-primary text-surface"
+          : tone === "employee"
+            ? "bg-primary-soft text-primary-ink"
+            : "bg-surface-muted text-text",
       )}
     >
       {initials(name)}
@@ -117,14 +135,23 @@ function RosterLink({
   status,
   project,
   kind,
+  tag,
+  extra,
+  children,
 }: {
   href: string;
   name: string;
   sub: string | undefined;
-  tone: "employee" | "deployed";
+  tone: "employee" | "lead" | "deployed";
   status: ReactNode;
   project: ProjectSummary;
   kind: "employee" | "deployed";
+  /** beside the name: a lead's "Team · 2" */
+  tag?: string;
+  /** a second small line: "Member of …", "Can ask 1 other", "member of 1 team" */
+  extra?: string;
+  /** nested under the row: a lead's members */
+  children?: ReactNode;
 }) {
   const tests = testsText(project);
   return (
@@ -139,8 +166,16 @@ function RosterLink({
         <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-3 min-[900px]:col-auto min-[900px]:row-auto">
           <Avatar name={name} tone={tone} />
           <span className="min-w-0">
-            <b className="block truncate text-[14.5px] font-semibold text-text">{name}</b>
+            <span className="flex min-w-0 items-center gap-2">
+              <b className="truncate text-[14.5px] font-semibold text-text">{name}</b>
+              {tag ? (
+                <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-primary-soft px-2 text-[11.5px] font-semibold text-primary-ink">
+                  {tag}
+                </span>
+              ) : null}
+            </span>
             {sub ? <small className="block truncate text-[12.5px] text-ink-3">{sub}</small> : null}
+            {extra ? <small className="block truncate text-[12.5px] text-ink-3">{extra}</small> : null}
           </span>
         </span>
         <span className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 min-[900px]:col-auto min-[900px]:row-auto">
@@ -167,7 +202,28 @@ function RosterLink({
           className="col-start-2 row-span-3 row-start-1 size-4 text-ink-3 transition-transform duration-150 group-hover:translate-x-[3px] group-hover:text-text min-[900px]:col-auto min-[900px]:row-auto min-[900px]:row-span-1"
         />
       </Link>
+      {children}
     </li>
+  );
+}
+
+/** A lead's members under its row, joined to it by an indigo line; each opens that member. */
+function TeamMembers({ row }: { row: EmployeeRow }) {
+  return (
+    <ul aria-label={`${row.employee.name || row.project.title}'s team`} className="ml-[38px] border-l-2 border-primary/35 pb-3 pl-4">
+      {row.members.map((m) => (
+        <li key={m.project_id} className="relative">
+          <span aria-hidden="true" className="absolute top-1/2 -left-4 w-3 border-t-2 border-primary/35" />
+          <Link
+            href={`/agents/${m.project_id}`}
+            className="flex min-w-0 items-center gap-2.5 rounded-[10px] px-2 py-1.5 text-[13px] text-muted transition-colors duration-150 hover:bg-surface-muted/60 hover:text-text focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+          >
+            <Avatar name={m.name} tone={m.kind === "employee" ? "employee" : "deployed"} size="sm" />
+            <span className="truncate">{memberLine(m)}</span>
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -190,26 +246,36 @@ export function NewResultsChip() {
 /** An AI employee: name and job, its state, saved tests, version and jobs this week. */
 export function EmployeeRosterRow({ row }: { row: EmployeeRow }) {
   const { project, employee, state } = row;
+  const lead = isLead(row);
+  const extra = row.memberOf.length
+    ? memberOfLine(row.memberOf)
+    : !lead && row.canAsk
+      ? canAskLine(row.canAsk)
+      : undefined;
   return (
     <RosterLink
       href={`/agents/${project.id}`}
       name={employee.name || project.title}
       sub={project.job}
-      tone="employee"
+      tone={lead ? "lead" : "employee"}
       kind="employee"
       project={project}
+      tag={lead ? teamTag(row.members.length) : undefined}
+      extra={extra}
       status={
         <>
           <StatusChip status={STATE_CHIP[state]} label={EMPLOYEE_STATE_LABEL[state]} />
           {row.newResults ? <NewResultsChip /> : null}
         </>
       }
-    />
+    >
+      {lead && row.members.length ? <TeamMembers row={row} /> : null}
+    </RosterLink>
   );
 }
 
 /** A deployed agent: how it is reached (API, MCP, A2A), saved tests, version, calls this week. */
-export function DeployedRosterRow({ project }: { project: ProjectSummary }) {
+export function DeployedRosterRow({ project, teams = 0 }: { project: ProjectSummary; teams?: number }) {
   const how = runsAs(project);
   return (
     <RosterLink
@@ -219,6 +285,7 @@ export function DeployedRosterRow({ project }: { project: ProjectSummary }) {
       tone="deployed"
       kind="deployed"
       project={project}
+      extra={teams ? deployedTeamsLine(teams) : undefined}
       status={
         Array.isArray(how) ? (
           <span className="flex flex-wrap gap-1">

@@ -47,7 +47,7 @@ export function BackToAgents() {
   return (
     <Link
       href="/agents"
-      aria-label="Back to agents"
+      aria-label="Back to AI employees"
       className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-button text-text transition-colors duration-150 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
     >
       <ArrowLeft className="size-5" aria-hidden="true" />

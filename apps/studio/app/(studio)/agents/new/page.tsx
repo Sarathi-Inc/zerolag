@@ -38,6 +38,14 @@ function NewAgent({ prompt }: { prompt: string }) {
     };
   }, []);
 
+  // Words handed in (⌘K, "New team"): the cursor waits at their end, ready to go on typing.
+  useEffect(() => {
+    const el = box.current;
+    if (!prompt || !el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [prompt]);
+
   async function send() {
     const t = text.trim();
     if (!t || sending.current) {
@@ -69,7 +77,7 @@ function NewAgent({ prompt }: { prompt: string }) {
     <div className="mx-auto w-full max-w-[1100px] pt-6 pb-16 md:pt-8">
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-[13px] text-muted">
         <Link href="/agents" className="hover:text-text hover:underline">
-          Agents
+          AI employees
         </Link>
         <span aria-hidden="true">/</span>
         <span aria-current="page" className="text-text">
@@ -162,7 +170,7 @@ function NewAgent({ prompt }: { prompt: string }) {
           </h2>
           <span className="text-[13px] text-ink-3">It picks from what you describe, and the plan says which</span>
         </div>
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
           {KINDS.map((k) => (
             <div
               key={k.title}

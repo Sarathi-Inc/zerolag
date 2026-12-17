@@ -134,7 +134,7 @@ test.describe("signed out", () => {
     await log.getByRole("link", { name: "Back to Agents" }).click();
     await expect(page).toHaveURL(/\/agents$/);
     // a built agent is listed with the deployed agents, not deployed yet
-    const row = page.getByRole("list", { name: "Deployed agents" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
+    const row = page.getByRole("list", { name: "Agents you've deployed" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
     await expect(row).toBeVisible();
     await expect(row).toContainText("Not deployed");
     await expect(page.getByRole("main").getByRole("list").getByRole("link")).toHaveCount(1);
@@ -300,7 +300,7 @@ test("another person's project is a 404", async ({ page, browser }) => {
 test("composer keys", async ({ page }) => {
   await emptyConversation(page);
   await expect(page.getByRole("heading", { level: 1, name: "New agent" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Back to agents" })).toHaveAttribute("href", "/agents");
+  await expect(page.getByRole("link", { name: "Back to AI employees" })).toHaveAttribute("href", "/agents");
   const box = chatBox(page);
   await expect(box).toBeFocused();
   const messages = page.getByTestId("message");
@@ -466,7 +466,7 @@ test("the draft page fits the viewport", async ({ page }) => {
 test("New agent: templates fill the box, ?prompt pre-fills it, and starting opens the conversation", async ({ page }) => {
   await page.goto("/agents/new");
   await expect(page.getByRole("heading", { level: 1, name: "New agent" })).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Agents" })).toHaveAttribute(
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "AI employees" })).toHaveAttribute(
     "href",
     "/agents",
   );
@@ -644,7 +644,7 @@ test.describe("the build", () => {
     const building = await approvedProject(page, "slow");
 
     await page.goto("/agents");
-    const deployed = page.getByRole("list", { name: "Deployed agents" }).getByRole("link");
+    const deployed = page.getByRole("list", { name: "Agents you've deployed" }).getByRole("link");
     const progress = page.getByRole("list", { name: "In progress" }).getByRole("link");
     await expect(deployed).toHaveCount(1);
     await expect(deployed.first()).toHaveAttribute("href", `/agents/${ready}`);

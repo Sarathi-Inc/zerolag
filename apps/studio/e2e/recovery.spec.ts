@@ -237,6 +237,6 @@ test("projects with no messages are not listed as agents", async ({ page }) => {
 test("with only empty projects, Agents shows its empty state", async ({ page }) => {
   await page.request.post("/api/projects", { data: {} });
   await page.goto("/agents");
-  await expect(page.getByRole("heading", { name: "No agents yet" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No AI employees yet" })).toBeVisible();
   await expect(page.getByRole("main").getByRole("link", { name: "New agent" }).last()).toHaveAttribute("href", "/agents/new");
 });
