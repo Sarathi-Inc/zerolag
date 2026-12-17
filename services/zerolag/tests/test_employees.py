@@ -1047,3 +1047,124 @@ async def test_runs_mark_handoff_runs(app):
     assert run["title"] == "Write the weekly summary"
     assert run["routine_name"] == "Asked by Delegate"
     assert run["thread_id"] == thread_id and "outside" not in run
+
+
+# --- the list's teams and Can ask -------------------------------------------------------------
+
+
+async def _lead(db, owner, members: list[dict], title: str = "Lead") -> str:
+    """An active AI employee whose plan has a team of `members`."""
+    project = Project(owner_id=owner.id, title=title, prompt="", status="ready")
+    db.add(project)
+    await db.flush()
+    db.add(
+        PrdVersion(
+            project_id=project.id,
+            owner_id=owner.id,
+            version=1,
+            data={
+                "template": "employee",
+                "employee": _plan(),
+                "team": {"members": members, "how": "The lead asks each one."},
+            },
+        )
+    )
+    await db.flush()
+    await activate(db, project, 1)
+    return project.id
+
+
+def _member(**ref) -> dict:
+    return {"role": "Helps", "why": "It knows how.", **ref}
+
+
+async def _listed(c) -> dict[str, dict]:
+    r = await c.get("/api/employees")
+    assert r.status_code == 200, r.text
+    return {e["agent_id"]: e for e in r.json()["employees"]}
+
+
+async def test_employee_list_has_team_and_can_ask(app):
+    from test_handoffs_members import _agent, _signup
+    from test_handoffs_members import _employee as _member_employee
+
+    from zerolag.handoffs import members as handoff_members
+
+    c, owner = await _signup(app, "team@example.com")
+    async with app.state.sessionmaker() as db:
+        chat = await _agent(db, owner, "chat", "running", "Chat")
+        writer = await _member_employee(db, owner, "Writer", status="paused")
+        lead = await _lead(db, owner, [_member(agentId=chat), _member(draftKey="writer")])
+        drafted = await db.get(Project, writer)
+        drafted.team_lead_id, drafted.team_key = lead, "writer"
+        await handoff_members.set_can_ask(db, owner.id, lead, [chat, writer])
+        writer_name = (await handoff_members.members_for(db, owner.id, lead))[1].name
+        await db.commit()
+    try:
+        listed = await _listed(c)
+    finally:
+        await c.aclose()
+    assert listed[lead]["team"] == {
+        "members": [
+            {"project_id": chat, "name": "Chat name", "kind": "agent", "ready": True},
+            {"project_id": writer, "name": writer_name, "kind": "employee", "ready": False},
+        ]
+    }
+    assert listed[lead]["can_ask_count"] == 2
+    # the member keeps its own row
+    assert listed[writer]["team"] is None and listed[writer]["can_ask_count"] == 0
+
+
+async def test_team_skips_gone_members(app):
+    from test_handoffs_members import _agent, _signup
+
+    c, owner = await _signup(app, "gone@example.com")
+    async with app.state.sessionmaker() as db:
+        kept = await _agent(db, owner, "io", "none", "Kept")
+        deleted = await _agent(db, owner, "chat", "running", "Deleted")
+        lead = await _lead(
+            db,
+            owner,
+            [
+                _member(agentId=deleted),
+                _member(agentId=kept),
+                _member(agentId="prj_never_was"),
+                _member(draftKey="not-drafted"),
+            ],
+        )
+        await db.delete(await db.get(Project, deleted))
+        await db.commit()
+    try:
+        listed = await _listed(c)
+    finally:
+        await c.aclose()
+    assert listed[lead]["team"] == {
+        "members": [{"project_id": kept, "name": "Kept name", "kind": "agent", "ready": False}]
+    }
+
+
+async def test_plain_employee_has_no_team(app):
+    from test_handoffs_members import _agent, _signup
+    from test_handoffs_members import _employee as _member_employee
+
+    from zerolag.handoffs import members as handoff_members
+
+    c, owner = await _signup(app, "plain@example.com")
+    stranger_c, stranger = await _signup(app, "stranger@example.com")
+    async with app.state.sessionmaker() as db:
+        plain = await _member_employee(db, owner, "Plain")
+        asks = await _member_employee(db, owner, "Asks")
+        chat = await _agent(db, owner, "chat", "running", "Chat")
+        await handoff_members.set_can_ask(db, owner.id, asks, [chat])
+        # another owner's agent named in a team is never shown
+        theirs = await _lead(db, stranger, [_member(agentId=chat)])
+        await db.commit()
+    try:
+        listed = await _listed(c)
+        their_list = await _listed(stranger_c)
+    finally:
+        await c.aclose()
+        await stranger_c.aclose()
+    assert listed[plain]["team"] is None and listed[plain]["can_ask_count"] == 0
+    assert listed[asks]["team"] is None and listed[asks]["can_ask_count"] == 1
+    assert their_list[theirs]["team"] == {"members": []}

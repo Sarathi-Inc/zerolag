@@ -14,7 +14,7 @@ from zerolag.assistant.models import (
     AssistantStep,
     AssistantThread,
 )
-from zerolag.builder.models import Project
+from zerolag.builder.models import PrdVersion, Project
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
 from zerolag.improve.models import Improvement
@@ -22,7 +22,14 @@ from zerolag.memory.models import Memory
 from zerolag.runtime.models import AgentRuntime
 from zerolag.versions.models import AgentChange, AgentVersion, CaseRun
 
-CALM_TEAM = {"employees": 0, "working": 0, "paused": 0, "needs_you": 0, "deployed": 0}
+CALM_TEAM = {
+    "employees": 0,
+    "working": 0,
+    "paused": 0,
+    "needs_you": 0,
+    "deployed": 0,
+    "teams": 0,
+}
 
 
 def _http(app) -> httpx.AsyncClient:
@@ -205,7 +212,38 @@ async def test_team_counts(app):
         AgentRuntime(project_id=deployed, owner_id=owner, slug="dep", deployed_status="running"),
     )
     team = (await _home(c))["team"]
-    assert team == {"employees": 2, "working": 1, "paused": 1, "needs_you": 0, "deployed": 1}
+    assert team == {
+        "employees": 2,
+        "working": 1,
+        "paused": 1,
+        "needs_you": 0,
+        "deployed": 1,
+        "teams": 0,
+    }
+
+
+async def test_home_counts_teams(app):
+    c, owner = await _user(app)
+    _, stranger = await _user(app, "b@example.com")
+    lead = await _project(app, owner, "Lead")
+    plain = await _project(app, owner, "Plain")
+    theirs = await _project(app, stranger, "Theirs")
+    team = {"members": [{"role": "r", "why": "w", "agentId": plain}], "how": "h"}
+    # the active plan is version 2; version 1 (not active) has a team too
+    old_lead = await _project(app, owner, "Old lead")
+    await _add(
+        app,
+        PrdVersion(project_id=lead, owner_id=owner, version=1, data={"team": team}),
+        PrdVersion(project_id=plain, owner_id=owner, version=1, data={"team": None}),
+        PrdVersion(project_id=theirs, owner_id=stranger, version=1, data={"team": team}),
+        PrdVersion(project_id=old_lead, owner_id=owner, version=1, data={"team": team}),
+        PrdVersion(project_id=old_lead, owner_id=owner, version=2, data={}),
+        Employee(project_id=lead, owner_id=owner, prd_version=1),
+        Employee(project_id=plain, owner_id=owner, prd_version=1),
+        Employee(project_id=theirs, owner_id=stranger, prd_version=1),
+        Employee(project_id=old_lead, owner_id=owner, prd_version=2),
+    )
+    assert (await _home(c))["team"]["teams"] == 1
 
 
 async def test_team_needs_you_counts_employees_waiting_on_you(app):

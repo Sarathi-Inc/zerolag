@@ -45,7 +45,7 @@ from zerolag.builder.roster import waiting_for_owner, week_start
 from zerolag.connections.approvals import DECIDED
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
-from zerolag.employees.routes import _busy_agents
+from zerolag.employees.routes import _busy_agents, active_teams
 from zerolag.improve.models import Improvement
 from zerolag.memory.models import Memory
 from zerolag.runtime.models import AgentRuntime
@@ -325,6 +325,7 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
         "paused": sum(1 for _, status in employees if status == "paused"),
         "needs_you": len(ids & asking),
         "deployed": deployed or 0,
+        "teams": len(await active_teams(db, owner.id)),
     }
 
 
