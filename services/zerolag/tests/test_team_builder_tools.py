@@ -10,6 +10,7 @@ from test_handoffs_members import _agent, _employee, _user
 from zerolag.builder.loop import MAX_CALLS
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.tools import TOOLS, dispatch
+from zerolag.employees.identity import activate
 from zerolag.teams import (
     MAX_NEW_MEMBERS,
     MEMBER_NOT_FOUND,
@@ -309,3 +310,108 @@ async def test_member_submits_are_capped(app, upstream_mock):
     await _turn(app, lead_id, "A huge team")
     # the free member submits run out, then the usual limit ends the turn
     assert len(script.bodies) == MAX_NEW_MEMBERS + 2 + MAX_CALLS
+
+
+# --- batch A review fixes ----------------------------------------------------------------------
+
+NESTED = "A team member can't lead a team of its own."
+
+
+async def test_a_drafts_own_chat_keeps_the_member_rules(app):
+    async with app.state.sessionmaker() as db:
+        owner = await _user(db)
+        lead = await _lead(db, owner)
+        await _call(app, db, lead, "submit_member_plan", {"key": "w", "plan": _io("Writer")})
+        draft = (await drafts_of(db, lead.id))["w"]
+        task = prd_input(template="task", task={"shape": "research"}, tools=["web_search"])
+        out = await _call(app, db, draft, "submit_prd", task)
+        assert out.is_error and out.result == TASK_MEMBER
+        out = await _call(app, db, draft, "submit_prd", employee_prd(team=_team(_new("x"))))
+        assert out.is_error and out.result == NESTED
+        out = await _call(app, db, draft, "submit_member_plan", {"key": "x", "plan": _io()})
+        assert out.is_error and out.result == NESTED
+        assert await drafts_of(db, draft.id) == {}
+        # a plain change in its own chat is still fine
+        out = await _call(app, db, draft, "submit_prd", _io("Writer two"))
+        assert not out.is_error
+
+
+async def test_check_team_reads_each_drafts_latest_plan(app):
+    async with app.state.sessionmaker() as db:
+        owner = await _user(db)
+        lead = await _lead(db, owner)
+        await _call(app, db, lead, "submit_member_plan", {"key": "w", "plan": _io("Writer")})
+        draft = (await drafts_of(db, lead.id))["w"]
+        # a plan written straight into the table (around the tools) is still caught
+        for data, sentence in (
+            ({"template": "task", "name": "T", "job": "j"}, TASK_MEMBER),
+            ({"template": "employee", "name": "E", "job": "j", "team": {"members": []}}, NESTED),
+        ):
+            latest = await db.scalar(
+                select(PrdVersion)
+                .where(PrdVersion.project_id == draft.id)
+                .order_by(PrdVersion.version.desc())
+                .limit(1)
+            )
+            db.add(
+                PrdVersion(
+                    project_id=draft.id, owner_id=owner.id, version=latest.version + 1, data=data
+                )
+            )
+            await db.commit()
+            out = await _call(app, db, lead, "submit_prd", employee_prd(team=_team(_new("w"))))
+            assert out.is_error and out.result == sentence
+
+
+async def test_another_leads_member_is_not_reusable(app):
+    async with app.state.sessionmaker() as db:
+        owner = await _user(db)
+        lead_a = await _lead(db, owner)
+        lead_b = await _lead(db, owner)
+        # a member built for lead A's team: a ready chat agent that keeps its link to A
+        member = await _agent(db, owner, "chat", "running", "A's writer")
+        employee_member = await _employee(db, owner, "A's researcher")
+        free = await _agent(db, owner, "chat", "running", "Free")
+        for n, pid in enumerate((member, employee_member)):
+            p = await db.get(Project, pid)
+            p.team_lead_id, p.team_key = lead_a.id, f"k{n}"
+        await db.commit()
+        out = await _call(app, db, lead_b, "list_agents", {})
+        assert member not in out.result and employee_member not in out.result
+        assert free in out.result
+        for pid in (member, employee_member):
+            out = await _call(app, db, lead_b, "submit_prd", employee_prd(team=_team(_reuse(pid))))
+            assert out.is_error and out.result == MEMBER_NOT_FOUND
+        assert not (
+            await _call(app, db, lead_b, "submit_prd", employee_prd(team=_team(_reuse(free))))
+        ).is_error
+
+
+async def test_collaborator_lead_submit_drops_unnamed_drafts(app):
+    async with app.state.sessionmaker() as db:
+        owner = await _user(db)
+        lead = await _lead(db, owner)
+        for key in ("a", "b", "c"):
+            await _call(app, db, lead, "submit_member_plan", {"key": key, "plan": _io(key)})
+        approved = (await drafts_of(db, lead.id))["c"]
+        v = await db.scalar(select(PrdVersion).where(PrdVersion.project_id == approved.id))
+        v.approved_at = v.created_at
+        approved.status = "ready"
+        await db.commit()
+        dropped_id = (await drafts_of(db, lead.id))["b"].id
+        # the owner's team plan is approved (the lead is an AI employee; a collaborator can't
+        # make one), then the collaborator changes the team
+        assert not (
+            await _call(app, db, lead, "submit_prd", employee_prd(team=_team(*map(_new, "abc"))))
+        ).is_error
+        await activate(db, lead, 1)
+        lead.status = "ready"
+        await db.commit()
+        out = await _call(
+            app, db, lead, "submit_prd", employee_prd(team=_team(_new("a"))), collaborator=True
+        )
+        assert not out.is_error, out.result
+        assert list(await drafts_of(db, lead.id)) == ["a"]
+        assert await db.get(Project, dropped_id) is None
+        await db.refresh(approved)
+        assert approved.team_lead_id is None and approved.team_key is None

@@ -4,11 +4,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.change import latest_approved
-from zerolag.builder.models import Project
+from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import TeamPlan
 from zerolag.employees.models import Employee
 from zerolag.handoffs.members import Member, _is_task_agent, members_for
-from zerolag.teams import MEMBER_NOT_FOUND, NO_SUCH_DRAFT, TASK_MEMBER
+from zerolag.teams import (
+    MEMBER_NOT_FOUND,
+    MEMBER_TEMPLATES,
+    NESTED_TEAM,
+    NO_SUCH_DRAFT,
+    TASK_MEMBER,
+)
 
 
 async def drafts_of(db: AsyncSession, lead_project_id: str) -> dict[str, Project]:
@@ -23,12 +29,19 @@ async def drafts_of(db: AsyncSession, lead_project_id: str) -> dict[str, Project
 
 async def usable_agents(db: AsyncSession, owner_id: str, lead_project_id: str) -> list[Member]:
     """The owner's agents a team can reuse: hand-off members (chat, io or employee; owned,
-    visible), never the lead itself or one of its own drafts."""
-    own = {p.id for p in (await drafts_of(db, lead_project_id)).values()}
+    visible), never the lead itself or a member drafted for any team (its own drafts are
+    named by key; another lead's members stay that lead's)."""
+    drafted = set(
+        await db.scalars(
+            select(Project.id).where(
+                Project.owner_id == owner_id, Project.team_lead_id.is_not(None)
+            )
+        )
+    )
     return [
         m
         for m in await members_for(db, owner_id, None)
-        if m.project_id != lead_project_id and m.project_id not in own
+        if m.project_id != lead_project_id and m.project_id not in drafted
     ]
 
 
@@ -54,8 +67,23 @@ async def check_team(
         return MEMBER_NOT_FOUND
     drafts = await drafts_of(db, lead_project_id)
     for member in team.members:
-        if member.draft_key is not None and member.draft_key not in drafts:
+        if member.draft_key is None:
+            continue
+        draft = drafts.get(member.draft_key)
+        if draft is None:
             return NO_SUCH_DRAFT
+        # the draft's own chat may have changed its plan since it was drafted
+        latest = await db.scalar(
+            select(PrdVersion.data)
+            .where(PrdVersion.project_id == draft.id)
+            .order_by(PrdVersion.version.desc())
+            .limit(1)
+        )
+        plan = latest if isinstance(latest, dict) else {}
+        if plan.get("template") not in MEMBER_TEMPLATES:
+            return TASK_MEMBER if plan.get("template") == "task" else NO_SUCH_DRAFT
+        if plan.get("team") is not None:
+            return NESTED_TEAM
     return None
 
 

@@ -14,6 +14,8 @@ MEMBER_NOT_FOUND = "One of the team's agents wasn't found."
 TASK_MEMBER = "Long-running task agents can't join a team yet."
 NO_SUCH_DRAFT = "A new team member must be planned with submit_member_plan first."
 TEAM_NEEDS_EMPLOYEE = "Only an AI employee can lead a team."
+NESTED_TEAM = "A team member can't lead a team of its own."
+MEMBER_TEMPLATES = ("chat", "io", "employee")
 TEAM_BUILD_FAILED = (
     "{name} couldn't be built: {reason} Members built so far are kept; try again to continue."
 )

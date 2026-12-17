@@ -30,7 +30,7 @@ from zerolag.employees.plan import EMPLOYEE, EmployeePlan
 from zerolag.handoffs.members import Member
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder, name_key
-from zerolag.teams import MAX_TEAM_MEMBERS, TASK_MEMBER
+from zerolag.teams import MAX_TEAM_MEMBERS, NESTED_TEAM, TASK_MEMBER
 from zerolag.teams.drafts import check_team, drafts_of, drop_unnamed_drafts, usable_agents
 
 PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
@@ -53,7 +53,6 @@ EMPLOYEE_OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge, apps or ro
 OWNER_MAKES_EMPLOYEES = "Only the agent's owner can turn it into an AI employee."
 # Teams (Level 9): a collaborator can't put the owner's other agents in a team.
 OWNER_ADDS_MEMBERS = "Only the agent's owner can add their other agents to a team."
-NESTED_TEAM = "A team member can't lead a team of its own."
 DRAFT_KEY = r"^[a-z0-9-]{1,40}$"
 
 Text = Annotated[str, Field(min_length=1)]
@@ -504,6 +503,9 @@ async def submit_prd(
         return Outcome(_errors(exc), is_error=True, invalid=True)
     if (refused := await _type_refusal(db, project, prd, employee, built)) is not None:
         return refused
+    # a drafted team member, changed in its own chat, stays a member
+    if project.team_lead_id is not None and (refused := _member_refusal(prd)) is not None:
+        return refused
 
     previous = await latest_version(db, project.id)
     if collaborator:
@@ -534,11 +536,22 @@ async def submit_prd(
     )
 
 
+def _member_refusal(prd: Prd) -> Outcome | None:
+    """A team member's plan: chat, io or employee, and no team of its own."""
+    if prd.template == "task":
+        return Outcome(TASK_MEMBER, is_error=True, invalid=True)
+    if prd.team is not None:
+        return Outcome(NESTED_TEAM, is_error=True, invalid=True)
+    return None
+
+
 async def submit_member_plan(
     data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
 ) -> Outcome:
     """Drafts (or redrafts) one new member of this lead's team in its own child project, under
     `key`. The plan is shown with the lead's plan; the turn goes on."""
+    if project.team_lead_id is not None:  # a drafted member can't have members of its own
+        return Outcome(NESTED_TEAM, is_error=True, invalid=True)
     if await is_built_agent(db, project):  # a built chat, io or task agent can't lead a team
         return Outcome(TYPE_STAYS, is_error=True, invalid=True)
     if not _can_submit(project, await is_employee(db, project.id), False):
@@ -551,10 +564,8 @@ async def submit_member_plan(
         prd = Prd.model_validate(member.plan)
     except ValidationError as exc:
         return Outcome(_errors(exc), is_error=True, invalid=True)
-    if prd.template == "task":
-        return Outcome(TASK_MEMBER, is_error=True, invalid=True)
-    if prd.team is not None:
-        return Outcome(NESTED_TEAM, is_error=True, invalid=True)
+    if (refused := _member_refusal(prd)) is not None:
+        return refused
 
     child = (await drafts_of(db, project.id)).get(member.key)
     child_employee = child is not None and await is_employee(db, child.id)
