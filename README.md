@@ -880,6 +880,7 @@ the closest version it can. Not yet:
 | Feature | Arrives in |
 | --- | --- |
 | Teams of agents | Level 9 |
+| Organisations, departments and sharing | Level 10 |
 | Finding new skills on its own | a later release |
 | Voice agents | a later release |
 

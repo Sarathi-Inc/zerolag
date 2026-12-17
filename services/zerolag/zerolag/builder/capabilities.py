@@ -44,6 +44,7 @@ SELF_EVOLVING = (
 # Must match docs/agent-builder-capability-levels.md (the source of truth for levels).
 NOT_YET = [
     ("Teams of agents", "Level 9"),
+    ("Organisations, departments and sharing", "Level 10"),
     ("Finding new skills on its own", "a later release"),
     ("Voice agents", "a later release"),
 ]

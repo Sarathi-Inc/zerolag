@@ -25,6 +25,7 @@ For each level:
 | 7 | Learning agent (feedback, saved tests, versions, the improver) | Built (2026-12-10) |
 | 8 | Self-evolving agent (the loop, held to a release standard) | Built (2026-12-17) |
 | 9 | Multi-agent | **Next** |
+| 10 | Organisations, departments and sharing | Planned (after Level 9) |
 
 ---
 
@@ -295,10 +296,54 @@ running several members at once, members creating new agents mid-task.
 
 ---
 
+## Level 10 — Organisations, departments and sharing (planned)
+
+> Added 2026-12-17 (owner decision); comes after Level 9 is built. Design not written yet: it
+> starts from the decisions below. Called **departments** (not teams) so it never clashes with
+> Level 9's teams of agents.
+
+**Decisions so far (owner, 2026-12-17)**
+- People belong to an organisation, which has departments. Every organisation gets a default
+  department everyone is in, so a company without departments never names one.
+- One organisation per person for now, built so several can be added later. Signing up creates
+  the person's organisation, with them as its admin; each existing user moves into an
+  organisation of their own, and everything stays private to them.
+- Access follows the person: their Delegate, AI employees and agents reach what they can reach,
+  never more.
+- Memory, knowledge, app connections, agents and AI employees are private by default; the owner
+  can share each with a department or the whole organisation.
+- Memory belongs to the person it is about, and an AI reads it only while it works for, or talks
+  with, that person. A deployed agent never reads its builder's memory; it remembers each of its
+  own end users; an internal agent used by a signed-in colleague reads that colleague's memory
+  (they can turn it off per agent). Builder Test chats read no personal memory.
+- No more downloaded agent packages: agents run on hosted Zerolag or on a self-hosted copy of
+  this repo. Deployed agents' end-user memory moves from the container into Zerolag's database.
+
+**Agent can**
+- Use what is shared with its person's department or organisation, within its plan.
+- A deployed agent reaches only what its plan names, never more than its creator can reach.
+
+**Builder needs**
+- Organisations, departments, members and roles (admin, member), and moving existing users over.
+- Sharing with a department or the organisation for memory, knowledge, apps, agents and AI
+  employees, with one access check everywhere an owner check is today.
+- Knowledge and its graph filtered to the documents the reader may see.
+- Shared memory: never automatic; a person confirms sharing a fact.
+- Remove the package download; keep agents' end-user memory in Zerolag.
+- Encryption at rest for memory and knowledge (approach decided in the design: search needs
+  readable text).
+
+**Open, for the design:** who pays (an organisation budget with per-person caps is proposed),
+department admins, read-only versus editable sharing, whose login a shared app connection acts
+as, who approves a shared employee's actions.
+
+---
+
 ## Needed at every level
 
 - Open source, plus a hosted version.
-- Built agents do not depend on the builder or its runtime.
+- Built agents do not depend on the builder or its runtime. (Changes at Level 10: agents run on
+  hosted Zerolag or a self-hosted copy of it; the package download goes away.)
 - Database and servers on demand, to keep cost low.
 - Builder uses skills so agents are built correctly.
 - Logs and traces of every step.
