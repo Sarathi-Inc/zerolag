@@ -108,8 +108,20 @@ async def get_plan_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return {
         "version": versions[0]["version"],
         "approved": versions[0]["approvedAt"] is not None,
-        "plan": draft["prd"],
+        "plan": await _within_reach(ctx, draft["prd"]),
     }
+
+
+async def _within_reach(ctx: Ctx, plan: dict[str, Any]) -> dict[str, Any]:
+    """A copy of the plan naming only agents in the token's reach. A lead's team members
+    (`team.members[].agentId`) are the only field that names another agent; one out of reach
+    is left out (a member still to be built, `draftKey`, names none and stays)."""
+    team = plan.get("team")
+    if not isinstance(team, dict) or not team.get("members"):
+        return plan
+    reach = {p.id for p in await tokens.reachable_projects(ctx.db, ctx.token)}
+    members = [m for m in team["members"] if m.get("agentId") is None or m.get("agentId") in reach]
+    return {**plan, "team": {**team, "members": members}}
 
 
 @call("GET", "/v1/agents/{project_id}/versions", "list_versions", "read")

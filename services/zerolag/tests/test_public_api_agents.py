@@ -260,6 +260,33 @@ async def test_team_stays_within_reach(app, client):
     assert team == {"lead": None, "members": []}
 
 
+async def test_plan_names_only_team_members_within_reach(app, client):
+    oid, lead, _ = await _setup(app)
+    inside = await _project(app, oid, status="ready")
+    outside = await _project(app, oid, status="ready")
+    async with app.state.sessionmaker() as s:
+        v = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == lead))
+        members = [{"role": "r", "why": "w", "agentId": a} for a in (inside, outside)]
+        members.append({"role": "r", "why": "w", "draftKey": "new-one"})
+        v.data = {**v.data, "team": {"members": members, "how": "h"}}
+        await s.commit()
+    _t, plain = await _make(app, oid, all_agents=False, project_ids=[lead, inside])
+    r = await client.get(f"/v1/agents/{lead}/plan", headers=_auth(plain))
+    assert r.status_code == 200, r.text
+    assert outside not in r.text
+    team = r.json()["plan"]["team"]
+    assert team["how"] == "h"
+    assert [m.get("agentId") or m.get("draftKey") for m in team["members"]] == [
+        inside,
+        "new-one",
+    ]
+    _t, every = await _make(app, oid)
+    team = (await client.get(f"/v1/agents/{lead}/plan", headers=_auth(every))).json()["plan"][
+        "team"
+    ]
+    assert len(team["members"]) == 3
+
+
 async def test_employee_is_a_task_agent(app, client):
     oid, pid, h = await _setup(app)
     async with app.state.sessionmaker() as s:
