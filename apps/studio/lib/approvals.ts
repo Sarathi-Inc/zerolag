@@ -47,6 +47,9 @@ export interface Approval {
   source?: string | null;
   /** the collaborator whose test of a shared AI employee asked for it; null for the owner's own */
   requestedByEmail?: string | null;
+  /** a hand-off's chain of agent names, from the task's start to the agent that asked; null
+   *  when no hand-off led here */
+  chain?: string[] | null;
 }
 
 export interface Decision {

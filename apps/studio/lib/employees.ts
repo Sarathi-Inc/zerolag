@@ -98,12 +98,14 @@ export interface RoutineRun {
   job_id: string;
   /** null for a task from outside */
   routine_id: string | null;
-  /** a routine's name, or "From outside · <key name>" */
+  /** a routine's name, "From outside · <key name>", or "Asked by <agent>" */
   routine_name: string;
   /** a task from outside Zerolag: its thread opens with `outsideHref` */
   outside?: boolean;
-  /** an outside task's first words */
+  /** an outside task's or a hand-off's first words */
   title?: string;
+  /** another agent asked for this run: who, and the task it started from */
+  handoff?: { from: string; root_job_id: string };
   thread_id: string;
   status: JobStatus;
   steps: number;
