@@ -580,3 +580,60 @@ async def test_a_new_import_keeps_the_feed_status_and_is_not_sorted(app, fleet):
     a = await _item(app, pid, "fbk_a")
     assert (a.status, a.pushed_status, a.label) == ("dismissed", "dismissed", "unlabelled")
     assert judge.calls == [] and agent.statuses == {}
+
+
+async def _unsorted_item(app, project_id: str, owner_id: str) -> str:
+    """A thumbs-down item on a project, as a run the sorter never labelled."""
+    async with app.state.sessionmaker() as s:
+        item = FeedbackItem(
+            project_id=project_id,
+            owner_id=owner_id,
+            source="owner",
+            origin="chat",
+            run_id="asj_x",
+            rating="down",
+            content_ciphertext=store.seal_content(
+                {"correction": "Ask for the order number first.", "input": "Where is my order?",
+                 "output": "Shipped.", "userId": None},
+                app.state.settings,
+            ),
+        )  # fmt: skip
+        s.add(item)
+        await s.commit()
+        return item.id
+
+
+async def test_an_ai_employees_unlabelled_items_are_retried_by_the_tick(app, fleet):
+    # AI employees are never deployed, so the deployed-agent sync never visited them: an item
+    # the sorter couldn't label stayed unlabelled for good.
+    from test_handoffs_members import _employee
+
+    judge = Judge(FIX)
+    app.state.assistant_model_caller = judge
+    _c, oid = await _login(app)
+    async with app.state.sessionmaker() as s:
+        from zerolag.accounts.models import User
+
+        owner = await s.get(User, oid)
+        pid = await _employee(s, owner, title="Helper")
+        await s.commit()
+    iid = await _unsorted_item(app, pid, oid)
+    await sync.run_sync(app, datetime.now(UTC))
+    await sorter.wait_idle()
+    async with app.state.sessionmaker() as s:
+        item = await s.get(FeedbackItem, iid)
+    assert item.label != "unlabelled"
+    assert len(judge.calls) == 1
+    assert pid not in fleet.contacted  # nothing was asked of an agent container
+
+
+async def test_an_undeployed_agents_unlabelled_items_are_retried_too(app, fleet):
+    judge = Judge(FIX)
+    app.state.assistant_model_caller = judge
+    _c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    iid = await _unsorted_item(app, pid, oid)
+    await sync.run_sync(app, datetime.now(UTC))
+    await sorter.wait_idle()
+    async with app.state.sessionmaker() as s:
+        assert (await s.get(FeedbackItem, iid)).label == "fix"

@@ -338,6 +338,35 @@ async def run_sync(app: Any, now: datetime) -> None:
             log.warning("feedback of %s couldn't be read; skipped", pid)
         except Exception:
             log.exception("feedback sync failed for %s", pid)
+    await _retry_elsewhere(app, set(project_ids))
+
+
+async def _retry_elsewhere(app: Any, synced: set[str]) -> None:
+    """Sort again the unlabelled thumbs-down items of projects the sync didn't visit: AI
+    employees (never deployed) and agents rated from Test before they were deployed."""
+    try:
+        async with app.state.sessionmaker() as db:
+            pending = set(
+                await db.scalars(
+                    select(FeedbackItem.project_id)
+                    .where(
+                        FeedbackItem.rating == "down",
+                        FeedbackItem.label == "unlabelled",
+                        FeedbackItem.status == "received",
+                        FeedbackItem.case_id.is_(None),
+                    )
+                    .distinct()
+                )
+            )
+            await db.commit()
+    except Exception:
+        log.exception("feedback sync could not list unsorted items")
+        return
+    for pid in sorted(pending - synced):
+        try:
+            await _retry_unsorted(app, pid, set())
+        except Exception:
+            log.exception("feedback retry failed for %s", pid)
 
 
 jobs.register_tick(TICK, EVERY_FIVE_MINUTES, run_sync)
