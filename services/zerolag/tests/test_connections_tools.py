@@ -400,3 +400,22 @@ async def test_audit_failure_after_execute_still_returns_the_result(app, fake, m
     async with _client(app) as c:
         result = (await _run(c, plain)).json()["result"]
     assert result["ok"] is True and result["result"] == {"emails": ["hi"]}
+
+
+async def test_read_only_sql_runs_without_approval(app, fake):
+    sql = "SUPABASE_BETA_RUN_SQL_QUERY"
+    fake.actions["supabase"] = [ActionInfo(sql, "Run SQL", risk_hint="Database,destructiveHint")]
+    fake.results[("supabase", sql)] = {"rows": [[3]]}
+    plain, row = await _token(app)
+    await _connect(app, row.owner_id, slug="supabase")
+    read = {"ref": "p", "query": "select count(*) from orders"}
+    write = {"ref": "p", "query": "delete from orders"}
+    async with _client(app) as c:
+        ran = (await _run(c, plain, app_slug="supabase", action=sql, args=read)).json()["result"]
+        held = (await _run(c, plain, app_slug="supabase", action=sql, args=write)).json()["result"]
+    assert ran["ok"] is True and ran["risk"] == "read" and ran["result"] == {"rows": [[3]]}
+    assert held["status"] == "approval_required"
+    assert fake.calls == [(row.owner_id, "supabase", sql, read)]
+    first, second = await _calls(app)
+    assert (first.outcome, first.risk) == ("ok", "read")
+    assert (second.outcome, second.risk) == ("pending", "delete")

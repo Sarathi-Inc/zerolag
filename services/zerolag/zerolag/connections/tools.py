@@ -32,7 +32,7 @@ from zerolag.connections.composio import MSG_RECONNECT, ComposioError
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import AgentAppPermission, AppCall, Connection
 from zerolag.connections.provider import ActionInfo, ConnectionProvider
-from zerolag.connections.risk import classify
+from zerolag.connections.risk import call_risk, classify
 from zerolag.connections.service import (
     NEEDS_RECONNECT,
     connection_for,
@@ -708,7 +708,8 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
     gated = await _gate(request, token, app_slug, action)
     if isinstance(gated, _Refusal):
         return await refuse(gated.sentence, gated.outcome, gated.risk)
-    risk = gated.risk
+    # a listed SQL action with a clearly read-only query runs as a read
+    risk = call_risk(app_slug, action, gated.risk, args)
     helper = _helper(token)
     standing = False
     # Delegate over a personal token never uses "always allow": every write, send, delete or
