@@ -45,6 +45,7 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
 from zerolag.sharing.models import ProjectCollaborator
+from zerolag.teams.build import PART_OF_TEAM, TeamRefused, approve_team, built_through_team
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
 
@@ -425,6 +426,9 @@ async def approve_project(
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
     latest = await latest_version(db, project.id)
+    if project.team_lead_id is not None and not await built_through_team(db, project):
+        # a drafted team member is approved with its team (Level 9)
+        raise HTTPException(status_code=409, detail=PART_OF_TEAM)
     if await is_built_agent(db, project):
         waiting = await waiting_change(db, project.id)
         if waiting is None or latest is None or waiting.id != latest.id:
@@ -473,6 +477,15 @@ async def approve_project(
         raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
     if project.status != "prd" or latest is None:
         raise HTTPException(status_code=409, detail=NO_PLAN_MESSAGE)
+    if latest.data.get("template") == EMPLOYEE and latest.data.get("team") is not None:
+        # A team lead (Level 9): one approval builds its new members in order, then
+        # activates the lead, in the background.
+        await _retitle(db, project)
+        try:
+            await approve_team(request.app, db, project, latest)
+        except TeamRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return await agent_view(access, request.app.state.settings, project)
     if latest.data.get("template") == EMPLOYEE:
         # An AI employee is activated, never built: no code, no container, no deploy.
         latest.approved_at = datetime.now(UTC)

@@ -61,6 +61,8 @@ from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
 from zerolag.sharing.routes import router as sharing_router
+from zerolag.teams.build import recover_team_builds
+from zerolag.teams.routes import router as teams_router
 from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
@@ -77,6 +79,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
+    try:
+        await recover_team_builds(app)  # after the builds: a team build resumes on retry
+    except Exception:
+        log.exception("could not mark interrupted team builds as failed")
     try:
         await rebuild_check.recover(app)  # an interrupted rebuild check waits to run again
     except Exception:
@@ -269,6 +275,7 @@ def create_app(
     app.include_router(projects_router)
     app.include_router(sharing_router)
     app.include_router(builds_router)
+    app.include_router(teams_router)
     app.include_router(preview.router)
     app.include_router(deploy.router)
     app.include_router(versions_router)
