@@ -17,13 +17,14 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import PLAN, Script, use
-from test_handoffs_members import _agent, _employee, _user
+from test_handoffs_members import _agent, _employee, _signup, _user
 
+from zerolag.accounts.models import User
 from zerolag.assistant import prompt as delegate_prompt
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
 from zerolag.assistant.identity import ensure_identity
-from zerolag.assistant.models import AssistantJob, AssistantThread
+from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantThread
 from zerolag.config import Settings
 from zerolag.employees import spec as employee_spec
 from zerolag.employees.models import Employee
@@ -446,3 +447,54 @@ def test_builder_prompt_unchanged(app):
     from test_browser_runs import test_builder_prompt_is_byte_identical_to_main
 
     test_builder_prompt_is_byte_identical_to_main(app)
+
+
+async def test_not_ready_members_are_not_offered(app):
+    owner_id, sales, writer, drafter = await _world(app)
+    async with app.state.sessionmaker() as db:
+        owner = await db.get(User, owner_id)
+        paused = await _employee(db, owner, "Paused")
+        await db.execute(
+            update(Employee).where(Employee.project_id == paused).values(status="paused")
+        )
+        draft = await _agent(db, owner, "io", "none", "Undeployed")
+        await db.commit()
+    delegate = await _delegate_ctx(app, owner_id)
+    tools, section = await ask.ask_tools(delegate)
+    assert "Paused job" not in section and "Undeployed" not in section
+    assert not any("Paused job" in t.description or "Undeployed" in t.description for t in tools)
+    assert len(tools) == 3  # Sales, Writer and Drafter only
+    # An employee whose only listed members aren't ready gets no tools and no section.
+    async with app.state.sessionmaker() as db:
+        await members.set_can_ask(db, owner_id, sales, [paused, draft])
+        await db.commit()
+    assert await ask.ask_tools(await _employee_ctx(app, owner_id, sales)) == ([], "")
+    assert {writer, drafter}  # still members, just not on this list
+
+
+async def test_handoff_thread_refuses_messages(app):
+    c, owner = await _signup(app, "own@example.com")
+    async with app.state.sessionmaker() as db:
+        writer = await _employee(db, owner, "Writer")
+        thread = AssistantThread(owner_id=owner.id, agent_id=writer, handoff=True)
+        db.add(thread)
+        await db.commit()
+        thread_id = thread.id
+    r = await c.post(f"/api/assistant/threads/{thread_id}/messages", json={"message": "Go"})
+    await c.aclose()
+    assert r.status_code == 409
+    assert r.json()["detail"] == (
+        "This thread shows work another agent handed over. Ask in the chat instead."
+    )
+    async with app.state.sessionmaker() as db:
+        count = await db.scalar(
+            select(func.count())
+            .select_from(AssistantMessage)
+            .where(AssistantMessage.thread_id == thread_id)
+        )
+        jobs_on = await db.scalar(
+            select(func.count())
+            .select_from(AssistantJob)
+            .where(AssistantJob.thread_id == thread_id)
+        )
+    assert count == 0 and jobs_on == 0

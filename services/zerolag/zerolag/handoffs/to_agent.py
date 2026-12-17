@@ -131,11 +131,15 @@ async def call(
     answer: str | None = None
     error: str | None = None
     cost = Decimal(0)
-    src = await activity.deployed_source(app, member.project_id)
+    start = _now()
+    try:
+        src = await activity.deployed_source(app, member.project_id)
+    except Exception as exc:  # noqa: BLE001 - never the text; the row must still end
+        log.warning("a hand-off couldn't find its agent: %s", type(exc).__name__)
+        src, error = None, chain.MEMBER_FAILED.format(name=member.name, reason=NO_ANSWER)
     if src is None:
-        error = chain.NOT_READY.format(name=member.name)
+        error = error or chain.NOT_READY.format(name=member.name)
     else:
-        start = _now()
         try:
             response = await agents.call_agent(
                 app,
@@ -146,7 +150,7 @@ async def call(
                 {"input": run_input(request, earlier, what_to_fix)},
             )
             answer, reason = _answer(response, src.secrets)
-        except httpx.HTTPError as exc:  # never the text: it can hold the URL
+        except Exception as exc:  # noqa: BLE001 - never the text: it can hold the URL
             log.warning("a hand-off to an agent got no answer: %s", type(exc).__name__)
             reason = NO_ANSWER
         if reason is not None:

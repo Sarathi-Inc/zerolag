@@ -199,7 +199,9 @@ async def ask_tools(
         )
         if helper is not None:
             return [], ""
-        found = await members.members_for(db, ctx.owner_id, _caller(ctx))
+        # Only members that are ready now are offered; one paused after the offer still
+        # refuses at call time (`NOT_READY`).
+        found = [m for m in await members.members_for(db, ctx.owner_id, _caller(ctx)) if m.ready]
     if not found:
         return [], ""
     names = tool_names(found, taken)

@@ -37,6 +37,7 @@ MSG_NOT_FOUND = "That wasn't found."
 MSG_BUSY = jobs.THREAD_BUSY
 MSG_ROUTINE_THREAD = "This thread shows a routine's runs. Ask in the chat instead."
 MSG_OUTSIDE_THREAD = "This thread shows a task from outside Zerolag. Ask in the chat instead."
+MSG_HANDOFF_THREAD = "This thread shows work another agent handed over. Ask in the chat instead."
 MSG_ARCHIVED = "This conversation was closed. Reload to continue in the new one."
 MSG_HELPER_THREAD = "This is a collaborator's test conversation."
 MSG_EMPLOYEE_PAUSED = "This AI employee is paused."
@@ -438,6 +439,9 @@ async def send_message(
     if thread.outside:
         # An outside task's thread is read-only too: its job answers the outside caller.
         raise HTTPException(status_code=409, detail=MSG_OUTSIDE_THREAD)
+    if thread.handoff:
+        # A hand-off's thread is read-only too: its job answers the agent that asked.
+        raise HTTPException(status_code=409, detail=MSG_HANDOFF_THREAD)
     if thread.helper_user_id is not None and thread.helper_user_id != owner.id:
         # A collaborator's test conversation: the owner reads it, only the collaborator asks.
         raise HTTPException(status_code=409, detail=MSG_HELPER_THREAD)

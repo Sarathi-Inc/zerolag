@@ -256,3 +256,27 @@ async def test_cost_best_effort_recorded(app, agent_calls):
     assert out.cost_usd == Decimal(0)
     async with app.state.sessionmaker() as db:
         assert await chain.budget_left(db, pos.root_job_id) == Decimal("0.97")
+
+
+@pytest.mark.parametrize("where", ["source", "call"])
+async def test_unexpected_errors_end_the_handoff(app, agent_calls, monkeypatch, where):
+    from zerolag.runtime.target import RuntimeUnavailable
+
+    if where == "source":
+
+        async def broken(app_, project_id):
+            raise RuntimeUnavailable(f"docker at http://{CONTAINER} is down")
+
+        monkeypatch.setattr(activity, "deployed_source", broken)
+    else:
+        agent_calls["reply"] = _raise(RuntimeError(f"{KEY} at http://{CONTAINER}"))
+    ctx, pos, member = await _setup(app)
+    out = await to_agent.call(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
+    hid = out.result["handoff_id"]
+    assert out.result == {
+        "ok": False,
+        "handoff_id": hid,
+        "error": "Writer name couldn't finish: it didn't answer",
+    }
+    row = await _row(app, hid)
+    assert row.status == "failed" and row.ended_at is not None
