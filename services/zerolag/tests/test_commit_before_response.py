@@ -487,6 +487,46 @@ async def test_personal_token_writes_are_visible_immediately(app):
         await c.aclose()
 
 
+async def test_v1_call_event_and_last_use_are_committed_before_the_answer(app):
+    """A `/v1` call's audit event (and the token's last use) are visible as its answer goes
+    out, for a done call and a refused one alike."""
+    from test_memory_jobs import _owner
+    from test_personal_tokens import _make
+
+    from zerolag.outside.models import PersonalToken, TokenEvent
+    from zerolag.public_api import core
+
+    owner_id, _ = await _owner(app)
+    token, plaintext = await _make(app, owner_id)
+    probed = ProbeOnResponse(app)
+    c = _client(probed)
+
+    async def seen(_: bytes) -> object:
+        async with app.state.sessionmaker() as db:
+            used = (await db.get(PersonalToken, token.id)).last_used_at is not None
+            events = await db.scalars(
+                select(TokenEvent.outcome)
+                .where(TokenEvent.token_id == token.id)
+                .order_by(TokenEvent.created_at, TokenEvent.id)
+            )
+            return used, list(events)
+
+    headers = {"Authorization": f"Bearer {plaintext}"}
+    try:
+        probed.arm("GET", "/v1/me", seen)
+        assert (await c.get("/v1/me", headers=headers)).status_code == 200
+        assert probed.result == (True, ["done"])
+        core.CALLS[("GET", "/v1/me")] = core.Call("whoami", "admin")
+        try:
+            probed.arm("GET", "/v1/me", seen)
+            assert (await c.get("/v1/me", headers=headers)).status_code == 403
+        finally:
+            core.CALLS[("GET", "/v1/me")] = core.Call("whoami", "any")
+        assert probed.result == (True, ["done", "refused"])
+    finally:
+        await c.aclose()
+
+
 async def _outside_employee(app):
     from cryptography.fernet import Fernet
     from pydantic import SecretStr

@@ -788,3 +788,28 @@ async def test_route_sweep_history_search_is_not_a_gateway_tool(app):
         assert r.status_code == 404
     finally:
         await c.aclose()
+
+
+async def test_route_sweep_v1_routes_take_a_personal_token(app):
+    """/v1/… is outside /api: a personal token (zlp_…), never a login cookie or another key.
+    Every route there is a declared call, or the catch-all."""
+    from zerolag.public_api import core
+
+    v1 = sorted(
+        (m, p)
+        for r in _walk(app.routes)
+        for p in [getattr(r, "path", "")]
+        if p == "/v1" or p.startswith("/v1/")
+        for m in ((getattr(r, "methods", None) or set()) - {"HEAD", "OPTIONS"})
+    )
+    calls = [r for r in v1 if r[1] not in ("/v1", "/v1/{path:path}")]
+    assert calls and all(r in core.CALLS for r in calls)
+    c = await _user_client(app, "a@example.com")  # a logged-in session is not enough
+    try:
+        for method, path in calls:
+            url = _PARAM.sub("x", path)
+            for headers in ({}, {"Authorization": "Bearer zle_nope"}, {"X-Api-Key": "x"}):
+                r = await c.request(method, url, headers=headers)
+                assert r.status_code == 401, (method, path, headers, r.status_code)
+    finally:
+        await c.aclose()

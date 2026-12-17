@@ -1,0 +1,49 @@
+"""`/v1/me` (what this token is and may reach) and `/v1/capabilities` (what Zerolag can
+build, as `GET /api/capabilities` says). Every live token may ask both."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+
+from zerolag.builder.capabilities import capabilities
+from zerolag.builder.models import Project
+from zerolag.builder.routes import UNTITLED
+from zerolag.employees.names import join_shown_name, shown_name
+from zerolag.outside import tokens
+from zerolag.outside.token_routes import _iso
+from zerolag.proxy.limits import token_spent_today
+from zerolag.public_api.core import ANY, Ctx, call
+
+
+@call("GET", "/v1/me", "whoami", ANY)
+async def me(ctx: Ctx) -> dict[str, Any]:
+    token = ctx.token
+    ids = [p.id for p in await tokens.reachable_projects(ctx.db, token)]
+    names: dict[str, str] = {}
+    if ids:
+        found = await ctx.db.execute(
+            join_shown_name(select(Project.id, shown_name()).select_from(Project)).where(
+                Project.id.in_(ids)
+            )
+        )
+        names = {pid: name for pid, name in found.all() if name}
+    spent = await token_spent_today(ctx.db, token.id, datetime.now(UTC), ctx.owner.timezone)
+    return {
+        "name": token.name,
+        "permissions": list(token.permissions or []),
+        "reach": {
+            "all": token.all_agents,
+            "agents": [{"id": pid, "name": names.get(pid) or UNTITLED} for pid in ids],
+        },
+        "daily_cap_usd": str(token.daily_cap_usd),
+        "spent_today_usd": str(spent),
+        "confirm_risky": token.confirm_risky,
+        "expires_at": _iso(token.expires_at),
+    }
+
+
+@call("GET", "/v1/capabilities", "capabilities", ANY)
+async def get_capabilities(ctx: Ctx) -> dict[str, Any]:
+    state = ctx.request.app.state
+    return capabilities(state.catalog, state.provider_keys).model_dump()
