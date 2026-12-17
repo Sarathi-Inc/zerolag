@@ -60,6 +60,7 @@ PROGRESS = "progress"
 PROPOSE_EMPLOYEE = "propose_employee"
 ASK_PERSON = "ask_person"
 FINAL_ANSWER = "final_answer"
+ASK_PREFIX = "ask_"  # Level 9's ask tools (`handoffs/tools.py`): replies are untrusted data
 OWN = (SHARE_PLAN, PROGRESS, PROPOSE_EMPLOYEE, ASK_PERSON, FINAL_ANSWER)
 # They touch nothing outside Zerolag (memory's tools post their own chat messages).
 NO_PLAN_NEEDED = (FINAL_ANSWER, PROPOSE_EMPLOYEE, ASK_PERSON, *memory.NAMES)
@@ -455,7 +456,10 @@ async def browser_outcome(ctx: jobs.JobContext, run_id: str) -> dict | None:
 
 def wrap_result(name: str, result: dict) -> str:
     """Zerolag's own tools' results (and the plan-first refusal) as they are; everything
-    else (gateway tools, waits' outcomes) as untrusted data."""
+    else (gateway tools, waits' outcomes) as untrusted data. An ask tool's result (another
+    agent's reply, or the hand-off waiter's outcome) is always untrusted data."""
+    if name.startswith(ASK_PREFIX) and name != ASK_PERSON:
+        return jobs.wrap_untrusted(name, result)
     if name in OWN or result == PLAN_FIRST_RESULT:
         data = json.dumps(result, ensure_ascii=False, default=str)
         return f"Result of {name} (from Zerolag):\n{data}"
@@ -509,8 +513,13 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     if ctx.outside:  # an outside task (a personal token's): it can't offer the person a card
         tools = [t for t in tools if t.name != PROPOSE_EMPLOYEE]
     tools, section = await with_memory(ctx, tools)
+    # Level 9: one ask tool per member (every owned AI employee and deployed chat or io agent).
+    from zerolag.handoffs.tools import ask_tools
+
+    asks, members = await ask_tools(ctx, taken=[t.name for t in tools])
+    tools += asks
     return jobs.JobSpec(
-        system_prompt=system_prompt(section, outside=ctx.outside),
+        system_prompt=system_prompt(section, outside=ctx.outside, members=members),
         tools=tools,
         wrap_result=wrap_result,
         around_tool=around_tool,

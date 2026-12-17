@@ -486,7 +486,7 @@ async def _bad_contents(
     """What each bad run was asked and answered (read before the rollback redeploys the
     agent); a run that can't be read keeps empty text."""
     out: dict[str, dict[str, Any]] = {}
-    src = None if employee else await activity._deployed(app, project_id)
+    src = None if employee else await activity.deployed_source(app, project_id)
     for run_id in run_ids:
         if employee:
             found = await _job_text(app, project_id, owner_id, run_id)

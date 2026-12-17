@@ -471,7 +471,7 @@ SHARING = [
     ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
 ]
 # Never shared: the agent's app permissions key on the signed-in person (the owner's apps),
-# and an AI employee's outside access (owner-only in helper mode).
+# an AI employee's outside access and its Can ask list (owner-only in helper mode).
 OUTSIDE = [
     ("GET", "/api/employees/{pid}/outside", None),
     ("POST", "/api/employees/{pid}/outside/enable", {}),
@@ -479,6 +479,10 @@ OUTSIDE = [
     ("POST", "/api/employees/{pid}/outside/keys", {"name": "Helper's key"}),
     ("DELETE", "/api/employees/{pid}/outside/keys/key_x", None),
     ("POST", "/api/employees/{pid}/outside/webhook-secret", {}),
+    # the owner's Can ask list (the agents an employee may hand work to)
+    ("GET", "/api/employees/{pid}/can-ask", None),
+    ("PUT", "/api/employees/{pid}/can-ask", {"member_ids": []}),
+    ("GET", "/api/employees/{pid}/can-ask/options", None),
 ]
 # Helper mode (tested in test_helper_threads.py): the collaborator's own test conversation,
 # and the owner's list of them.

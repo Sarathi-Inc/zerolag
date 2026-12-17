@@ -110,6 +110,8 @@ class Approval(Base):
     # None for a dev token (no agent); such approvals are grouped together per owner.
     agent_id: Mapped[str | None] = mapped_column(String, default=None)
     token_id: Mapped[str | None] = mapped_column(String, default=None)
+    # The hand-off whose job asked (a plain string, like `token_id`).
+    handoff_id: Mapped[str | None] = mapped_column(String, default=None)
     # The collaborator whose action this asks about (None: the owner's own).
     requested_by: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), default=None

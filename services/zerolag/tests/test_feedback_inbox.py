@@ -355,7 +355,7 @@ def agent_runs(monkeypatch):
         )
 
     monkeypatch.setattr(activity, "_test_session", session)
-    monkeypatch.setattr(activity, "_deployed", none)
+    monkeypatch.setattr(activity, "deployed_source", none)
     monkeypatch.setattr(activity, "_read", read)
     return runs
 

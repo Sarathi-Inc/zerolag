@@ -25,6 +25,7 @@ def import_all_models() -> None:
     import zerolag.employees.models
     import zerolag.feedback.models
     import zerolag.generate.models
+    import zerolag.handoffs.models
     import zerolag.improve.models
     import zerolag.memory.models
     import zerolag.outside.models

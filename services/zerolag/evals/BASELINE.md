@@ -267,3 +267,10 @@ After "Organisations, departments and sharing (Level 10)" joined the builder's N
 Sonnet 5.5, plans only, 40 cases, code at `c3fbfdae`: **39/40 (98%), all declines pass, $1.58.**
 `onboarding-guide` failed once (the plan added `knowledge_search`, expected no tools); re-running
 only that case passed ($0.02). The same noisy case as before, so no regression.
+
+## Hand-offs (Level 9, plan 1)
+
+`python -m zerolag.evals.handoffs`, 5 cases (`evals/handoff_cases.yaml`): two-members,
+send-back, cycle-refused, budget-out, injection-ignored.
+
+Hand-off evals: not yet run live.

@@ -52,7 +52,7 @@ def agent_runs(monkeypatch):
         return (200, run) if run else (404, None)
 
     monkeypatch.setattr(activity, "_test_session", session)
-    monkeypatch.setattr(activity, "_deployed", lambda app, pid: _none())
+    monkeypatch.setattr(activity, "deployed_source", lambda app, pid: _none())
     monkeypatch.setattr(activity, "_read", read)
     return runs
 
@@ -297,7 +297,7 @@ async def test_no_session_is_409(app, monkeypatch):
     c, oid = await _login(app)
     pid = await _project(app, oid, status="ready")
     monkeypatch.setattr(activity, "_test_session", lambda a, p: _none())
-    monkeypatch.setattr(activity, "_deployed", lambda a, p: _none())
+    monkeypatch.setattr(activity, "deployed_source", lambda a, p: _none())
     r = await _rate(c, pid)
     assert (r.status_code, r.json()["detail"]) == (409, activity.NO_SOURCE_MESSAGE)
 

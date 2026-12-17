@@ -258,6 +258,7 @@ def test_employees_migration_downgrades_and_upgrades() -> None:
         "employee_keys",
         "employee_tasks",
         "employee_task_events",
+        "employee_can_ask",
     }
     asyncio.run(
         run(
@@ -1160,7 +1161,7 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0047"]
+    assert script.get_heads() == ["0049"]
     revisions = list(reversed(list(script.walk_revisions())))
     for n, rev in enumerate(revisions, start=1):
         assert rev.revision == f"{n:04d}"

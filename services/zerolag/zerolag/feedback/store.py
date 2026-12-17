@@ -303,7 +303,7 @@ async def write_back(app: Any, item_id: str) -> bool:
             return True
         project_id = item.project_id
         await db.commit()  # no connection held while the agent answers
-    src = await activity._deployed(app, project_id)
+    src = await activity.deployed_source(app, project_id)
     if src is None:
         return False
     return await push_item(app, src, item_id)

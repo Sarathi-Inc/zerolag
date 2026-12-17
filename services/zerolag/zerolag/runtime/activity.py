@@ -105,7 +105,7 @@ class _Unreadable(Exception):
 # --- where the runs come from ---------------------------------------------------------------
 
 
-async def _deployed(app: FastAPI, project_id: str) -> _Source | None:
+async def deployed_source(app: FastAPI, project_id: str) -> _Source | None:
     async with app.state.sessionmaker() as s:
         runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
         await s.commit()  # no connection held while the container is asked
@@ -146,7 +146,7 @@ async def _test_session(app: FastAPI, project_id: str) -> _Source | None:
 
 
 async def _source(app: FastAPI, project_id: str) -> _Source | None:
-    return await _deployed(app, project_id) or await _test_session(app, project_id)
+    return await deployed_source(app, project_id) or await _test_session(app, project_id)
 
 
 # --- reading and checking what the agent sends ----------------------------------------------
@@ -392,7 +392,7 @@ async def read_run(
     if origin == "test":
         src = await _test_session(app, project_id)
     else:
-        src = await _deployed(app, project_id) or await _test_session(app, project_id)
+        src = await deployed_source(app, project_id) or await _test_session(app, project_id)
     if src is None:
         raise NoSource
     status, data = await _read(app, src, f"/v1/runs/{run_id}", {"allUsers": "true"})

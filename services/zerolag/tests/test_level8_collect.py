@@ -72,7 +72,7 @@ def fleet(monkeypatch):
             raise activity._Unreadable
         return 200, fake.page(params)
 
-    monkeypatch.setattr(activity, "_deployed", deployed)
+    monkeypatch.setattr(activity, "deployed_source", deployed)
     monkeypatch.setattr(activity, "_read", read)
     return agents
 

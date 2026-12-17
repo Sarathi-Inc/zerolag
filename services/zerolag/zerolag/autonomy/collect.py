@@ -207,7 +207,7 @@ async def _read_runs(
 
 
 async def _collect_agent(app: Any, project_id: str, owner_id: str, mark: str | None) -> int:
-    src = await activity._deployed(app, project_id)
+    src = await activity.deployed_source(app, project_id)
     if src is None:
         return 0
     key = _mark_key(mark)

@@ -209,6 +209,24 @@ async def _same_caller(db: AsyncSession, token_id: str | None) -> Any:
     return ~outside_card
 
 
+async def _handoff_of(db: AsyncSession, owner_id: str, token_id: str | None) -> str | None:
+    """The hand-off served by the owner's active job holding `token_id`, if any (a job asks
+    for approvals while it runs; the owner and status narrow it to an index)."""
+    from zerolag.assistant.models import ACTIVE, AssistantJob
+
+    if token_id is None:
+        return None
+    return await db.scalar(
+        select(AssistantJob.handoff_id)
+        .where(
+            AssistantJob.owner_id == owner_id,
+            AssistantJob.status.in_(ACTIVE),
+            AssistantJob.token_id == token_id,
+        )
+        .limit(1)
+    )
+
+
 async def create(
     db: AsyncSession,
     *,
@@ -228,6 +246,9 @@ async def create(
     with a browser step are never matched to an existing one: each run waits on its own.
     `requested_by`: the collaborator whose test asked (None: the owner's own). It is part of
     the match, so a collaborator's card and the owner's are never the same card.
+
+    A card asked by a job that serves a hand-off (found by `token_id`) keeps that hand-off
+    (`handoff_id`), so it can show the chain that asked; that too is part of the match.
     """
     if not items:
         raise ApprovalError(MSG_NO_ITEMS)
@@ -240,6 +261,7 @@ async def create(
     plains = [_dumps_args(i.args) for i in items]
     hashes = [args_hash(i.args) for i in items]
     key = _dedupe_key([(i.app, i.action, h) for i, h in zip(items, hashes, strict=True)])
+    handoff_id = await _handoff_of(db, owner_id, token_id)
 
     # Serialise creates for one (owner, agent) so dedupe and the pending limit hold under races.
     await db.execute(
@@ -259,6 +281,7 @@ async def create(
                 live,
                 Approval.dedupe_key == key,
                 Approval.requested_by.is_not_distinct_from(requested_by),
+                Approval.handoff_id.is_not_distinct_from(handoff_id),
                 await _same_caller(db, token_id),
             )
             .order_by(Approval.created_at)
@@ -278,6 +301,7 @@ async def create(
         agent_id=agent_id,
         token_id=token_id,
         requested_by=requested_by,
+        handoff_id=handoff_id,
         summary=summary,
         status="pending",
         dedupe_key=key,

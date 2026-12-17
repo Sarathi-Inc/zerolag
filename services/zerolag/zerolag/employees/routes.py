@@ -301,10 +301,20 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
     }
 
 
-async def _set_status(db: Db, owner: User, employee_id: str, status: str) -> dict[str, Any]:
+async def _set_status(
+    db: Db, owner: User, employee_id: str, status: str, settings: Any = None
+) -> dict[str, Any]:
     employee = await _employee(db, owner, employee_id, lock=True)
+    paused = False
     if employee.status != status:
         employee.status = status
+        if status == "paused":
+            # Its work for other agents stops now (the caller hears "stopped"); its own
+            # routine runs and chats finish.
+            from zerolag.handoffs import lifecycle
+
+            await lifecycle.stop_member(db, owner.id, employee.project_id, settings)
+            paused = True
         if status == "active":
             # Resumed: each routine's next time is computed afresh from now (no catch-up
             # for the paused time).
@@ -317,13 +327,21 @@ async def _set_status(db: Db, owner: User, employee_id: str, status: str) -> dic
     busy = employee.project_id in await _busy_agents(db, owner)
     out = _summary(employee, name, busy)
     await db.commit()
+    if paused:
+        # Again once the pause is committed: a hand-off job that started while the first
+        # pass ran (its start read the member as active) is found and stopped now.
+        from zerolag.handoffs import lifecycle
+
+        await lifecycle.stop_member(db, owner.id, employee.project_id, settings)
+        await db.commit()
     return out
 
 
 @router.post("/{employee_id}/pause")
-async def pause(employee_id: str, db: Db, owner: Owner) -> dict[str, Any]:
-    """New routine runs stop; running ones finish (Stop in the chat stops one)."""
-    return await _set_status(db, owner, employee_id, "paused")
+async def pause(employee_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    """New routine runs stop; running ones finish (Stop in the chat stops one). Work it does
+    for another agent (a hand-off) stops at once."""
+    return await _set_status(db, owner, employee_id, "paused", request.app.state.settings)
 
 
 @router.post("/{employee_id}/resume")
