@@ -406,7 +406,19 @@ depth, status, cost, a request preview, whether it waited on an approval), from 
 chain. The hand-off evals: `cd services/zerolag && uv run python -m zerolag.evals.handoffs`
 (real model calls, its own `zerolag_eval` database).
 
-Not yet: Studio screens for Can ask and the trace (plan 3).
+In the Studio (plan 3): an AI employee's **Role** tab has its **Can ask** list (the owner edits
+it; a collaborator sees it only on a team lead, and only the members the team plan already
+shows; for a team lead the team plan replaces it on its next approval). A task's **Hand-offs**
+show under each job of a Delegate task and of an AI employee's chat, routine and outside threads
+(however the job ended; "so far" while it runs), and open from a member's run
+(`/agents/{id}?trace={job_id}`): who asked whom, each step's status, cost and time, send-backs,
+waits for approval, and the task's total. A member's **Work** lists the runs other agents asked
+for under "Asked by other agents" (read-only), and approval cards from a chain show
+"Asked by Delegate → Lead → …". A sent-back answer becomes a thumbs-down for the member that gave
+it (source `handoff`, once per send-back): it feeds the member's improvements and kept bad runs,
+and its Level 8 loop always asks before a change from it, but it never counts toward a rollback or
+drift verdict (older baselines have none). A Can ask change adds a hand-off case to the lead's
+tests.
 
 #### Teams (Level 9, plan 2)
 
@@ -942,7 +954,7 @@ The same text as `GET /api/capabilities` (`services/zerolag/zerolag/builder/capa
 - Teams (Level 9): a lead AI employee that hands parts of its work to your other agents and AI
   employees, reusing the ones you have and building the missing ones.
 
-Levels 1–8 are built, and Level 9 is under way (hand-offs, and teams from the builder); the order and status of every level is in
+Levels 1–9 are built; the order and status of every level is in
 `docs/agent-builder-capability-levels.md`.
 
 ### What's beyond it

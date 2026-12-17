@@ -11,6 +11,7 @@ import { listConnections, statusChip, type Connection } from "@/lib/connections"
 import { pauseEmployee, resumeEmployee, routineWhen, type EmployeeSummary } from "@/lib/employees";
 import { useEmployee, useIsCollaborator, useProject, useRefreshAgent } from "@/components/studio/agent-context";
 import { changeLabel } from "@/components/studio/employee/employee-header";
+import { CanAsk, collaboratorShown, showCanAsk } from "@/components/studio/employee/can-ask";
 import { OutsideAccessSection } from "@/components/studio/employee/outside-access";
 import { Routines } from "@/components/studio/employee/routines";
 import { StatusChip } from "@/components/studio/status-chip";
@@ -156,6 +157,8 @@ export interface RoleViewProps {
   rules: CurrentRules;
   /** the reader is a collaborator: pause, routines' controls and outside access are the owner's */
   collaborator?: boolean;
+  /** the Can ask block's list (loaded on its own) */
+  canAsk?: ReactNode;
 }
 
 /** The Role tab: what the AI employee does, each thing once. "Always allowed" lives in Approvals. */
@@ -225,6 +228,11 @@ export function RoleView(p: RoleViewProps) {
       >
         <AppAccounts plan={plan} accounts={p.accounts} />
       </Block>
+      {p.canAsk ? (
+        <Block id="role-can-ask-h" title="Can ask">
+          {p.canAsk}
+        </Block>
+      ) : null}
       <Block
         id="role-asks-h"
         title={p.collaborator ? "Asks the owner first" : "Asks you first"}
@@ -344,6 +352,7 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
 
   const paused = employee.status === "paused";
   const plan = project.draft.prd?.employee;
+  const isLead = !!project.draft.prd?.team;
   return (
     <RoleView
       projectId={projectId}
@@ -357,6 +366,17 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
       accounts={collaborator ? { configured: false, connections: [] } : accounts}
       rules={rules}
       collaborator={collaborator}
+      canAsk={
+        showCanAsk(collaborator, isLead) ? (
+          // a collaborator reads only the names its team plan already shows
+          <CanAsk
+            projectId={projectId}
+            isLead={isLead}
+            canEdit={!collaborator}
+            shown={collaborator ? collaboratorShown(project.draft.team) : []}
+          />
+        ) : null
+      }
     />
   );
 }

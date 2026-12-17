@@ -125,7 +125,7 @@ async def test_calls_runs_with_container_key(app, agent_calls):
     assert row.started_at is not None and row.ended_at is not None
     assert row.chain == [*pos.chain, member.project_id]
     settings = app.state.settings
-    assert jobs.unseal(row.result_json, settings) == {"text": OK["output"]}
+    assert jobs.unseal(row.result_json, settings) == {"text": OK["output"], "run_id": OK["run_id"]}
     assert jobs.unseal(row.input_json, settings) == {"request": REQUEST}
 
 

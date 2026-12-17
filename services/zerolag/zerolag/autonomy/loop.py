@@ -354,7 +354,8 @@ async def _bad_runs(db: Any, project_id: str, version_number: int, now: datetime
     rated down, newest first, leaving out runs the owner rated or already in the inbox."""
     caller_downs = select(FeedbackItem.run_id).where(
         FeedbackItem.project_id == project_id,
-        FeedbackItem.source == "caller",
+        # callers' ratings, and send-backs from the owner's other agents
+        FeedbackItem.source.in_(("caller", "handoff")),
         FeedbackItem.rating == "down",
     )
     kept = select(FeedbackItem.run_id).where(

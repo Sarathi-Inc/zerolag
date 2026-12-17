@@ -938,3 +938,112 @@ async def test_an_employee_cant_be_rebuilt(app):
             r = await c.post(f"/api/projects/{employee.project_id}/{path}", json={})
             assert r.status_code == 409, r.text
             assert r.json()["detail"] == EMPLOYEE_NOT_REBUILDABLE
+
+
+async def test_runs_mark_handoff_runs(app):
+    """Level 9 plan 3: a run on a hand-off thread says who asked (and is never "outside")."""
+    from decimal import Decimal
+
+    from test_handoffs_members import _employee as _member_employee
+    from test_handoffs_members import _signup
+
+    from zerolag.assistant.identity import ensure_identity
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+    from zerolag.employees.models import Employee
+    from zerolag.handoffs.models import Handoff
+
+    c, owner = await _signup(app, "asked@example.com")
+
+    def job(thread_id: str, agent_id: str, kind: str, **kw) -> AssistantJob:
+        return AssistantJob(
+            thread_id=thread_id,
+            owner_id=owner.id,
+            agent_id=agent_id,
+            kind=kind,
+            model="m",
+            max_steps=1,
+            max_usd=Decimal(1),
+            max_seconds=60,
+            input_json="x",
+            **kw,
+        )
+
+    async with app.state.sessionmaker() as db:
+        writer = await _member_employee(db, owner, "Writer")
+        employee_id = await db.scalar(select(Employee.id).where(Employee.project_id == writer))
+        delegate = (await ensure_identity(db, owner.id)).agent_id
+        root_thread = AssistantThread(owner_id=owner.id)
+        thread = AssistantThread(
+            owner_id=owner.id,
+            agent_id=writer,
+            handoff=True,
+            read_outside_data=True,
+            outside=True,  # the chain started outside: still not an outside run here
+            title="Asked by Delegate: Write the weekly summary",
+        )
+        db.add_all([root_thread, thread])
+        await db.flush()
+        root = job(root_thread.id, delegate, "assistant")
+        db.add(root)
+        await db.flush()
+        row = Handoff(
+            owner_id=owner.id,
+            root_job_id=root.id,
+            caller_job_id=root.id,
+            caller_seq=1,
+            caller_agent_id=delegate,
+            callee_project_id=writer,
+            callee_kind="employee",
+            depth=1,
+            chain=[delegate, writer],
+            thread_id=thread.id,
+            status="running",
+            input_json="x",
+        )
+        db.add(row)
+        await db.flush()
+        db.add(job(thread.id, writer, "employee", handoff_id=row.id, status="done"))
+        # a caller deleted since (its name from the title), and a hand-off row deleted since
+        gone_thread = AssistantThread(
+            owner_id=owner.id, agent_id=writer, handoff=True, title="Asked by Old sales: Check it"
+        )
+        no_row_thread = AssistantThread(
+            owner_id=owner.id, agent_id=writer, handoff=True, title="Asked by Sales: Send it"
+        )
+        db.add_all([gone_thread, no_row_thread])
+        await db.flush()
+        gone = Handoff(
+            owner_id=owner.id,
+            root_job_id=root.id,
+            caller_job_id=root.id,
+            caller_seq=2,
+            caller_agent_id="prj_deleted",
+            callee_project_id=writer,
+            callee_kind="employee",
+            depth=2,
+            chain=[delegate, "prj_deleted", writer],
+            thread_id=gone_thread.id,
+            status="done",
+            input_json="x",
+        )
+        db.add(gone)
+        await db.flush()
+        db.add(job(gone_thread.id, writer, "employee", handoff_id=gone.id, status="done"))
+        db.add(job(no_row_thread.id, writer, "employee", status="done"))
+        await db.commit()
+        root_id, thread_id = root.id, thread.id
+        gone_id, no_row_id = gone_thread.id, no_row_thread.id
+    try:
+        runs = (await c.get(f"/api/employees/{employee_id}")).json()["runs"]
+    finally:
+        await c.aclose()
+    by_thread = {r["thread_id"]: r for r in runs}
+    assert by_thread[gone_id]["handoff"] == {"from": "Old sales", "root_job_id": root_id}
+    assert by_thread[gone_id]["title"] == "Check it"
+    assert by_thread[no_row_id]["handoff"] == {"from": "Sales", "root_job_id": None}
+    assert by_thread[no_row_id]["routine_name"] == "Asked by Sales"
+    run = by_thread[thread_id]
+    assert run["handoff"] == {"from": "Delegate", "root_job_id": root_id}
+    assert run["title"] == "Write the weekly summary"
+    assert run["routine_name"] == "Asked by Delegate"
+    assert run["thread_id"] == thread_id and "outside" not in run

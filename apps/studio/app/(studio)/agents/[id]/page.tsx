@@ -20,6 +20,8 @@ function EmployeeOverview() {
       thread={params.get("thread")}
       at={params.get("at")}
       outside={params.get("outside") === "1"}
+      handoff={params.get("handoff") === "1"}
+      trace={params.get("trace")}
       collaborator={collaborator}
     />
   );

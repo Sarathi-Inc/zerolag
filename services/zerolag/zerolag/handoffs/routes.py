@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant.routes import session_only
+from zerolag.autonomy import pools
 from zerolag.handoffs import members, trace
 from zerolag.handoffs.members import CanAskError, Member
 from zerolag.http import require_json
@@ -58,12 +59,21 @@ async def get_can_ask(project_id: str, db: Db, owner: Owner) -> dict[str, Any]:
 
 
 @router.put("")
-async def put_can_ask(project_id: str, body: CanAskBody, db: Db, owner: Owner) -> dict[str, Any]:
+async def put_can_ask(
+    project_id: str, body: CanAskBody, request: Request, db: Db, owner: Owner
+) -> dict[str, Any]:
     try:
+        await members.owned_employee_project(db, owner.id, project_id)
+        before = {m.project_id for m in await members.members_for(db, owner.id, project_id)}
         listed = await members.set_can_ask(db, owner.id, project_id, body.member_ids)
     except CanAskError as e:
         raise _refuse(e) from None
-    return {"members": [_member(m) for m in listed]}
+    out = {"members": [_member(m) for m in listed]}
+    await db.commit()
+    if {m.project_id for m in listed} != before:
+        # A lead with someone (new) to ask gets one Core test of a wrong member answer.
+        pools.top_up_handoff_case(request.app, project_id, owner.id)
+    return out
 
 
 @router.get("/options")

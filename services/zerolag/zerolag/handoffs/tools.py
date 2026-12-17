@@ -11,6 +11,7 @@ What comes back is another agent's reply: it reaches the model only as untrusted
 A collaborator's helper thread gets no ask tools.
 """
 
+import logging
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -23,6 +24,8 @@ from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.handoffs import chain, members, to_agent, to_employee
 from zerolag.handoffs.models import Handoff
 from zerolag.handoffs.to_employee import key_label
+
+log = logging.getLogger(__name__)
 
 PREFIX = "ask_"
 NAME_MAX = 64
@@ -127,6 +130,20 @@ async def _send_backs_before(db, row: Handoff) -> int:
     return n
 
 
+async def _record_send_back(ctx: jobs.JobContext, handoff_id: str, what_to_fix: str) -> None:
+    """The sent-back answer is feedback for the member (once per hand-off); never fails the
+    send-back itself."""
+    from zerolag.handoffs import feedback
+
+    try:
+        async with ctx.app.state.sessionmaker() as db:
+            earlier = await db.get(Handoff, handoff_id)
+            if earlier is not None:
+                await feedback.record_send_back(ctx.app, db, earlier, what_to_fix)
+    except Exception as exc:  # noqa: BLE001 - the send-back went ahead; only its note is lost
+        log.warning("a send-back's feedback wasn't recorded: %s", type(exc).__name__)
+
+
 def _runner(project_id: str, offered_name: str):
     async def run(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         request = data.get("request")
@@ -182,7 +199,10 @@ def _runner(project_id: str, offered_name: str):
                 if await _send_backs_before(db, earlier) >= chain.MAX_SEND_BACKS:
                     return _refused(chain.SEND_BACKS_USED.format(name=member.name))
         hand = to_employee.start if member.kind == "employee" else to_agent.call
-        return await hand(ctx, pos, member, request, send_back_of=earlier, what_to_fix=what_to_fix)
+        out = await hand(ctx, pos, member, request, send_back_of=earlier, what_to_fix=what_to_fix)
+        if earlier is not None and what_to_fix is not None:
+            await _record_send_back(ctx, earlier.id, what_to_fix)
+        return out
 
     return run
 
