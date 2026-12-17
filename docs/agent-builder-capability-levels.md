@@ -24,7 +24,7 @@ For each level:
 | 6 | Memory agent | Built (2026-12-07) |
 | 7 | Learning agent (feedback, saved tests, versions, the improver) | Built (2026-12-10) |
 | 8 | Self-evolving agent (the loop, held to a release standard) | Built (2026-12-17) |
-| 9 | Multi-agent | **Next**: plan 1 built (2026-12-17): hand-offs between the owner's own agents; plan 2 built (teams from the builder) |
+| 9 | Multi-agent (hand-offs, teams of your own agents) | Built (2026-12-17) |
 | 10 | Organisations, departments and sharing | Planned (after Level 9) |
 
 ---
@@ -267,7 +267,7 @@ anything is installed. Built only once the loop is proven.
 
 ---
 
-## Level 9 — Multi-agent (next)
+## Level 9 — Multi-agent (built)
 
 > Design approved 2026-12-17: `docs/superpowers/specs/2026-12-17-zerolag-level9-multi-agent-design.md`.
 > Teams of the owner's own agents: a lead coordinates members that are real, tested agents.
@@ -276,6 +276,10 @@ anything is installed. Built only once the loop is proven.
 > builder): the builder plans a team (`list_agents`, `submit_member_plan`, a lead plan's `team`
 > section), one approval builds it. "Teams of agents" left the builder's "Not yet" list;
 > "Teams with agents outside Zerolag" joined it (a later release).
+> **Built (2026-12-17).** Plans 1–3: plan 1, hand-offs and Can ask lists; plan 2, teams from the
+> builder; plan 3, the Studio parts: the Can ask list on an AI employee's Role tab, one trace of
+> every hand-off of a task (on Delegate tasks and from a member's run), "Asked by" runs in Work,
+> the chain on approval cards, and a sent-back answer becomes feedback for the member.
 
 **Agent can**
 - Delegate hands tasks to AI employees; an AI employee hands parts of its task to the agents on
