@@ -30,7 +30,7 @@ from zerolag.employees.plan import EMPLOYEE, EmployeePlan
 from zerolag.handoffs.members import Member
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder, name_key
-from zerolag.teams import MAX_TEAM_MEMBERS, NESTED_TEAM, TASK_MEMBER
+from zerolag.teams import MAX_NEW_MEMBERS, MAX_TEAM_MEMBERS, NESTED_TEAM, TASK_MEMBER, TOO_MANY_NEW
 from zerolag.teams.drafts import check_team, drafts_of, drop_unnamed_drafts, usable_agents
 
 PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
@@ -234,7 +234,12 @@ TOOLS: list[dict[str, Any]] = [
                     "pattern": DRAFT_KEY,
                     "description": "Lowercase letters, digits and -, like fact-checker.",
                 },
-                "plan": _prd_schema(),
+                # Not the plan schema again (it's long, sent on every turn): the server checks
+                # the plan with the same model as submit_prd and returns errors to fix.
+                "plan": {
+                    "type": "object",
+                    "description": "A complete plan, the same shape as submit_prd's input.",
+                },
             },
             "required": ["key", "plan"],
             "additionalProperties": False,
@@ -567,7 +572,10 @@ async def submit_member_plan(
     if (refused := _member_refusal(prd)) is not None:
         return refused
 
-    child = (await drafts_of(db, project.id)).get(member.key)
+    drafts = await drafts_of(db, project.id)
+    child = drafts.get(member.key)
+    if child is None and len(drafts) >= MAX_NEW_MEMBERS:  # a turn can't leave more linked drafts
+        return Outcome(TOO_MANY_NEW, is_error=True, invalid=True)
     child_employee = child is not None and await is_employee(db, child.id)
     child_built = child is not None and await is_built_agent(db, child)
     previous = await latest_version(db, child.id) if child is not None else None

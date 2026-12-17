@@ -425,11 +425,13 @@ opens under its row; the button reads **Approve team**. One approval covers the 
 new member (collaborators can't approve a team, and a drafted member can't be approved on its
 own: its page points at the lead). It starts a **team build**: new chat and io members build one
 after another (built, not deployed), new AI employees start, and the lead starts last with its
-Can ask list set to every member. A member that fails stops the team build with a plain
-sentence; members already built stay, and Try again resumes at the one that failed (a restart
-mid-build marks it failed the same way). When it's ready the lead's conversation says so and
-names any member to deploy before the lead can ask it. A later change to the team plan builds
-only the new members. Team leads' jobs default to $3 per task (`TEAM_LEAD_USD`, never above the
+Can ask list set to every member. The team plan owns that list: each approval replaces it with
+the plan's members (members added to the lead's Can ask by hand are dropped), and approving a
+plan for the lead without a team clears it, which ends the team. A member that fails stops the
+team build with a plain sentence; members already built stay, and Try again resumes at the one
+that failed (a restart mid-build marks it failed the same way; a member that had already
+finished is skipped). When it's ready the lead's conversation says so and names any member to
+deploy before the lead can ask it. A later change to the team plan builds only the new members. Team leads' jobs default to $3 per task (`TEAM_LEAD_USD`, never above the
 employees' maximum); Delegate stays at $1.
 
 Routes (owner only): `GET /api/projects/{id}/team-build` (`{status, steps, error}`, each step

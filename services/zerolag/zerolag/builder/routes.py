@@ -45,7 +45,13 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
 from zerolag.sharing.models import ProjectCollaborator
-from zerolag.teams.build import PART_OF_TEAM, TeamRefused, approve_team, built_through_team
+from zerolag.teams.build import (
+    PART_OF_TEAM,
+    TeamRefused,
+    approve_team,
+    built_through_team,
+    end_dropped_team,
+)
 from zerolag.teams.drafts import team_lead_view, team_view
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
@@ -497,6 +503,7 @@ async def approve_project(
         latest.approved_at = datetime.now(UTC)
         await _retitle(db, project)
         before = await current_version(db, project.id)
+        await end_dropped_team(db, project, latest)  # before activate moves the active plan
         await activate(db, project, latest.version, actor=actor_of(access))
         after = await current_version(db, project.id)
         project.status = "ready"

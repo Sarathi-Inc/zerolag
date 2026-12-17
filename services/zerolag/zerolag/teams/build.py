@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.change import has_ready_build, is_built_agent, latest_approved
@@ -31,6 +31,7 @@ from zerolag.employees.models import Employee
 from zerolag.generate import build as build_mod
 from zerolag.generate.models import Build
 from zerolag.handoffs.members import CanAskError, _member_of, members_for, name_of, set_can_ask
+from zerolag.handoffs.models import CanAsk
 from zerolag.teams import MEMBER_NOT_FOUND, NEEDS_DEPLOY, TEAM_BUILD_FAILED, TEAM_READY
 from zerolag.teams.drafts import check_team, drafts_of
 from zerolag.teams.models import TeamBuild
@@ -159,6 +160,24 @@ async def approve_team(app: FastAPI, db: AsyncSession, lead: Project, latest: Pr
     spawn(app, lead.id, row.id)
 
 
+async def end_dropped_team(db: AsyncSession, lead: Project, latest: PrdVersion) -> None:
+    """The team plan owns the lead's Can ask list: when the employee plan being approved
+    (`latest`) has no team but the active one had, the lead's Can ask rows go with the team
+    (and with them the lead's larger per-task budget). The caller commits."""
+    if latest.data.get("team") is not None:
+        return
+    active = await db.scalar(select(Employee.prd_version).where(Employee.project_id == lead.id))
+    if active is None:
+        return
+    plan = await db.scalar(
+        select(PrdVersion.data).where(
+            PrdVersion.project_id == lead.id, PrdVersion.version == active
+        )
+    )
+    if isinstance(plan, dict) and plan.get("team") is not None:
+        await db.execute(delete(CanAsk).where(CanAsk.employee_project_id == lead.id))
+
+
 def _step(
     key: str | None, project_id: str, name: str, kind: str, action: str, status: str
 ) -> dict[str, Any]:
@@ -270,7 +289,11 @@ async def _run(app: FastAPI, team_build_id: str) -> None:
             continue
         await _set_step(app, team_build_id, i, "running")
         try:
-            if step["action"] == "build":
+            if step["action"] in ("build", "activate") and await _already_done(
+                app, step["project_id"]
+            ):  # a restart came after the member finished, before its step was marked done
+                error = None
+            elif step["action"] == "build":
                 error = await _build_member(app, step["project_id"])
             elif step["action"] == "activate":
                 error = await _activate_member(app, step["project_id"])
@@ -284,6 +307,13 @@ async def _run(app: FastAPI, team_build_id: str) -> None:
             return
         await _set_step(app, team_build_id, i, "done")
     await _finish_lead(app, team_build_id)
+
+
+async def _already_done(app: FastAPI, project_id: str) -> bool:
+    """Whether the member is already built (or activated) at its latest approved plan."""
+    async with app.state.sessionmaker() as s:
+        approved = await latest_approved(s, project_id)
+        return approved is not None and await _built_at(s, project_id, approved.version)
 
 
 async def _set_step(app: FastAPI, team_build_id: str, index: int, status: str) -> None:

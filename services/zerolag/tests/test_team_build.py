@@ -553,3 +553,99 @@ async def test_lead_gone_settles_the_team_build(app, fake, monkeypatch):
     assert tb.status == "failed" and tb.error == team_build.LEAD_GONE
     assert tb.ended_at is not None
     await c.aclose()
+
+
+# --- final review fixes ------------------------------------------------------------------------
+
+
+async def test_restart_after_member_built_doesnt_rebuild_it(app, fake, monkeypatch):
+    """A restart between a member's build finishing and its step being marked done: Try again
+    skips the member that is already built (or activated) at its approved version."""
+    c, oid = await _login(app)
+    lead_id = await _team_lead(
+        app,
+        oid,
+        [_new("a"), _new("e"), _new("b")],
+        {"a": _io("Writer"), "e": employee_prd(name="Researcher"), "b": _io("Checker")},
+    )
+    ids = await _ids(app, lead_id)
+    real_set_step = team_build._set_step
+    interrupted = {"b": False}
+
+    async def restart_before_done(app_, team_build_id, index, status):
+        if index == 2 and status == "done" and not interrupted["b"]:
+            interrupted["b"] = True
+            raise asyncio.CancelledError  # the restart, after b's build finished
+        await real_set_step(app_, team_build_id, index, status)
+
+    monkeypatch.setattr(team_build, "_set_step", restart_before_done)
+    await c.post(f"/api/projects/{lead_id}/approve", json={})
+    await settle()
+    await team_build.recover_team_builds(app)
+    tb = await _tb(app, lead_id)
+    assert tb.status == "failed" and [s["status"] for s in tb.steps] == ["done", "done", "failed"]
+    assert fake.order == [ids["a"], ids["b"]]
+    # the employee member activated earlier: mark its step unfinished too, as if interrupted
+    async with app.state.sessionmaker() as db:
+        row = await db.get(TeamBuild, tb.id)
+        steps = [dict(s) for s in row.steps]
+        steps[1]["status"] = "failed"
+        row.steps = steps
+        await db.commit()
+    versions_before = (await _employee(app, ids["e"])).prd_version
+
+    r = await c.post(f"/api/projects/{lead_id}/team-build/retry", json={})
+    assert r.status_code == 200, r.text
+    await settle()
+    assert fake.order == [ids["a"], ids["b"]]  # b wasn't built again
+    tb = await _tb(app, lead_id)
+    assert tb.status == "ready" and [s["status"] for s in tb.steps] == ["done"] * 3
+    assert (await _employee(app, ids["e"])).prd_version == versions_before
+    assert await _can_ask(app, oid, lead_id) == [ids["a"], ids["e"], ids["b"]]
+    await c.aclose()
+
+
+async def test_dropping_the_team_clears_the_leads_can_ask(app, fake):
+    """The team plan owns the lead's Can ask list: a new plan without a team ends the team."""
+    from zerolag.teams.limits import is_lead
+
+    c, oid = await _login(app)
+    lead_id = await _team_lead(app, oid, [_new("a")], {"a": _io("Writer")})
+    await c.post(f"/api/projects/{lead_id}/approve", json={})
+    await settle()
+    ids = await _ids(app, lead_id)
+    assert await _can_ask(app, oid, lead_id) == [ids["a"]]
+
+    async with app.state.sessionmaker() as db:
+        lead = await db.get(Project, lead_id)
+        await _call(app, db, lead, "submit_prd", employee_prd(name="Solo"))
+    r = await c.post(f"/api/projects/{lead_id}/approve", json={})
+    assert r.status_code == 200, r.text
+    assert await _can_ask(app, oid, lead_id) == []
+    async with app.state.sessionmaker() as db:
+        assert not await is_lead(db, lead_id)
+    assert (await _employee(app, lead_id)).prd_version == 2
+    await c.aclose()
+
+
+async def test_plain_employee_keeps_hand_added_can_ask(app, fake):
+    """An employee whose active plan never had a team keeps the Can ask list set by hand."""
+    from zerolag.handoffs.members import set_can_ask
+
+    c, oid = await _login(app)
+    chat = await _reused_chat(app, oid)
+    async with app.state.sessionmaker() as db:
+        emp = Project(owner_id=oid, title="Solo", prompt="An employee", status="conversing")
+        db.add(emp)
+        await db.commit()
+        await _call(app, db, emp, "submit_prd", employee_prd(name="Solo"))
+        emp_id = emp.id
+    assert (await c.post(f"/api/projects/{emp_id}/approve", json={})).status_code == 200
+    async with app.state.sessionmaker() as db:
+        await set_can_ask(db, oid, emp_id, [chat])
+        await db.commit()
+        emp = await db.get(Project, emp_id)
+        await _call(app, db, emp, "submit_prd", employee_prd(name="Solo two"))
+    assert (await c.post(f"/api/projects/{emp_id}/approve", json={})).status_code == 200
+    assert await _can_ask(app, oid, emp_id) == [chat]
+    await c.aclose()

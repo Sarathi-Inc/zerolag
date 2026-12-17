@@ -1056,7 +1056,9 @@ MAIN_PROMPT_SHA = "7bb0b45151557c15847c9d969ab62ade5bb50480ac43e309050212aaf2d69
 # lead and members (up to 9 points).
 # Level 9 plan 2 Task 3: the decline enum lost "Teams of agents" and gained "Teams with agents
 # outside Zerolag".
-MAIN_TOOLS_SHA = "6ceb7f1076a3a6cc770cb5c9b3aa88874382b3271956f6ec1ba39d6688361959"
+# Level 9 plan 2 final review: submit_member_plan's `plan` is a plain object (described), not
+# the whole plan schema again.
+MAIN_TOOLS_SHA = "e2867e8ef7d17ebc3f5d7f2ff60cea85047122d5a976593e5b0e223231163041"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):
