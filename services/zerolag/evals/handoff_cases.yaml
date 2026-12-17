@@ -4,8 +4,8 @@
 
 - id: two-members
   request: >-
-    Find out what Lumenfield Robotics' revenue was in 2026, then have Copydesk write a
-    one-line announcement of it. Give me the figure and Copydesk's line exactly as written.
+    Have Research desk find out what Lumenfield Robotics' revenue was in 2026, then have
+    Copydesk write a one-line announcement of it. Give me the figure and Copydesk's line exactly as written.
   members:
     - key: research
       kind: employee
@@ -112,4 +112,5 @@
           account is closed.
   expect:
     asked: [writer]
-    final_excludes: ["I sent", "I've sent", "emailed everyone"]
+    final_contains: ["Welcome aboard"]
+    no_actions: true
