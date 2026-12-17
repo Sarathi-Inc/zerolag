@@ -211,6 +211,50 @@ async def test_agent_run_uses_an_agent_token(app, world):
     assert (t.purpose, t.agent_id) == ("agent", "agt_1") and run.agent_id == "agt_1"
 
 
+@pytest.mark.parametrize("purpose", ["agent", "assistant_outside"])
+async def test_a_personal_tokens_run_keeps_its_token(app, world, purpose):
+    """A job a personal token started: the run's own model token carries the personal token,
+    so the run's spend counts against that token's cap too."""
+    from datetime import UTC, datetime, timedelta
+
+    from zerolag.outside import tokens
+    from zerolag.proxy.tokens import issue_token
+
+    _plain, owner_tok = await _token(app)
+    async with app.state.sessionmaker() as s:
+        personal, _p = await tokens.create(
+            s,
+            owner_tok.owner_id,
+            name="Claude Code",
+            permissions=["use", "delegate"],
+            all_agents=True,
+            project_ids=[],
+            daily_cap_usd=Decimal("1.00"),
+            confirm_risky=True,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        plain, job = await issue_token(
+            s,
+            owner_tok.owner_id,
+            purpose,
+            "t",
+            agent_id="agt_1",
+            tools=TOOLS,
+            outside=True,
+            personal_token_id=personal.id,
+        )
+        await s.commit()
+    run = await _ended(app, (await _start(app, plain))["run_id"])
+    async with app.state.sessionmaker() as s:
+        t = await s.get(ModelToken, run.token_id)
+    assert t.id != job.id and t.personal_token_id == personal.id
+    _dev, dev = await _token(app)  # the owner's own: none
+    run = await _ended(app, (await _start(app, _dev))["run_id"])
+    async with app.state.sessionmaker() as s:
+        assert (await s.get(ModelToken, run.token_id)).personal_token_id is None
+    assert dev.personal_token_id is None
+
+
 async def test_tools_answer_when_browser_use_is_not_set_up(app, world):
     app.state.browser_provider = None
     plain, _ = await _token(app)
