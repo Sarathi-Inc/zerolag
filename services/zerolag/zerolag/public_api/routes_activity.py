@@ -31,8 +31,7 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")  # the Studio's path pattern, which a 
 APPROVALS_MAX = 100
 
 
-def _cursor(ctx: Ctx) -> str | None:
-    value = ctx.request.query_params.get("cursor")
+def _cursor(value: str | None) -> str | None:
     if value is not None and not _CURSOR.fullmatch(value):
         raise OutsideRefused(422, BAD_CURSOR)
     return value
@@ -50,8 +49,12 @@ async def _read(ctx: Ctx, run: Any) -> Any:
 
 @call("GET", "/v1/agents/{project_id}/runs", "list_runs", "read")
 async def list_runs(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    return await list_runs_view(ctx, project_id, cursor=ctx.request.query_params.get("cursor"))
+
+
+async def list_runs_view(ctx: Ctx, project_id: str, cursor: str | None = None) -> dict[str, Any]:
     access = await agent(ctx, project_id)
-    cursor = _cursor(ctx)
+    cursor = _cursor(cursor)
     page = await _read(
         ctx,
         activity.list_runs(ctx.request, access.project, limit=activity.PAGE_DEFAULT, cursor=cursor),
@@ -73,6 +76,10 @@ async def list_runs(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/runs/{run}", "get_run", "read")
 async def get_run(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
+    return await get_run_view(ctx, project_id, run)
+
+
+async def get_run_view(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
     access = await agent(ctx, project_id)
     if not _ID.fullmatch(run):
         raise OutsideRefused(404, activity.NO_RUN_MESSAGE)
@@ -91,8 +98,12 @@ async def get_run(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/tasks", "list_tasks", "read")
 async def list_tasks(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    return await list_tasks_view(ctx, project_id, cursor=ctx.request.query_params.get("cursor"))
+
+
+async def list_tasks_view(ctx: Ctx, project_id: str, cursor: str | None = None) -> dict[str, Any]:
     access = await agent(ctx, project_id)
-    cursor = _cursor(ctx)
+    cursor = _cursor(cursor)
     page = await _read(
         ctx,
         activity.list_tasks(
@@ -115,6 +126,10 @@ async def list_tasks(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/tasks/{task}", "get_task_detail", "read")
 async def get_task_detail(ctx: Ctx, project_id: str, task: str) -> dict[str, Any]:
+    return await get_task_detail_view(ctx, project_id, task)
+
+
+async def get_task_detail_view(ctx: Ctx, project_id: str, task: str) -> dict[str, Any]:
     access = await agent(ctx, project_id)
     if not _ID.fullmatch(task):
         raise OutsideRefused(404, activity.NO_TASK_MESSAGE)
@@ -131,6 +146,10 @@ async def get_task_detail(ctx: Ctx, project_id: str, task: str) -> dict[str, Any
 
 @call("GET", "/v1/approvals", "list_approvals", "read")
 async def list_approvals(ctx: Ctx) -> dict[str, Any]:
+    return await list_approvals_view(ctx)
+
+
+async def list_approvals_view(ctx: Ctx) -> dict[str, Any]:
     db = ctx.db
     reach = {p.id for p in await tokens.reachable_projects(db, ctx.token)}
     delegate = await assistant_project_id(db, ctx.owner.id)
@@ -167,6 +186,10 @@ async def list_approvals(ctx: Ctx) -> dict[str, Any]:
 
 @call("GET", "/v1/usage", "get_usage", "read")
 async def get_usage(ctx: Ctx) -> dict[str, Any]:
+    return await get_usage_view(ctx)
+
+
+async def get_usage_view(ctx: Ctx) -> dict[str, Any]:
     from datetime import UTC, datetime
 
     app = ctx.request.app
@@ -206,6 +229,10 @@ def _address(url: Any) -> str | None:
 
 @call("GET", "/v1/connections", "list_connections", "read")
 async def list_connections(ctx: Ctx) -> dict[str, Any]:
+    return await list_connections_view(ctx)
+
+
+async def list_connections_view(ctx: Ctx) -> dict[str, Any]:
     scope = OwnerScope(ctx.db, ctx.owner.id)
     rows = await scope.list(Connection, order_by=Connection.created_at.desc())
     sensitive = permissions.has(ctx.token, "read:sensitive")

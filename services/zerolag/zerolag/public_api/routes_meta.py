@@ -18,6 +18,10 @@ from zerolag.public_api.core import ANY, Ctx, call
 
 @call("GET", "/v1/me", "whoami", ANY)
 async def me(ctx: Ctx) -> dict[str, Any]:
+    return await me_view(ctx)
+
+
+async def me_view(ctx: Ctx) -> dict[str, Any]:
     token = ctx.token
     ids = [p.id for p in await tokens.reachable_projects(ctx.db, token)]
     names: dict[str, str] = {}

@@ -66,8 +66,15 @@ class Ctx:
     owner: User
 
 
-def _permission_sentence(permission: str) -> str:
+def permission_sentence(permission: str) -> str:
     return f"This token needs the {permission} permission for that."
+
+
+def request_for(app: Any) -> Request:
+    """A request with no HTTP behind it, for a `Ctx` built outside a `/v1` call (`/mcp`'s read
+    tools): the Studio functions a view calls read only `request.app` and `request.state`; it
+    carries no headers and no query."""
+    return Request({"type": "http", "method": "GET", "path": PREFIX, "headers": [], "app": app})
 
 
 async def agent(ctx: Ctx, project_id: str) -> AgentAccess:
@@ -125,7 +132,7 @@ async def _run(
         elif not routes._rate_ok(app, token.id):  # one count with /mcp's
             refusal = OutsideRefused(429, TOO_FAST_TOKEN, RETRY_AFTER_S)
         elif call.permission != ANY and not permissions.has(token, call.permission):
-            refusal = OutsideRefused(403, _permission_sentence(call.permission))
+            refusal = OutsideRefused(403, permission_sentence(call.permission))
         else:
             refusal = None
         if refusal is not None:
