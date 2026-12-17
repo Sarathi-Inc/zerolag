@@ -310,6 +310,7 @@ def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
             f"- {c.tools}",
             f"- {c.knowledge}",
             f"- {c.employees}",
+            f"- {c.teams}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",

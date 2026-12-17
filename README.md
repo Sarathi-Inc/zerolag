@@ -907,8 +907,10 @@ The same text as `GET /api/capabilities` (`services/zerolag/zerolag/builder/capa
 - Self-evolving (Level 8): agents notice when they get worse, improve themselves within a daily
   budget and release a change only when it meets the release standard; they ask before each
   release until they earn Automatic, and roll back by themselves if live results get worse.
+- Teams (Level 9): a lead AI employee that hands parts of its work to your other agents and AI
+  employees, reusing the ones you have and building the missing ones.
 
-Levels 1–8 are built; the order and status of every level is in
+Levels 1–8 are built, and Level 9 is under way (hand-offs, and teams from the builder); the order and status of every level is in
 `docs/agent-builder-capability-levels.md`.
 
 ### What's beyond it
@@ -918,8 +920,8 @@ the closest version it can. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Teams of agents | Level 9 |
 | Organisations, departments and sharing | Level 10 |
+| Teams with agents outside Zerolag | a later release |
 | Finding new skills on its own | a later release |
 | Voice agents | a later release |
 

@@ -40,11 +40,15 @@ SELF_EVOLVING = (
     "quality, cost); they ask you before each release until they earn Automatic, watch "
     "themselves after it and roll back by themselves if live results get worse"
 )
+TEAMS = (
+    "Teams: a lead AI employee that hands parts of its work to your other agents and AI "
+    "employees, reusing the ones you have and building the missing ones."
+)
 
 # Must match docs/agent-builder-capability-levels.md (the source of truth for levels).
 NOT_YET = [
-    ("Teams of agents", "Level 9"),
     ("Organisations, departments and sharing", "Level 10"),
+    ("Teams with agents outside Zerolag", "a later release"),
     ("Finding new skills on its own", "a later release"),
     ("Voice agents", "a later release"),
 ]
@@ -66,6 +70,7 @@ class Capabilities(BaseModel):
     memory: str
     learning: str
     self_evolving: str
+    teams: str
     models: list[str]
     not_yet: list[NotYet]
 
@@ -82,6 +87,7 @@ def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
         memory=MEMORY,
         learning=LEARNING,
         self_evolving=SELF_EVOLVING,
+        teams=TEAMS,
         models=[m.label for m in catalog.models if m.enabled and effective_route(catalog, m, keys)],
         not_yet=[NotYet(feature=f, level=lv) for f, lv in NOT_YET],
     )
@@ -100,6 +106,7 @@ def capability_text(c: Capabilities) -> str:
         f"- {c.memory}",
         f"- {c.learning}",
         f"- {c.self_evolving}",
+        f"- {c.teams}",
         f"- Models available: {', '.join(c.models)}",
         "",
         "Not yet:",

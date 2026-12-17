@@ -1046,13 +1046,17 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 # tool's "Not yet" list lost learning (so MAIN_TOOLS_SHA moved).
 # Re-pinned by the Studio redesign (2026-12-12): documents go in the Setup tab, and the
 # Assistant is shown as Delegate (builder evals 40/40).
-MAIN_PROMPT_SHA = "ccde9ee25b8680fd314814eac420dc222fb715e3f6ecfbecd3bdb0244dd889f8"
+# Re-pinned by Level 9 plan 2 Task 3 (2026-12-17): the prompt gained the Teams section and
+# routing, and its decline examples no longer name a team of agents.
+MAIN_PROMPT_SHA = "7bb0b45151557c15847c9d969ab62ade5bb50480ac43e309050212aaf2d69c5b"
 # Re-pinned 2026-12-13: Levels 8 and 9 swapped, so decline_out_of_scope's "Not yet" list changed.
 # The decline enum changed when Level 8 was marked built and Level 10 was added (2026-12-17).
 # Level 9 plan 2 Task 1 (2026-12-17): submit_prd's plan gained the lead's `team` section.
 # Level 9 plan 2 Task 2: list_agents and submit_member_plan, and show_summary allows a team's
 # lead and members (up to 9 points).
-MAIN_TOOLS_SHA = "7325ba889f4e887bd270bc39abe5e9c6c5354eea45d5dcbaeb1493cd6590560a"
+# Level 9 plan 2 Task 3: the decline enum lost "Teams of agents" and gained "Teams with agents
+# outside Zerolag".
+MAIN_TOOLS_SHA = "6ceb7f1076a3a6cc770cb5c9b3aa88874382b3271956f6ec1ba39d6688361959"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

@@ -143,14 +143,15 @@ def test_every_template_switch_raises_on_an_employee():
 # --- capabilities -----------------------------------------------------------------------------
 
 
-def test_capabilities_build_employees_and_level_9_still_declines(app):
+def test_capabilities_build_employees_and_later_levels_still_decline(app):
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.employees == EMPLOYEES
     assert all(n.level != "Level 5" for n in c.not_yet)
     assert all("App integrations" not in n.feature for n in c.not_yet)
+    # Teams were built in Level 9 plan 2: only Level 10 and later releases are left.
     assert [n.level for n in c.not_yet] == [
-        "Level 9",
         "Level 10",
+        "a later release",
         "a later release",
         "a later release",
     ]
