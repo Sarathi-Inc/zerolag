@@ -12,12 +12,15 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 
 from zerolag.builder.loop import ERROR_MESSAGE, GAVE_UP_MESSAGE
+from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
 from zerolag.connections.models import Connection
-from zerolag.evals.cases import EvalCase
+from zerolag.evals.cases import EvalCase, SeedAgent
 from zerolag.evals.scoring import Outcome
+from zerolag.generate.models import Build
 from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.metering import UsageEvent
+from zerolag.runtime.models import AgentRuntime
 
 DECLINE_MARKER = "I can't build that yet."
 # The builder's fixed failure sentences: the cap one carries the amount, so match its start.
@@ -135,12 +138,35 @@ async def _connect(app: FastAPI, user_id: str, apps: list[str]) -> None:
         await s.commit()
 
 
+async def _seed_agents(app: FastAPI, user_id: str, agents: list[SeedAgent]) -> dict[str, str]:
+    """The case's existing agents: a project with a plan, a ready build and (by default) a
+    running deployment, which is what list_agents reports. Nothing calls them during a
+    plan-only eval. Returns their names by id."""
+    names: dict[str, str] = {}
+    if not agents:
+        return names
+    async with app.state.sessionmaker() as s:
+        for a in agents:
+            project = Project(owner_id=user_id, title=a.name, prompt=a.job, status="ready")
+            s.add(project)
+            await s.flush()
+            plan = {"template": a.template, "name": a.name, "job": a.job}
+            s.add(PrdVersion(project_id=project.id, owner_id=user_id, version=1, data=plan))
+            s.add(Build(project_id=project.id, owner_id=user_id, prd_version=1, status="ready"))
+            status = "running" if a.deployed else "none"
+            s.add(AgentRuntime(project_id=project.id, owner_id=user_id, deployed_status=status))
+            names[project.id] = a.name
+        await s.commit()
+    return names
+
+
 async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
     """One fresh user, one project; never raises (a failure is an `error` outcome)."""
     user_id: str | None = None
     turns = 0
     project: dict[str, Any] | None = None
     build_status: str | None = None
+    agent_names: dict[str, str] = {}
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://eval", timeout=300
@@ -149,6 +175,7 @@ async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
             r = await c.post("/api/auth/signup", json={"email": email, "password": PASSWORD})
             user_id = _ok(r)["id"]
             await _connect(app, user_id, case.connections)
+            agent_names = await _seed_agents(app, user_id, case.agents)
 
             project = _ok(await c.post("/api/projects", json={"prompt": case.prompt}))
             turns = 1
@@ -184,6 +211,7 @@ async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
             last_text=last_assistant_text(project),
             error=failure,
             build_status=build_status,
+            agent_names=agent_names,
         )
     except Exception as exc:  # noqa: BLE001 - one broken case must not stop the run
         cost = Decimal(0)

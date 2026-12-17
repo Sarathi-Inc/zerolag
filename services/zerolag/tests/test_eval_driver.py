@@ -242,3 +242,32 @@ async def test_prepare_database_resets_an_older_schema() -> None:
         async with admin.connect() as conn:
             await conn.execute(text(f'DROP DATABASE IF EXISTS "{RESET_DB}" WITH (FORCE)'))
         await admin.dispose()
+
+
+async def test_a_case_seeds_its_agents_as_the_owners(app) -> None:
+    from uuid import uuid4
+
+    from zerolag.accounts.models import User
+    from zerolag.evals.cases import SeedAgent
+    from zerolag.evals.driver import _seed_agents
+    from zerolag.handoffs.members import members_for
+
+    async with app.state.sessionmaker() as s:
+        user = User(email=f"{uuid4().hex}@example.com", password_hash="x")
+        s.add(user)
+        await s.commit()
+    names = await _seed_agents(
+        app, user.id, [SeedAgent(name="Copydesk", template="io", job="Writes one line.")]
+    )
+    assert list(names.values()) == ["Copydesk"]
+    async with app.state.sessionmaker() as s:
+        found = await members_for(s, user.id, None)
+    assert [(m.project_id, m.name, m.kind, m.ready, m.job) for m in found] == [
+        (next(iter(names)), "Copydesk", "agent", True, "Writes one line.")
+    ]
+    assert await _seed_agents(app, user.id, []) == {}
+    cases = load_cases(CASE_FILE)
+    by_id = {c.id: c for c in cases}
+    assert by_id["agent-team"].expect.team is True
+    assert by_id["team-reuses-existing"].expect.team_reuses == ["Copydesk"]
+    assert by_id["team-outside-declines"].expect.outcome == "decline"

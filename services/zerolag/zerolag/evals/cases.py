@@ -35,8 +35,23 @@ class Expect(_Strict):
     routine_kinds: list[Literal["schedule", "new_mail"]] = []
     # Whether the employee's plan names at least one knowledge base.
     knowledge_bases: bool | None = None
+    # Level 9 teams: whether the plan has a team, the seeded agents (by name) it must reuse,
+    # and the fewest new members it must add.
+    team: bool | None = None
+    team_reuses: list[str] = []
+    team_new_min: int | None = None
     max_turns: int = 5
     max_cost_usd: Decimal = Decimal("0.15")
+
+
+class SeedAgent(_Strict):
+    """An agent the eval user already has (built and, by default, deployed): what a team can
+    reuse. Chat and io agents only."""
+
+    name: str
+    template: Literal["chat", "io"]
+    job: str
+    deployed: bool = True
 
 
 class EvalCase(_Strict):
@@ -45,6 +60,8 @@ class EvalCase(_Strict):
     answers: list[str] = []
     # Apps the eval user has connected (active) before the conversation starts.
     connections: list[str] = []
+    # Agents the eval user already has before the conversation starts.
+    agents: list[SeedAgent] = []
     build: bool = False
     expect: Expect
 

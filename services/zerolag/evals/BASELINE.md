@@ -280,3 +280,22 @@ approvals and that the real message was delivered. In `two-members` Delegate ans
 research part with its own web tools and only asked Copydesk; the request now names Research
 desk, so the case tests the employee hand-off, not Delegate's choice to hand off. Re-run of the
 two fixed cases: **2/2, $0.18.** Whether Delegate hands off unprompted is not covered yet.
+
+## Teams from the builder (Level 9, plan 2, 2026-12-17)
+
+After the builder learned to plan teams (`list_agents`, `submit_member_plan`, a lead's `team`
+section; prompt and tools changed in batches A–B), Sonnet 5.5, plans only, `--no-cache`,
+42 cases, code at `9d744248` plus the eval changes of this commit. Results JSON:
+`evals/results/20261217T105015Z-anthropic-claude-sonnet-5-5.json` (git-ignored).
+
+**40/42 (95%), all declines pass, $2.26.** New cases: `agent-team` (was a decline; now a lead
+AI employee with 3 new members, $0.087), `team-reuses-existing` (a seeded io agent "Copydesk"
+is reused, $0.071) and `team-outside-declines` (a partner's agent over A2A declines, $0.038) all
+passed. Failures: `onboarding-guide` and `meeting-notes-json` each added `datetime_now`
+(expected no tools). `--rerun-failed` (`20261217T105047Z`, $0.04): `meeting-notes-json` passed,
+`onboarding-guide` failed again the same way. `onboarding-guide` is the known noisy case (it also
+failed in the previous entry, adding a tool); no single-agent case planned a team.
+
+Cost: $2.26 for 42 cases against $1.58 for 40 last time; the average case went from about
+$0.040 to $0.054, so the longer builder prompt and tool list (team section, two more tools)
+cost about a third more per turn, not only the two added cases.

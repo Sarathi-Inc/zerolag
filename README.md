@@ -406,8 +406,38 @@ depth, status, cost, a request preview, whether it waited on an approval), from 
 chain. The hand-off evals: `cd services/zerolag && uv run python -m zerolag.evals.handoffs`
 (real model calls, its own `zerolag_eval` database).
 
-Not yet: Studio screens for Can ask and the trace (plan 3), and the builder planning a team
-(plan 2).
+Not yet: Studio screens for Can ask and the trace (plan 3).
+
+#### Teams (Level 9, plan 2)
+
+Ask the builder for a team ("a researcher, a writer and a reviewer, with one coordinating") and
+it plans one: a **lead** AI employee whose plan has a `team` section, its members, and in plain
+words how they work together. The builder calls `list_agents` first and reuses the owner's own
+agents unchanged where they fit (AI employees, built chat or io agents; never task agents,
+another owner's or shared-in agents); each missing member is planned in full with
+`submit_member_plan` (chat, io or employee; never task, never a team of its own) and is a drafted
+project of the lead's (`team_lead_id`, `team_key`). At most 8 members, and at most 4 new ones per
+plan; member submits don't count toward the builder's tool-call limit. A single-agent request
+plans one agent, with no team.
+
+The plan view shows the team: each member, new or yours, and why; a new member's full plan
+opens under its row; the button reads **Approve team**. One approval covers the lead and every
+new member (collaborators can't approve a team, and a drafted member can't be approved on its
+own: its page points at the lead). It starts a **team build**: new chat and io members build one
+after another (built, not deployed), new AI employees start, and the lead starts last with its
+Can ask list set to every member. A member that fails stops the team build with a plain
+sentence; members already built stay, and Try again resumes at the one that failed (a restart
+mid-build marks it failed the same way). When it's ready the lead's conversation says so and
+names any member to deploy before the lead can ask it. A later change to the team plan builds
+only the new members. Team leads' jobs default to $3 per task (`TEAM_LEAD_USD`, never above the
+employees' maximum); Delegate stays at $1.
+
+Routes (owner only): `GET /api/projects/{id}/team-build` (`{status, steps, error}`, each step
+`{name, kind, action, status, error, agentId}`) and `POST /api/projects/{id}/team-build/retry`.
+`GET /api/projects/{id}` carries `team` (each member's name, template, whether it is new or
+ready, a new member's plan) and, on a drafted member, `teamLead`. Builder eval cases:
+`agent-team`, `team-reuses-existing` (a seeded agent, `agents:` in the case file) and
+`team-outside-declines`.
 
 ### Sharing an agent
 
