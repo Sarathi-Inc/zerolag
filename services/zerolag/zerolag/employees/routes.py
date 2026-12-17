@@ -50,6 +50,49 @@ class EnabledBody(BaseModel):
     enabled: StrictBool
 
 
+ASKED_PREFIX = "Asked by "
+
+
+def _caller_in_title(title: str | None) -> str | None:
+    """The caller's name as a hand-off thread's title gave it ("Asked by {caller}: …")."""
+    if not title or not title.startswith(ASKED_PREFIX) or ": " not in title:
+        return None
+    return title.removeprefix(ASKED_PREFIX).partition(": ")[0] or None
+
+
+def _handoff_title(title: str | None, caller: str) -> str:
+    """A hand-off thread's title without its "Asked by {caller}: " prefix."""
+    exact = f"{ASKED_PREFIX}{caller}: "
+    if title and title.startswith(exact):
+        return title.removeprefix(exact)
+    if not title or not title.startswith(ASKED_PREFIX) or ": " not in title:
+        return title or ""
+    return title.removeprefix(ASKED_PREFIX).partition(": ")[2]
+
+
+async def _asked_by(db: Any, owner_id: str, handoff_ids: list[str]) -> dict[str, tuple[str, str]]:
+    """Each hand-off's caller name and root job id."""
+    from zerolag.handoffs import members
+    from zerolag.handoffs.models import Handoff
+
+    if not handoff_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(Handoff.id, Handoff.caller_agent_id, Handoff.root_job_id).where(
+                Handoff.id.in_(set(handoff_ids)), Handoff.owner_id == owner_id
+            )
+        )
+    ).all()
+    names: dict[str, str] = {}
+    out = {}
+    for hid, caller, root in rows:
+        if caller not in names:
+            names[caller] = await members.name_of(db, owner_id, caller)
+        out[hid] = (names[caller], root)
+    return out
+
+
 def _iso(dt: datetime | None) -> str | None:
     return None if dt is None else dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -230,14 +273,24 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
                 AssistantThread.routine_id,
                 AssistantThread.title,
                 AssistantThread.outside,
+                AssistantThread.handoff,
             ).where(
                 AssistantThread.agent_id == employee.project_id,
                 AssistantThread.owner_id == owner.id,
-                or_(AssistantThread.routine_id.is_not(None), AssistantThread.outside),
+                or_(
+                    AssistantThread.routine_id.is_not(None),
+                    AssistantThread.outside,
+                    AssistantThread.handoff,
+                ),
             )
         )
     ).all()
-    by_thread = {tid: (rid, title, outside) for tid, rid, title, outside in run_threads}
+    # A hand-off thread is never an outside run, even when its chain started outside.
+    by_thread = {
+        tid: (rid, title, outside and not handoff)
+        for tid, rid, title, outside, handoff in run_threads
+    }
+    asked = {tid for tid, _rid, _title, _outside, handoff in run_threads if handoff}
     names = {r.id: r.name for r in rows}
     jobs_rows = (
         (
@@ -269,6 +322,9 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
         if outside_threads
         else {}
     )
+    asked_by = await _asked_by(
+        db, owner.id, [j.handoff_id for j in jobs_rows if j.thread_id in asked and j.handoff_id]
+    )
     runs = []
     for job in jobs_rows:
         routine_id, title, outside = by_thread[job.thread_id]
@@ -290,6 +346,12 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
         if outside:
             run["outside"] = True
             run["title"] = (title or "").removeprefix("From outside: ")
+        elif job.thread_id in asked:
+            caller, root_job_id = asked_by.get(job.handoff_id or "", (None, None))
+            caller = caller or _caller_in_title(title) or "An agent"
+            run["routine_name"] = f"Asked by {caller}"
+            run["title"] = _handoff_title(title, caller)
+            run["handoff"] = {"from": caller, "root_job_id": root_job_id or job.id}
         if job.error:
             run["error"] = job.error
         runs.append(run)
