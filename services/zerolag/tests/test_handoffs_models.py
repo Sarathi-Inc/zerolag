@@ -29,7 +29,7 @@ async def _world(db):
         kind="assistant",
         model="m",
         max_steps=5,
-        max_usd=Decimal("1"),
+        max_usd=Decimal(1),
         max_seconds=60,
         input_json="x",
     )
