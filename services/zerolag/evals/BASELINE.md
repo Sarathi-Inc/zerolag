@@ -260,3 +260,10 @@ agent" prompt section, added only for built agents), Sonnet 5.5, plans only, `--
 40 cases: **40/40 (100%), all declines pass, $1.57.** The eval driver only starts new agents, so
 the built-agent path is covered by the service tests (`test_change_turns.py`,
 `test_change_build.py`); this run shows nothing else regressed.
+
+## Level 10 added to Not yet (2026-12-17)
+
+After "Organisations, departments and sharing (Level 10)" joined the builder's Not yet list,
+Sonnet 5.5, plans only, 40 cases, code at `c3fbfdae`: **39/40 (98%), all declines pass, $1.58.**
+`onboarding-guide` failed once (the plan added `knowledge_search`, expected no tools); re-running
+only that case passed ($0.02). The same noisy case as before, so no regression.
