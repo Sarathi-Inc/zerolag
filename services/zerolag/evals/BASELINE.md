@@ -260,3 +260,10 @@ agent" prompt section, added only for built agents), Sonnet 5.5, plans only, `--
 40 cases: **40/40 (100%), all declines pass, $1.57.** The eval driver only starts new agents, so
 the built-agent path is covered by the service tests (`test_change_turns.py`,
 `test_change_build.py`); this run shows nothing else regressed.
+
+## Hand-offs (Level 9, plan 1)
+
+`python -m zerolag.evals.handoffs`, 5 cases (`evals/handoff_cases.yaml`): two-members,
+send-back, cycle-refused, budget-out, injection-ignored.
+
+Hand-off evals: not yet run live.

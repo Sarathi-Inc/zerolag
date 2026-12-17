@@ -24,7 +24,7 @@ For each level:
 | 6 | Memory agent | Built (2026-12-07) |
 | 7 | Learning agent (feedback, saved tests, versions, the improver) | Built (2026-12-10) |
 | 8 | Self-evolving agent (the loop, held to a release standard) | Built (2026-12-17) |
-| 9 | Multi-agent | **Next** |
+| 9 | Multi-agent | **Next**: plan 1 built (2026-12-17): hand-offs between the owner's own agents |
 
 ---
 

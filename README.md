@@ -370,6 +370,40 @@ that never went live lose their files and image after 7 days. The loop's own eva
 `cd services/zerolag && uv run python -m zerolag.evals.loop` (real model calls; see
 `services/zerolag/evals/BASELINE.md`).
 
+#### Hand-offs (Level 9, plan 1)
+
+Delegate and AI employees can hand part of a task to the owner's other agents: AI employees that
+are active, and deployed chat or io agents (never task agents, drafts, or anyone else's or
+shared-in agents). Each job gets one `ask_<name>` tool per member it may ask: Delegate may ask
+every member; an AI employee only those on its **Can ask** list (at most 8), which the owner
+sets. A hand-off to an AI employee is an ordinary job of that employee on its own hand-off
+thread, with its own apps, approvals and rules (its request is untrusted data, and memory saves
+wait for the owner); the caller waits for it, one hand-off at a time. A deployed agent is asked
+with one `POST /v1/runs` and answers at once. What comes back is untrusted data, never
+instructions; a member's question comes back to its caller. The caller can send an answer back
+with what to fix, at most twice.
+
+The chain rules: at most 3 hand-offs below the task, no agent twice in one chain, at most 10
+hand-offs per task (send-backs count), and one budget: every job in the chain, the task's own
+included, spends from the task's `max_usd`, and nothing new starts with less than $0.05 left.
+Hand-offs under an outside task use the outside caps. A hand-off waits `queued` while all 3 of
+the owner's running slots are taken, and a waiting job resumes only when a slot is free.
+Stopping a task (or its failing) stops everything under it, and pending approvals there expire;
+a sweep every minute ends hand-offs nobody waits on any more. Approval cards from a chain show
+it (`chain`: Delegate, then each agent down to the one asking). In Level 8, a Can ask list
+counts as reaching outside: a new version of that employee shadows first, and a learned rule
+naming a member always asks.
+
+Routes (session only, the owner's own agents): `GET`/`PUT /api/employees/{id}/can-ask`
+(`{"member_ids": [...]}`), `GET /api/employees/{id}/can-ask/options`, and
+`GET /api/handoffs/trace/{job_id}`: a task's root and every hand-off under it (who asked whom,
+depth, status, cost, a request preview, whether it waited on an approval), from any job in the
+chain. The hand-off evals: `cd services/zerolag && uv run python -m zerolag.evals.handoffs`
+(real model calls, its own `zerolag_eval` database).
+
+Not yet: Studio screens for Can ask and the trace (plan 3), and the builder planning a team
+(plan 2).
+
 ### Sharing an agent
 
 An owner can share an agent or an AI employee with up to 10 collaborators. Open the agent, click
