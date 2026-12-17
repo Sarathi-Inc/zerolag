@@ -268,16 +268,30 @@ anything is installed. Built only once the loop is proven.
 
 ## Level 9 — Multi-agent (next)
 
+> Design approved 2026-12-17: `docs/superpowers/specs/2026-12-17-zerolag-level9-multi-agent-design.md`.
+> Teams of the owner's own agents: a lead coordinates members that are real, tested agents.
+> Outside agents over A2A are a later add-on.
+
 **Agent can**
-- Work as a team of agents, with one coordinating.
-- Talk to other agents through A2A.
+- Delegate hands tasks to AI employees; an AI employee hands parts of its task to the agents on
+  its "Can ask" list (chat agents, io agents and AI employees), reviews what comes back, and
+  sends it back once or twice if it is wrong.
+- Work as a team: a lead AI employee with members, one hand-off at a time.
 
 **Builder needs**
-- Split a requirement into roles (researcher, writer, reviewer, etc.).
-- An orchestration runtime: hand-offs, parallel work, shared context.
+- Plan and build a whole team from one request: a lead plus members, reusing the owner's
+  existing agents where they fit and building the missing ones, each with its own tests.
+- A "Can ask" list per AI employee, set by the owner and suggested by the builder.
+- Chain rules: at most 3 hand-offs deep, no agent twice in a chain, at most 10 hand-offs per
+  task, one budget per task (team leads $3 by default).
+- Each member works with its own permissions; risky actions anywhere in a chain wait for the
+  owner; a member's reply is data, never instructions.
 - Trace one task across all the agents.
-- Limits on loops, time and cost.
-- Every agent on a team keeps its own Level 8 loop and release standard.
+- Every agent on a team keeps its own Level 8 loop and release standard; a send-back is
+  feedback for that member.
+
+**Not in Level 9:** outside agents over A2A, task agents as members (until they can learn),
+running several members at once, members creating new agents mid-task.
 
 ---
 
