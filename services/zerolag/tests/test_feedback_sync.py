@@ -123,7 +123,7 @@ def fleet(monkeypatch):
         fake.memories.append((path, body))
         return httpx.Response(fake.memory_status)
 
-    monkeypatch.setattr(activity, "_deployed", deployed)
+    monkeypatch.setattr(activity, "deployed_source", deployed)
     monkeypatch.setattr(activity, "_read", read)
     monkeypatch.setattr(agents, "call_agent", call)
     return agents_by_pid

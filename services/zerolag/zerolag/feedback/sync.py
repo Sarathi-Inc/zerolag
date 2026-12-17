@@ -236,7 +236,7 @@ async def sync_project(app: Any, project_id: str) -> int:
         row = await db.get(FeedbackSync, project_id)
         cursor = row.cursor if row else None
         await db.commit()  # no connection held while the agent answers
-    src = await activity._deployed(app, project_id)
+    src = await activity.deployed_source(app, project_id)
     if src is None:
         return 0
     feed = await _read_feed(app, src, cursor)
@@ -363,7 +363,7 @@ async def save_preference(app: Any, db: AsyncSession, item: FeedbackItem) -> Non
     project_id, item_id = item.project_id, item.id
     fid, status, note = item.agent_feedback_id, item.status, item.status_note
     await db.commit()  # no connection held while the agent answers
-    src = await activity._deployed(app, project_id)
+    src = await activity.deployed_source(app, project_id)
     if src is None:
         raise HTTPException(status_code=409, detail=NOT_RUNNING)
     try:

@@ -345,7 +345,7 @@ async def test_feedback_item_is_visible_immediately(app, monkeypatch):
         return 200, run
 
     monkeypatch.setattr(activity, "_test_session", session)
-    monkeypatch.setattr(activity, "_deployed", none)
+    monkeypatch.setattr(activity, "deployed_source", none)
     monkeypatch.setattr(activity, "_read", read)
     probed = ProbeOnResponse(app)
     c = await _signed_up(probed)

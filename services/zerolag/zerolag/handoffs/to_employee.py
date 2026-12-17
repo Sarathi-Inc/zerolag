@@ -110,7 +110,7 @@ def _wait_seconds(settings: Any) -> float:
     return routine_limits(None, settings).max_seconds + settings.approval_ttl_hours * 3600
 
 
-async def _caller_seq(db: Any, job_id: str) -> int:
+async def caller_seq(db: Any, job_id: str) -> int:
     """The caller's tool step running now (one tool call runs at a time per job)."""
     seq = await db.scalar(
         select(AssistantStep.seq)
@@ -156,7 +156,7 @@ async def start(
             owner_id=ctx.owner_id,
             root_job_id=pos.root_job_id,
             caller_job_id=ctx.job_id,
-            caller_seq=await _caller_seq(db, ctx.job_id),
+            caller_seq=await caller_seq(db, ctx.job_id),
             caller_agent_id=ctx.agent_id,
             callee_project_id=member.project_id,
             callee_kind="employee",
