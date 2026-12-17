@@ -48,6 +48,13 @@ async def _create(app, owner: str, **over):
 
 def test_normalise_adds_read_and_orders():
     assert permissions.normalise(["deploy", "use"]) == ["read", "use", "deploy"]
+    assert permissions.normalise(["read:sensitive"]) == ["read", "read:sensitive"]
+
+
+def test_use_and_delegate_dont_imply_read():
+    assert permissions.normalise(["use"]) == ["use"]
+    assert permissions.normalise(["delegate"]) == ["delegate"]
+    assert permissions.normalise(["delegate", "use"]) == ["use", "delegate"]
 
 
 @pytest.mark.parametrize("bad", [["owner"], [], ["approve"]])
@@ -74,7 +81,7 @@ async def test_create_checks_reach_and_cap(app):
             await _create(app, owner, daily_cap_usd=bad)
         assert e.value.sentence == tokens.BAD_CAP
     token = await _create(app, owner, project_ids=[mine.project_id])
-    assert token.permissions == ["read", "use"] and token.daily_cap_usd == Decimal("10.00")
+    assert token.permissions == ["use"] and token.daily_cap_usd == Decimal("10.00")
 
 
 async def test_reachable_follows_projects(app):

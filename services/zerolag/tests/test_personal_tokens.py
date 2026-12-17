@@ -90,7 +90,7 @@ def _parse(s: str) -> datetime:
 async def _make(app, owner_id: str, **over) -> tuple[PersonalToken, str]:
     args = {
         "name": "Laptop",
-        "permissions": ["use"],
+        "permissions": ["read", "use"],  # `use` alone no longer implies `read`
         "all_agents": True,
         "project_ids": [],
         "daily_cap_usd": Decimal("10.00"),
@@ -121,7 +121,7 @@ async def test_a_token_is_shown_once_stored_hashed_and_expires(app, owner):
     made = body["token"]
     assert made["id"].startswith("ptk")
     assert made["name"] == "Claude Code"
-    assert made["all_agents"] is True and made["permissions"] == ["read", "use"]
+    assert made["all_agents"] is True and made["permissions"] == ["use"]
     expires = _parse(made["expires_at"])
     assert abs(expires - (datetime.now(UTC) + timedelta(days=90))) < timedelta(minutes=1)
     async with app.state.sessionmaker() as db:
@@ -140,7 +140,7 @@ async def test_a_token_is_shown_once_stored_hashed_and_expires(app, owner):
     assert r.status_code == 201, r.text
     expires = _parse(r.json()["token"]["expires_at"])
     assert abs(expires - (datetime.now(UTC) + timedelta(days=30))) < timedelta(minutes=1)
-    assert r.json()["token"]["permissions"] == ["read", "use", "delegate"]
+    assert r.json()["token"]["permissions"] == ["use", "delegate"]
     when = _iso_in(200)
     r = await c.post(URL, json={**_body(), "expires_at": when})
     assert r.status_code == 201, r.text
