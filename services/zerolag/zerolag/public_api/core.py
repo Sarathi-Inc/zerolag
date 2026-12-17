@@ -11,6 +11,7 @@ holds nothing of the error. Every answer has the public security and no-store he
 A path or method that isn't a declared call is a 404 (`catch_all_router`, included last).
 """
 
+import contextlib
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
@@ -155,8 +156,15 @@ async def _run(
             await _record(app, request, token, call.name, "failed", 500)
             return routes._error(500, FAILED)
         project_id = getattr(request.state, STATE_PROJECT, None)
-        await audit.record(db, token, call.name, "done", answer.status_code, project_id)
-        await db.commit()  # the handler's writes and the event, before the answer
+        try:
+            await audit.record(db, token, call.name, "done", answer.status_code, project_id)
+            await db.commit()  # the handler's writes and the event, before the answer
+        except Exception:
+            # no event, no answer: the call failed as a whole (its writes rolled back)
+            log.exception("/v1 call %s could not be recorded", call.name)
+            with contextlib.suppress(Exception):
+                await db.rollback()
+            return routes._error(500, FAILED)
         return answer
 
 

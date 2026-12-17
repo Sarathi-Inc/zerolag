@@ -186,6 +186,7 @@ async def test_me_shows_reach_and_spend(app, client):
         "reach",
         "daily_cap_usd",
         "spent_today_usd",
+        "left_today_usd",
         "confirm_risky",
         "expires_at",
     }
@@ -194,9 +195,27 @@ async def test_me_shows_reach_and_spend(app, client):
     assert body["reach"] == {"all": False, "agents": [{"id": one, "name": "Inbox sorter"}]}
     assert body["daily_cap_usd"] == "4.50"
     assert Decimal(body["spent_today_usd"]) == Decimal("0.25")
+    assert body["left_today_usd"] == "4.25"
     assert body["confirm_risky"] is True
     assert body["expires_at"].endswith("Z")
     _assert_public_headers(r)
+
+
+async def test_me_shows_the_cap_that_applies(app, client):
+    """The owner's cap is lower than the token's: that one applies, and what is left never
+    goes below zero."""
+    owner_id, _ = await _owner(app)
+    token, plain = await _make(app, owner_id, daily_cap_usd=Decimal("10.00"))
+    async with app.state.sessionmaker() as db:
+        await db.execute(update(User).where(User.id == owner_id).values(daily_cap_usd=2))
+        _, mt = await model_tokens.issue_token(
+            db, owner_id, "assistant_outside", "t", agent_id="agt_1", personal_token_id=token.id
+        )
+        db.add(_event(owner_id, mt.id, datetime.now(UTC), "2.5"))
+        await db.commit()
+    body = (await client.get("/v1/me", headers=_auth(plain))).json()
+    assert (body["daily_cap_usd"], body["left_today_usd"]) == ("2.00", "0.00")
+    assert Decimal(body["spent_today_usd"]) == Decimal("2.5")
 
 
 async def test_capabilities_match_studio(app, client):
@@ -241,6 +260,30 @@ async def test_a_failing_call_is_500_sentence_and_failed(app, client, monkeypatc
     _assert_public_headers(r)
     [event] = await _events(app, token.id)
     assert (event.call, event.outcome, event.status) == ("capabilities", "failed", 500)
+
+
+async def test_an_audit_write_failing_is_the_500_sentence(app, client, monkeypatch):
+    """The call worked but its event couldn't be written: the caller gets the sentence with
+    the public headers, never a bare error."""
+    from zerolag.outside import audit
+
+    owner_id, _ = await _owner(app)
+    _token, plain = await _make(app, owner_id)
+    real = audit.record
+
+    async def broken(db, token, call, outcome, *a, **k):
+        if outcome == "done":
+            raise RuntimeError("secret internals")
+        return await real(db, token, call, outcome, *a, **k)
+
+    monkeypatch.setattr(audit, "record", broken)
+    r = await client.get("/v1/me", headers=_auth(plain))
+    assert (r.status_code, r.json()) == (
+        500,
+        {"detail": "Something went wrong. Try again in a minute."},
+    )
+    assert "secret" not in r.text
+    _assert_public_headers(r)
 
 
 async def test_security_headers_on_v1(app, client):

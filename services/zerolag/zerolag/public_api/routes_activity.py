@@ -175,7 +175,7 @@ async def list_approvals_view(ctx: Ctx) -> dict[str, Any]:
             {
                 "id": a.id,
                 "agent": {"id": a.agent_id, "name": approval_routes._agent_name(a, names)},
-                "title": a.summary,
+                "title": views.untrusted(a.summary),  # the agent wrote it
                 "status": a.status,
                 "at": approval_routes._iso(a.created_at),
             }

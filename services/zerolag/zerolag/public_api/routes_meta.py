@@ -2,6 +2,7 @@
 build, as `GET /api/capabilities` says). Every live token may ask both."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -12,7 +13,7 @@ from zerolag.builder.routes import UNTITLED
 from zerolag.employees.names import join_shown_name, shown_name
 from zerolag.outside import tokens
 from zerolag.outside.token_routes import _iso
-from zerolag.proxy.limits import token_spent_today
+from zerolag.proxy.limits import effective_cap, token_spent_today
 from zerolag.public_api.core import ANY, Ctx, call
 
 
@@ -33,6 +34,8 @@ async def me_view(ctx: Ctx) -> dict[str, Any]:
         )
         names = {pid: name for pid, name in found.all() if name}
     spent = await token_spent_today(ctx.db, token.id, datetime.now(UTC), ctx.owner.timezone)
+    # the cap that applies: the token's, never above the owner's (as the gateway counts it)
+    cap = min(token.daily_cap_usd, effective_cap(ctx.owner, ctx.request.app.state.settings))
     return {
         "name": token.name,
         "permissions": list(token.permissions or []),
@@ -40,8 +43,9 @@ async def me_view(ctx: Ctx) -> dict[str, Any]:
             "all": token.all_agents,
             "agents": [{"id": pid, "name": names.get(pid) or UNTITLED} for pid in ids],
         },
-        "daily_cap_usd": str(token.daily_cap_usd),
+        "daily_cap_usd": f"{cap:.2f}",
         "spent_today_usd": str(spent),
+        "left_today_usd": f"{max(cap - spent, Decimal(0)):.2f}",
         "confirm_risky": token.confirm_risky,
         "expires_at": _iso(token.expires_at),
     }

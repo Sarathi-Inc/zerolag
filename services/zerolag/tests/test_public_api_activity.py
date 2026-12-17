@@ -200,7 +200,8 @@ async def test_list_approvals(app, client):
     async with app.state.sessionmaker() as s:
         title = (await s.get(Project, pid)).title
     assert row["id"] == mine.id and row["agent"] == {"id": pid, "name": title}
-    assert (row["title"], row["status"]) == ("Send mail", "pending")
+    assert row["title"] == {"untrusted": True, "data": "Send mail"}  # the agent wrote it
+    assert row["status"] == "pending"
     assert "a@b.co" not in r.text and SEND not in r.text  # never the action's arguments
     # Delegate's only with the delegate permission
     _t, plain2 = await _make_token(app, oid, permissions=["read", "delegate"])
