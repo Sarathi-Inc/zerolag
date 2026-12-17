@@ -2,7 +2,7 @@
 
 Thanks for helping. Zerolag is a coding agent that builds AI agents as code and deploys them.
 This guide covers how to set up, what to check before you open a pull request, and the few
-rules every change has to follow. `README.md` explains how the system works end to end.
+rules every change has to follow. `README.md` and `docs/guide.md` explain how the system works end to end.
 
 ## Before you start
 
@@ -27,7 +27,7 @@ uv sync
 ```
 
 To run the whole app: `docker compose -p zerolag up -d --build`, then open
-http://localhost:3000. See "Develop" in `README.md` for running the API from source.
+http://localhost:3000. See `docs/develop.md` for running the API from source.
 
 Never commit `.env` or any key. `.env` is git-ignored; `.env.example` is the template.
 

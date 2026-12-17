@@ -42,5 +42,5 @@ another one.
 The Studio can answer on several domains (Coolify's domain field takes a comma-separated list).
 Sign-in cookies belong to one domain, so set `ZEROLAG_STUDIO_BASE_URL` to the one people use.
 
-To invite someone, use Settings, Admin in the Studio (see "Admins, invites and limits" in the
-README); no restart needed.
+To invite someone, use Settings, Admin in the Studio (see "Admins, invites and limits" in
+[docs/guide.md](guide.md#admins-invites-and-limits)); no restart needed.

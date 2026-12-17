@@ -16,8 +16,8 @@ public data", "Calculate exactly", "Know today's date and time zones"; `lib/data
 
 After you approve a plan, the draft page shows the real build: six stages, each test case's
 result as it lands, then **Ready** (open the agent, whose overview lists the case results) or
-**Needs attention** with the failing cases and **Try again**. See "How a build works" in the
-[root README](../../README.md).
+**Needs attention** with the failing cases and **Try again**. See "How a build works" in
+[docs/guide.md](../../docs/guide.md#how-a-build-works).
 
 ## Commands
 
