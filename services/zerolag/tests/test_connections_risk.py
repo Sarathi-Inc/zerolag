@@ -1,7 +1,7 @@
 import pytest
 
 from zerolag.connections.provider import ActionInfo
-from zerolag.connections.risk import classify
+from zerolag.connections.risk import call_risk, classify
 
 
 def a(name: str, hint: str | None = None) -> ActionInfo:
@@ -93,3 +93,21 @@ def test_multi_tag_hint_and_name_veto():
     assert classify("x", multi) == "read"
     veto = ActionInfo(name="X_GET_AND_DELETE", description="", risk_hint="readOnlyHint")
     assert classify("x", veto) == "delete"
+
+
+SQL = "SUPABASE_BETA_RUN_SQL_QUERY"
+
+
+def test_call_risk_read_only_sql_is_read():
+    assert call_risk("supabase", SQL, "delete", {"ref": "p", "query": "select 1"}) == "read"
+
+
+@pytest.mark.parametrize(
+    "args", [{"query": "delete from t"}, {}, {"query": None}, {"q": "select 1"}]
+)
+def test_call_risk_other_sql_keeps_the_actions_risk(args):
+    assert call_risk("supabase", SQL, "delete", args) == "delete"
+
+
+def test_call_risk_only_for_listed_sql_actions():
+    assert call_risk("gmail", "GMAIL_SEND_EMAIL", "send", {"query": "select 1"}) == "send"

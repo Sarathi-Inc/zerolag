@@ -7,12 +7,13 @@ When a name matches several levels, the stronger one wins.
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 
 from zerolag.config import REPO_ROOT
 from zerolag.connections.provider import ActionInfo
+from zerolag.connections.sql_risk import read_only_sql
 
 Risk = Literal["read", "write", "send", "delete", "pay"]
 
@@ -42,6 +43,17 @@ def _load_overrides(path: Path) -> dict[str, Risk]:
         return {}
     raw = data.get("overrides") or {}
     return {str(k): v for k, v in raw.items() if v in _LEVELS}
+
+
+@lru_cache(maxsize=4)
+def _load_sql_actions(path: Path) -> dict[str, str]:
+    """Each SQL action's name and the argument that holds its query."""
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    raw = data.get("sql_actions") or {}
+    return {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
 
 
 def _one_hint(h: str) -> Risk | None:
@@ -80,3 +92,14 @@ def classify(app: str, action: ActionInfo, overrides_path: Path | None = None) -
     # The stronger of hint and name wins, so a name that implies delete/send/pay
     # vetoes a "read" hint.
     return min(found, key=_RANK.index) if found else "write"
+
+
+def call_risk(
+    app: str, action: str, risk: Risk, args: dict[str, Any], overrides_path: Path | None = None
+) -> Risk:
+    """The risk of one call: a listed SQL action whose query is clearly read-only is a read;
+    every other call keeps the action's own risk."""
+    arg = _load_sql_actions(overrides_path or RISK_CONFIG).get(action)
+    if arg is not None and isinstance(args, dict) and read_only_sql(args.get(arg)):
+        return "read"
+    return risk

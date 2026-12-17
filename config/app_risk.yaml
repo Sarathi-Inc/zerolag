@@ -57,3 +57,9 @@ overrides:
   STRIPE_RETRIEVE_CHARGE: read
   STRIPE_LIST_PAYMENT_INTENTS: read
   STRIPE_RETRIEVE_PAYMENT_INTENT: read
+
+# SQL actions: the argument that holds the query. A call whose query is clearly read-only
+# (one SELECT/WITH, no writes, only common pure functions) runs as a read; any other call
+# keeps the action's own risk (connections/sql_risk.py).
+sql_actions:
+  SUPABASE_BETA_RUN_SQL_QUERY: query
