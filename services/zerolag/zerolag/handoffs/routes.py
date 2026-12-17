@@ -1,4 +1,5 @@
-"""/api/employees/{project_id}/can-ask: the owner's list of agents an AI employee may ask.
+"""/api/employees/{project_id}/can-ask: the owner's list of agents an AI employee may ask;
+/api/handoffs/trace/{job_id}: the hand-offs of a task.
 
 Session only; another owner's employee, or one only shared in, is "not found". Writes are
 committed before the response is sent.
@@ -6,18 +7,23 @@ committed before the response is sent.
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant.routes import session_only
-from zerolag.handoffs import members
+from zerolag.handoffs import members, trace
 from zerolag.handoffs.members import CanAskError, Member
 from zerolag.http import require_json
 
 router = APIRouter(
     prefix="/api/employees/{project_id}/can-ask",
+    tags=["handoffs"],
+    dependencies=[Depends(session_only), Depends(require_json)],
+)
+trace_router = APIRouter(
+    prefix="/api/handoffs",
     tags=["handoffs"],
     dependencies=[Depends(session_only), Depends(require_json)],
 )
@@ -67,3 +73,12 @@ async def get_options(project_id: str, db: Db, owner: Owner) -> dict[str, Any]:
     except CanAskError as e:
         raise _refuse(e) from None
     return {"members": [_member(m) for m in found]}
+
+
+@trace_router.get("/trace/{job_id}")
+async def get_trace(job_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    """The task's root and every hand-off under it; any job of the chain may be given."""
+    found = await trace.trace(db, owner.id, job_id, settings=request.app.state.settings)
+    if found is None:
+        raise HTTPException(status_code=404, detail=trace.NOT_FOUND)
+    return found

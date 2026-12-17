@@ -74,9 +74,19 @@ SHADOW_FAILED_BODY = (
 )
 
 
-def reaches_outside(plan: EmployeePlan) -> bool:
-    """True when the plan grants any app: a new version shadows before it acts."""
-    return bool(plan.apps)
+async def reaches_outside(db: AsyncSession, plan: EmployeePlan, employee_project_id: str) -> bool:
+    """True when the plan grants any app, or the employee may hand work to others (any Can ask
+    row: they act with their own apps): a new version shadows before it acts."""
+    from zerolag.handoffs.models import CanAsk
+
+    if plan.apps:
+        return True
+    listed = await db.scalar(
+        select(CanAsk.member_project_id)
+        .where(CanAsk.employee_project_id == employee_project_id)
+        .limit(1)
+    )
+    return listed is not None
 
 
 def in_use(app: Any) -> bool:
@@ -109,7 +119,7 @@ async def release(
         improvement_id=improvement_id,
         gate_passed=gate_passed,
     )
-    if reaches_outside(plan):
+    if await reaches_outside(db, plan, project.id):
         project.current_version_id = previous.id  # its jobs keep using the previous version
         watch.stage, watch.state = "shadow", {"shadow": []}
         db.add(watch)

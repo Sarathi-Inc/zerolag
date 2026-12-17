@@ -491,3 +491,31 @@ def test_ready_to_release_needs_three_ratings_checked_on_this_card():
     assert REAL_READY(card(3)) is True
     assert REAL_READY(card(2)) is False  # one rating's score couldn't be read
     assert REAL_READY(None) is False
+
+
+async def test_rule_naming_member_is_outside_for_decide(app):
+    """Level 9: a rule naming one of the employee's Can ask members reaches outside."""
+    from test_handoffs_members import _employee as _member
+    from test_handoffs_members import _user
+    from test_handoffs_trace import rename
+
+    from zerolag.handoffs import members
+
+    async with app.state.sessionmaker() as s:
+        owner = await _user(s)
+        emp = await _member(s, owner, "Sales")
+        desk = await _member(s, owner, "Desk")
+        await rename(s, desk, "Research Desk")
+        base = await versions_store.current_version(s, emp)
+        await s.commit()
+        row = Improvement(
+            project_id=emp,
+            owner_id=owner.id,
+            base_version_id=base.id,
+            old_rules="- Be kind.",
+            new_rules="- Be kind.\n- Check the numbers with the research desk first.",
+        )
+        assert await decide.ask_reason(s, row, None) is None  # not on its list
+        await members.set_can_ask(s, owner.id, emp, [desk])
+        await s.flush()
+        assert await decide.ask_reason(s, row, None) == decide.OUTSIDE

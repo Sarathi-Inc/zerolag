@@ -116,7 +116,10 @@ def _failed(card: dict[str, Any] | None, row: Improvement) -> list[str]:
 
 
 async def _app_names(db: AsyncSession, row: Improvement) -> list[str]:
-    """The apps an AI employee is granted (its base version's plan); none for a built agent."""
+    """What an AI employee reaches outside itself, lowercased: the apps it is granted (its
+    base version's plan) and the agents on its Can ask list; none for a built agent."""
+    from zerolag.handoffs import members
+
     base = await db.get(AgentVersion, row.base_version_id)
     if base is None or base.build_id is not None or base.prd_version is None:
         return []
@@ -127,6 +130,8 @@ async def _app_names(db: AsyncSession, row: Improvement) -> list[str]:
     names = []
     for grant in plan.apps:
         names += [grant.app, grant.app.replace("_", " ")]
+    for member in await members.members_for(db, row.owner_id, row.project_id):
+        names.append(" ".join(member.name.lower().split()))
     return [n for n in names if n]
 
 

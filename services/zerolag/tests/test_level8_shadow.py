@@ -517,3 +517,28 @@ async def test_replacing_a_shadow_watch_returns_its_feedback(app, monkeypatch):
         item = await s.get(FeedbackItem, items[0])
     assert (item.status, item.version_number) == ("reverted", 2)
     await c.aclose()
+
+
+async def test_can_ask_counts_as_reach_for_shadow(app, monkeypatch):
+    """Level 9: an employee with no apps but a Can ask list reaches outside (its members act
+    with their own apps), so a new version shadows first."""
+    from test_handoffs_members import _employee as _member
+
+    from zerolag.accounts.models import User
+    from zerolag.employees.plan import EmployeePlan
+    from zerolag.handoffs import members
+
+    plan = _plan(apps=[], routines=[])
+    c, oid, employee, body = await _setup(app, monkeypatch, plan)
+    pid = employee.project_id
+    parsed = EmployeePlan.model_validate(plan)
+    async with app.state.sessionmaker() as s:
+        assert not await shadow.reaches_outside(s, parsed, pid)
+        helper = await _member(s, await s.get(User, oid), "Helper")
+        await members.set_can_ask(s, oid, pid, [helper])
+        await s.commit()
+        assert await shadow.reaches_outside(s, parsed, pid)
+    out = await _approve(c, pid, body)
+    assert out["notice"] == "v2 will try the next 3 jobs alongside v1 first."
+    assert (await _watch(app, pid)).stage == "shadow"
+    await c.aclose()

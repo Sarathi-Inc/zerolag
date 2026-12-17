@@ -33,6 +33,7 @@ from zerolag.feedback.routes import router as feedback_router
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
 from zerolag.handoffs.routes import router as handoffs_router
+from zerolag.handoffs.routes import trace_router as handoff_trace_router
 from zerolag.home.routes import router as home_router
 from zerolag.improve import run as improve_run
 from zerolag.improve.routes import router as improve_router
@@ -283,6 +284,7 @@ def create_app(
     app.include_router(employees_router)
     app.include_router(outside_owner_router)
     app.include_router(handoffs_router)
+    app.include_router(handoff_trace_router)
     app.include_router(personal_tokens_router)
     app.include_router(memory_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns

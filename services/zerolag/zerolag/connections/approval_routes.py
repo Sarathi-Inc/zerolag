@@ -123,6 +123,13 @@ async def _sources(db: AsyncSession, approvals_: list[Approval]) -> dict[str, st
     return {aid: FROM_OUTSIDE + name for aid, name in rows.all() if aid and name}
 
 
+async def _chains(db: AsyncSession, owner_id: str, approvals_: list[Approval]) -> dict:
+    """The chains of the hand-offs that asked for these approvals: hand-off id -> names."""
+    from zerolag.handoffs.trace import chain_names
+
+    return await chain_names(db, owner_id, [a.handoff_id for a in approvals_ if a.handoff_id])
+
+
 async def _requesters(db: AsyncSession, approvals_: list[Approval]) -> dict[str, str]:
     """The collaborators whose tests asked for these approvals: user id -> email, one query."""
     ids = {a.requested_by for a in approvals_ if a.requested_by}
@@ -176,6 +183,7 @@ def _dto(
     detail: bool = False,
     sources: dict[str, str] | None = None,
     requesters: dict[str, str] | None = None,
+    chains: dict[str, list[str]] | None = None,
 ) -> dict:
     counts: dict[str, int] = {}
     for i in a.items:
@@ -197,6 +205,8 @@ def _dto(
         "source": (sources or {}).get(a.id),
         # The collaborator who was testing when this was asked (null: the owner's own).
         "requestedByEmail": (requesters or {}).get(a.requested_by) if a.requested_by else None,
+        # Names from the task's root to the agent asking, when a hand-off asked (else null).
+        "chain": (chains or {}).get(a.handoff_id) if a.handoff_id else None,
     }
 
 
@@ -233,9 +243,18 @@ async def list_approvals(
     settings = request.app.state.settings
     sources = await _sources(db, rows)
     requesters = await _requesters(db, rows)
+    chains = await _chains(db, user.id, rows)
     return {
         "approvals": [
-            _dto(a, names, remembering, settings, sources=sources, requesters=requesters)
+            _dto(
+                a,
+                names,
+                remembering,
+                settings,
+                sources=sources,
+                requesters=requesters,
+                chains=chains,
+            )
             for a in rows
         ]
     }
@@ -275,6 +294,7 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
         detail=True,
         sources=sources,
         requesters=await _requesters(db, [a]),
+        chains=await _chains(db, user.id, [a]),
     )
 
 
@@ -376,6 +396,7 @@ async def decide(
         settings,
         sources=await _sources(db, [a]),
         requesters=await _requesters(db, [a]),
+        chains=await _chains(db, user.id, [a]),
     )
     if a.status in RUNNABLE:
         # The session commits (and closes) before the response, so the runner sees the decision.
