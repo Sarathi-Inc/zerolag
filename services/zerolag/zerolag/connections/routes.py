@@ -5,6 +5,7 @@ Everything is scoped to the signed-in owner; another owner's connection is a 404
 are never returned (`has_secret` says whether one is stored). Errors are plain sentences.
 """
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -40,6 +41,7 @@ NOT_IN_CATALOGUE = "That app isn't in the catalogue."
 NOT_SET_UP = "App connections aren't set up on this Zerolag."
 PAGE_SIZE = 24
 MAX_PAGE_SIZE = 60
+LOGO_WAIT_SECONDS = 3.0
 
 
 class ComposioConnect(BaseModel):
@@ -130,13 +132,38 @@ async def _used_by(scope: OwnerScope) -> dict[str, list[dict]]:
     return out
 
 
+async def _logos(request: Request, scope: OwnerScope, rows: list[Connection]) -> dict[str, str]:
+    """Each connected app's logo, keyed by slug, from the (cached) catalogue. Only cosmetic:
+    a slow or failed catalogue gives no logos, never a failed list. The catalogue load keeps
+    going after the wait, so the next list has them."""
+    provider = _composio(request)
+    if provider is None or not any(c.provider == "composio" for c in rows):
+        return {}
+    load = asyncio.ensure_future(provider.list_apps(scope.owner_id, "", 100_000))
+    load.add_done_callback(lambda t: t.cancelled() or t.exception())
+    try:
+        apps = await asyncio.wait_for(asyncio.shield(load), LOGO_WAIT_SECONDS)
+    except Exception:  # logos are optional
+        log.info("connection logos skipped", exc_info=True)
+        return {}
+    return {a.slug: a.logo_url for a in apps if a.logo_url}
+
+
 @router.get("")
 async def list_connections(request: Request, scope: Scope) -> dict:
     rows = await scope.list(Connection, order_by=Connection.created_at.desc())
     used_by = await _used_by(scope) if rows else {}
+    logos = await _logos(request, scope, list(rows))
     return {
         "configured": _composio(request) is not None,
-        "connections": [{**_dto(c), "used_by": used_by.get(c.app, [])} for c in rows],
+        "connections": [
+            {
+                **_dto(c),
+                "used_by": used_by.get(c.app, []),
+                "logo_url": logos.get(c.app) if c.provider == "composio" else None,
+            }
+            for c in rows
+        ],
     }
 
 

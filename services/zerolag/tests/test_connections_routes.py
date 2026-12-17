@@ -25,7 +25,7 @@ JSON = {"Content-Type": "application/json"}
 def fake(app) -> FakeProvider:
     f = FakeProvider()
     f.apps = [AppInfo(f"app{i:02}", f"App {i:02}") for i in range(30)] + [
-        AppInfo("gmail", "Gmail", categories=["email"])
+        AppInfo("gmail", "Gmail", logo_url="https://logos.example/gmail.svg", categories=["email"])
     ]
     app.state.connection_providers = {"composio": f}
     return f
@@ -432,7 +432,26 @@ async def test_list_names_the_agents_that_use_each_app(app, fake):
             {"agent_id": mine_id, "name": "Chat title"},
         ]
         assert rows["app01"]["used_by"] == []
+        assert rows["gmail"]["logo_url"] == "https://logos.example/gmail.svg"
+        assert rows["app01"]["logo_url"] is None
         assert (await b.get("/api/connections")).json()["connections"] == []
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_list_still_answers_when_the_catalogue_fails(app, fake, monkeypatch):
+    """Logos are cosmetic: a catalogue error leaves them out instead of failing the list."""
+    a = await _user(app, "a@example.com")
+    try:
+        await a.post("/api/connections/composio", json={"app": "gmail"})
+
+        async def broken(*_args, **_kw):
+            raise ComposioError("down")
+
+        monkeypatch.setattr(fake, "list_apps", broken)
+        r = await a.get("/api/connections")
+        assert r.status_code == 200
+        assert r.json()["connections"][0]["logo_url"] is None
+    finally:
+        await a.aclose()

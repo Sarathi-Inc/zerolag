@@ -16,6 +16,8 @@ export interface Connection {
   created_at: string | null;
   /** The owner's agents allowed to use this app (only on the list; absent on older APIs). */
   used_by?: AgentRef[];
+  /** The app's logo, for catalogue apps (only on the list; null when unknown). */
+  logo_url?: string | null;
 }
 
 export interface AgentRef {

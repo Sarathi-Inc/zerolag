@@ -252,7 +252,7 @@ function AccountRow({ c, busy, onDisconnect }: { c: Connection; busy: boolean; o
   const chip = statusChip(c.status);
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-      <Logo name={c.label} url={null} />
+      <Logo name={c.label} url={c.logo_url ?? null} />
       <span className="min-w-0 flex-1 basis-40">
         <span className="block truncate text-[15px] font-medium text-text">{c.label}</span>
         <span className="block truncate font-mono text-[13px] text-muted">
