@@ -4,29 +4,37 @@ import { useEffect, useState } from "react";
 import { Copy, KeyRound, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { listEmployees, whenWords, type EmployeeSummary } from "@/lib/employees";
+import { whenWords } from "@/lib/employees";
+import { listProjects } from "@/lib/data/agents";
+import type { ProjectSummary } from "@/lib/data/types";
 import {
-  DELEGATE_WARNING,
   NAME_MAX,
+  OFFERED_PERMISSIONS,
   REVOKE_TOKEN_CONFIRM,
   TOKEN_SHOWN_ONCE,
   canCreate,
+  capWords,
   claudeCodeConfig,
+  curlExample,
   createPersonalToken,
   dateBounds,
   expiryFields,
   expiryWords,
   listPersonalTokens,
+  listTokenEvents,
+  needsReach,
+  permissionWords,
   reachWords,
   revokePersonalToken,
   sortTokens,
+  type Permission,
   type PersonalToken,
+  type TokenEvent,
 } from "@/lib/personal-tokens";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
 
 async function copyText(text: string, what: string) {
   try {
@@ -37,7 +45,7 @@ async function copyText(text: string, what: string) {
   }
 }
 
-/** The list of tokens, each with what it reaches, Delegate on or off, expiry, last use, Revoke. */
+/** The list of tokens: permissions, reach, daily cap, expiry, last use, Activity and Revoke. */
 export function TokenList({
   tokens,
   names,
@@ -53,22 +61,68 @@ export function TokenList({
   return (
     <ul aria-label="Personal tokens" className="flex flex-col gap-2">
       {sortTokens(tokens).map((t) => (
-        <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-input border border-border px-3 py-2">
-          <div className="min-w-0">
-            <p className="truncate font-medium">{t.name}</p>
-            <p className="text-[13px] text-muted">
-              {reachWords(t, names)} · Delegate {t.delegate ? "on" : "off"}
-            </p>
-            <p className="text-[13px] text-muted">
-              {expiryWords(t.expires_at)} · {t.last_used_at ? `Last used ${whenWords(t.last_used_at)}` : "Never used"}
-            </p>
+        <li key={t.id} className="flex flex-col gap-2 rounded-input border border-border px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate font-medium">{t.name}</p>
+              <p className="text-[13px] text-muted">{permissionWords(t.permissions)}</p>
+              <p className="text-[13px] text-muted">
+                {reachWords(t, names)} · {capWords(t.daily_cap_usd)}
+              </p>
+              <p className="text-[13px] text-muted">
+                {expiryWords(t.expires_at)} · {t.last_used_at ? `Last used ${whenWords(t.last_used_at)}` : "Never used"}
+              </p>
+            </div>
+            <Button variant="tertiary" size="sm" aria-label={`Revoke ${t.name}`} disabled={busy} onClick={() => onRevoke(t)}>
+              Revoke
+            </Button>
           </div>
-          <Button variant="tertiary" size="sm" aria-label={`Revoke ${t.name}`} disabled={busy} onClick={() => onRevoke(t)}>
-            Revoke
-          </Button>
+          <TokenActivity tokenId={t.id} />
         </li>
       ))}
     </ul>
+  );
+}
+
+/** A token's recent calls, loaded when the disclosure opens; 50 at a time. */
+export function TokenActivity({ tokenId }: { tokenId: string }) {
+  const [events, setEvents] = useState<TokenEvent[] | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const load = (cursor?: string | null) => {
+    setLoading(true);
+    setFailed(false);
+    listTokenEvents(tokenId, cursor)
+      .then((p) => {
+        setEvents((e) => [...(cursor ? (e ?? []) : []), ...p.events]);
+        setNext(p.next_cursor);
+      })
+      .catch(() => setFailed(true))
+      .finally(() => setLoading(false));
+  };
+  return (
+    <details className="text-[13px]" onToggle={(e) => e.currentTarget.open && events === null && !loading && load()}>
+      <summary className="cursor-pointer text-muted">Activity</summary>
+      {failed ? <p className="mt-1 text-muted">Couldn&apos;t load the activity — close this and open it again.</p> : null}
+      {events && !events.length ? <p className="mt-1 text-muted">No calls yet.</p> : null}
+      {events?.length ? (
+        <ul aria-label="Token activity" className="mt-1 flex flex-col gap-0.5">
+          {events.map((ev, i) => (
+            <li key={i} className="text-muted">
+              <span className="font-mono text-text">{ev.call}</span>
+              {ev.agent ? ` · ${ev.agent}` : ""} · {ev.outcome}
+              {ev.at ? ` · ${whenWords(ev.at)}` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {next ? (
+        <Button variant="tertiary" size="sm" disabled={loading} onClick={() => load(next)}>
+          Show more
+        </Button>
+      ) : null}
+    </details>
   );
 }
 
@@ -95,6 +149,7 @@ export function NewTokenBox({ name, plaintext, baseUrl, onDone }: { name: string
 
 /** The Claude Code config, with a placeholder where the token goes. */
 export function ConfigBox({ baseUrl, config = claudeCodeConfig(baseUrl) }: { baseUrl: string; config?: string }) {
+  const curl = curlExample(baseUrl);
   return (
     <div className="flex flex-col gap-1.5">
       <h3 className="text-[13px] font-semibold text-text">Use it from Claude Code</h3>
@@ -107,25 +162,36 @@ export function ConfigBox({ baseUrl, config = claudeCodeConfig(baseUrl) }: { bas
         </Button>
       </div>
       <p className="text-[13px] text-muted">Put your token in place of &lt;your token&gt;.</p>
+      <h3 className="mt-2 text-[13px] font-semibold text-text">Or try it with curl</h3>
+      <pre aria-label="curl example" className="overflow-x-auto rounded-input bg-surface p-3 font-mono text-[12px] leading-relaxed">
+        {curl}
+      </pre>
+      <div>
+        <Button variant="tertiary" size="sm" aria-label="Copy the curl line" onClick={() => void copyText(curl, "Command")}>
+          <Copy aria-hidden="true" /> Copy
+        </Button>
+      </div>
     </div>
   );
 }
 
 export interface CreateFormProps {
-  employees: EmployeeSummary[];
+  agents: ProjectSummary[];
   busy: boolean;
   onCreate: (body: Parameters<typeof createPersonalToken>[0]) => void;
 }
 
-/** Name, which employees, the Delegate switch and when it expires. */
-export function CreateTokenForm({ employees, busy, onCreate }: CreateFormProps) {
+/** Name, permissions, reach, daily cap, risky-action confirmation and when it expires. */
+export function CreateTokenForm({ agents, busy, onCreate }: CreateFormProps) {
   const [name, setName] = useState("");
+  const [permissions, setPermissions] = useState<Permission[]>([]);
   const [all, setAll] = useState(true);
   const [chosen, setChosen] = useState<string[]>([]);
-  const [delegate, setDelegate] = useState(false);
+  const [cap, setCap] = useState("10.00");
   const [expiry, setExpiry] = useState<"30" | "90" | "date">("90");
   const [date, setDate] = useState("");
-  const ready = canCreate({ name, all, chosen, delegate, expiry, date });
+  const ready = canCreate({ name, permissions, all, chosen, cap, expiry, date });
+  const reach = needsReach(permissions);
   return (
     <form
       className="flex flex-col gap-4"
@@ -134,9 +200,11 @@ export function CreateTokenForm({ employees, busy, onCreate }: CreateFormProps) 
         if (!ready || busy) return;
         onCreate({
           name: name.trim(),
-          all_employees: all,
-          employee_ids: all ? [] : chosen,
-          delegate,
+          permissions,
+          all_agents: reach && all,
+          project_ids: reach && !all ? chosen : [],
+          daily_cap_usd: Number(cap).toFixed(2),
+          confirm_risky: true,
           ...expiryFields(expiry, date),
         });
       }}
@@ -150,44 +218,65 @@ export function CreateTokenForm({ employees, busy, onCreate }: CreateFormProps) 
         className="max-w-72"
       />
       <fieldset className="flex flex-col gap-1.5">
+        <legend className="text-[13px] font-semibold text-text">Can</legend>
+        {OFFERED_PERMISSIONS.map((p) => (
+          <label key={p.value} className="flex items-start gap-2 text-[15px]">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={permissions.includes(p.value)}
+              onChange={(ev) => setPermissions((c) => (ev.target.checked ? [...c, p.value] : c.filter((x) => x !== p.value)))}
+            />
+            <span>{p.description}</span>
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="flex flex-col gap-1.5">
         <legend className="text-[13px] font-semibold text-text">Reaches</legend>
         <label className="flex items-center gap-2 text-[15px]">
-          <input type="radio" name="reach" checked={all} onChange={() => setAll(true)} /> All AI employees
+          <input type="radio" name="reach" checked={all} onChange={() => setAll(true)} /> All agents
         </label>
         <label className="flex items-center gap-2 text-[15px]">
-          <input type="radio" name="reach" checked={!all} onChange={() => setAll(false)} /> Choose AI employees
+          <input type="radio" name="reach" checked={!all} onChange={() => setAll(false)} /> Choose agents
         </label>
         {!all ? (
-          employees.length ? (
-            <ul aria-label="AI employees" className="ml-6 flex flex-col gap-1">
-              {employees.map((e) => (
-                <li key={e.id}>
+          agents.length ? (
+            <ul aria-label="Agents" className="ml-6 flex flex-col gap-1">
+              {agents.map((a) => (
+                <li key={a.id}>
                   <label className="flex items-center gap-2 text-[15px]">
                     <input
                       type="checkbox"
-                      checked={chosen.includes(e.id)}
-                      onChange={(ev) => setChosen((c) => (ev.target.checked ? [...c, e.id] : c.filter((x) => x !== e.id)))}
+                      checked={chosen.includes(a.id)}
+                      onChange={(ev) => setChosen((c) => (ev.target.checked ? [...c, a.id] : c.filter((x) => x !== a.id)))}
                     />
-                    {e.name}
+                    {a.title}
                   </label>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="ml-6 text-[13px] text-muted">You have no AI employees yet.</p>
+            <p className="ml-6 text-[13px] text-muted">You have no agents yet.</p>
           )
         ) : null}
+        {permissions.length && !reach ? <p className="text-[13px] text-muted">Delegate on its own doesn&apos;t need a reach.</p> : null}
       </fieldset>
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <label htmlFor="token-delegate" className="text-[15px] font-medium text-text">
-            Delegate
-          </label>
-          <p id="token-delegate-d" className="text-[13px] text-muted">
-            {DELEGATE_WARNING}
-          </p>
-        </div>
-        <Switch id="token-delegate" aria-describedby="token-delegate-d" checked={delegate} onCheckedChange={(v) => setDelegate(v === true)} className="mt-1" />
+      <div className="flex flex-col gap-1">
+        <label htmlFor="token-cap" className="text-[13px] font-semibold text-text">
+          Daily spending cap (dollars)
+        </label>
+        <Input id="token-cap" aria-describedby="token-cap-d" type="number" min="0.01" step="0.01" inputMode="decimal" value={cap} onChange={(e) => setCap(e.target.value)} className="max-w-32" />
+        <p id="token-cap-d" className="text-[13px] text-muted">
+          At most your own daily cap
+        </p>
+      </div>
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center gap-2 text-[15px]">
+          <input type="checkbox" checked disabled aria-describedby="token-risky-d" readOnly /> Confirm risky actions in Zerolag
+        </label>
+        <p id="token-risky-d" className="ml-6 text-[13px] text-muted">
+          Deploying and other risky actions will wait for you here.
+        </p>
       </div>
       <fieldset className="flex flex-col gap-1.5">
         <legend className="text-[13px] font-semibold text-text">Expires</legend>
@@ -215,11 +304,11 @@ export function CreateTokenForm({ employees, busy, onCreate }: CreateFormProps) 
   );
 }
 
-/** Loads the owner's tokens and employees; handles create and revoke. */
+/** Loads the owner's tokens and agents; handles create and revoke. */
 export function PersonalAccess() {
   const [tokens, setTokens] = useState<PersonalToken[] | null>(null);
   const [baseUrl, setBaseUrl] = useState("");
-  const [employees, setEmployees] = useState<EmployeeSummary[]>([]);
+  const [agents, setAgents] = useState<ProjectSummary[]>([]);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -237,8 +326,8 @@ export function PersonalAccess() {
       (e) => live && setFailed(errorMessage(e, "Couldn't load your tokens — try again.")),
     );
     // The picker and the names are a nicety: the page works without them.
-    listEmployees().then(
-      (l) => live && setEmployees(l),
+    listProjects().then(
+      (l) => live && setAgents(l),
       () => {},
     );
     return () => {
@@ -246,7 +335,7 @@ export function PersonalAccess() {
     };
   }, []);
 
-  const names = Object.fromEntries(employees.map((e) => [e.id, e.name]));
+  const names = Object.fromEntries(agents.map((a) => [a.id, a.title]));
   const reload = async () => setTokens((await listPersonalTokens()).tokens);
 
   if (failed) return <p className="text-muted">{failed}</p>;
@@ -258,7 +347,7 @@ export function PersonalAccess() {
         <NewTokenBox name={fresh.name} plaintext={fresh.plaintext} baseUrl={baseUrl} onDone={() => setFresh(null)} />
       ) : creating ? (
         <CreateTokenForm
-          employees={employees}
+          agents={agents}
           busy={busy}
           onCreate={(body) => {
             setBusy(true);
