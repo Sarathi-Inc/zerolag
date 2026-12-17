@@ -22,7 +22,7 @@ export const PALETTE_PAGES: readonly { label: string; href: string }[] = [
   { label: "Delegate", href: "/delegate" },
   { label: "Delegate history", href: "/delegate/history" },
   { label: "Approvals", href: "/approvals" },
-  { label: "Agents", href: "/agents" },
+  { label: "AI employees", href: "/agents" },
   { label: "Knowledge", href: "/knowledge" },
   { label: "Memory", href: "/memory" },
   { label: "Connections", href: "/connections" },

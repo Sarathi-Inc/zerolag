@@ -77,7 +77,7 @@ test("pause updates the header status", async ({ page }) => {
 test("last tab remembered", async ({ page }) => {
   await page.goto(`${SUPPORT}/setup`);
   await expect(tablist(page).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
-  await page.getByRole("link", { name: "Back to agents" }).click();
+  await page.getByRole("link", { name: "Back to AI employees" }).click();
   await page.waitForURL(/\/agents$/);
   // sample agents are not listed; they are reached by URL
   await page.goto(SUPPORT);

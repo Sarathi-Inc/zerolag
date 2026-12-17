@@ -73,6 +73,18 @@ export interface EmployeeSummary {
   busy: boolean;
   /** when it last finished a job (done or failed); null before its first */
   last_result_at?: string | null;
+  /** a team lead's members (its active plan's team, gone ones left out); null when it leads none */
+  team?: { members: TeamMember[] } | null;
+  /** how many agents its Can ask list names */
+  can_ask_count?: number;
+}
+
+/** One member of a lead's team: an AI employee (ready = active) or an agent (ready = deployed). */
+export interface TeamMember {
+  project_id: string;
+  name: string;
+  kind: "employee" | "agent";
+  ready: boolean;
 }
 
 export interface Routine {

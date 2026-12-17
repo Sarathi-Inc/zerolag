@@ -14,7 +14,7 @@ describe("paletteItems", () => {
       "Delegate",
       "Delegate history",
       "Approvals",
-      "Agents",
+      "AI employees",
       "Knowledge",
       "Memory",
       "Connections",

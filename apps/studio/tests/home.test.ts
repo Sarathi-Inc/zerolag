@@ -142,6 +142,16 @@ describe("teamLine", () => {
     expect(teamLine({ employees: 0, working: 0, paused: 0, needs_you: 0, deployed: 1 })).toBe("1 deployed agent");
   });
 
+  it("counts teams after the AI employees", () => {
+    expect(teamLine({ employees: 4, working: 0, paused: 0, needs_you: 0, deployed: 2, teams: 1 })).toBe(
+      "4 AI employees · 1 team · and 2 deployed agents",
+    );
+    expect(teamLine({ employees: 5, working: 1, paused: 0, needs_you: 0, deployed: 0, teams: 2 })).toBe(
+      "5 AI employees · 2 teams · 1 working",
+    );
+    expect(teamLine({ employees: 2, working: 0, paused: 0, needs_you: 0, deployed: 0, teams: 0 })).toBe("2 AI employees");
+  });
+
   it("adds the employees with new results", () => {
     expect(teamLine({ employees: 3, working: 1, paused: 0, needs_you: 0, deployed: 1 }, 2)).toBe(
       "3 AI employees · 1 working · 2 with new results · and 1 deployed agent",

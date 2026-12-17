@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { KINDS, NEW_AGENT_LEDE, newAgentHref } from "@/lib/new-agent";
+import { KINDS, NEW_AGENT_LEDE, newAgentHref, newTeamHref } from "@/lib/new-agent";
 
 describe("New agent", () => {
   it("puts ⌘K's words in New agent's box, encoded, instead of starting an agent", () => {
@@ -15,6 +15,13 @@ describe("New agent", () => {
     expect(NEW_AGENT_LEDE).toBe(
       "Describe work that repeats. Zerolag asks a few questions, shows you the plan, then builds it and tests it. Nothing goes live until you approve.",
     );
-    expect(KINDS.map((k) => k.title)).toEqual(["An AI employee", "A deployed agent"]);
+    expect(KINDS.map((k) => k.title)).toEqual(["An AI employee", "A team", "A deployed agent"]);
+    expect(KINDS[1].body).toBe(
+      "A lead AI employee that hands parts of the work to others, reusing your agents and building the rest.",
+    );
+  });
+
+  it("starts a team with the words already in the box", () => {
+    expect(newTeamHref()).toBe(`/agents/new?prompt=${encodeURIComponent("Set up a team: ")}`);
   });
 });

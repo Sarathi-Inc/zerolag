@@ -27,9 +27,12 @@ from zerolag.assistant.models import (
     on_helper_thread,
 )
 from zerolag.assistant.routes import _job, _latest_job, _msg, session_only
+from zerolag.builder.models import PrdVersion, Project
 from zerolag.employees import routines
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.names import employee_name
+from zerolag.handoffs.members import Member, _member_from
+from zerolag.handoffs.models import CanAsk
 from zerolag.http import require_json
 from zerolag.outside.models import FROM_OUTSIDE, EmployeeKey, EmployeeTask, PersonalToken
 from zerolag.proxy.limits import json_for_collaborator
@@ -175,6 +178,94 @@ async def _busy_agents(db: Db, owner: User) -> set[str]:
     )
 
 
+async def active_teams(db: Db, owner_id: str) -> dict[str, dict[str, Any]]:
+    """The owner's team leads: each employee whose active plan has a `team`, by project id, with
+    that team as the plan stores it."""
+    rows = await db.execute(
+        select(Employee.project_id, PrdVersion.data)
+        .join(
+            PrdVersion,
+            (PrdVersion.project_id == Employee.project_id)
+            & (PrdVersion.version == Employee.prd_version),
+        )
+        .where(Employee.owner_id == owner_id)
+    )
+    return {
+        pid: data["team"]
+        for pid, data in rows.all()
+        if isinstance(data, dict) and isinstance(data.get("team"), dict)
+    }
+
+
+async def _teams(
+    db: Db, owner_id: str, plans: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """Each lead's members as the list shows them, in the plan's order: an existing agent by its
+    id, a drafted member by its key. Members that are gone (deleted, not the owner's, not built,
+    never drafted) are left out. One query set for every lead."""
+    if not plans:
+        return {}
+    drafts = {
+        (p.team_lead_id, p.team_key): p.id
+        for p in await db.scalars(
+            select(Project).where(
+                Project.team_lead_id.in_(list(plans)),
+                Project.team_key.is_not(None),
+                Project.owner_id == owner_id,
+            )
+        )
+    }
+    refs: dict[str, list[str]] = {}
+    for lead, team in plans.items():
+        ids: list[str] = []
+        for m in team.get("members") or []:
+            if not isinstance(m, dict):
+                continue
+            key, agent_id = m.get("draftKey"), m.get("agentId")
+            pid = drafts.get((lead, key)) if isinstance(key, str) else agent_id
+            if isinstance(pid, str) and pid != lead and pid not in ids:  # named twice: once
+                ids.append(pid)
+        refs[lead] = ids
+    wanted = {pid for ids in refs.values() for pid in ids}
+    projects = (
+        await db.scalars(
+            select(Project).where(
+                Project.id.in_(wanted), Project.owner_id == owner_id, Project.owner_visible()
+            )
+        )
+    ).all()
+    found: dict[str, Member] = {}
+    for project in projects:
+        member = await _member_from(db, project)
+        if member is not None:
+            found[project.id] = member
+    return {
+        lead: {
+            "members": [
+                {
+                    "project_id": pid,
+                    "name": found[pid].name,
+                    "kind": found[pid].kind,
+                    "ready": found[pid].ready,
+                }
+                for pid in ids
+                if pid in found
+            ]
+        }
+        for lead, ids in refs.items()
+    }
+
+
+async def _can_ask_counts(db: Db, owner_id: str) -> dict[str, int]:
+    """How many agents each of the owner's employees may ask."""
+    rows = await db.execute(
+        select(CanAsk.employee_project_id, func.count())
+        .where(CanAsk.owner_id == owner_id)
+        .group_by(CanAsk.employee_project_id)
+    )
+    return {pid: n for pid, n in rows.all()}
+
+
 @router.get("")
 async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
     rows = (
@@ -183,6 +274,8 @@ async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
         )
     ).all()
     busy = await _busy_agents(db, owner)
+    teams = await _teams(db, owner.id, await active_teams(db, owner.id))
+    can_ask = await _can_ask_counts(db, owner.id)
     # When each last finished a job, so Studio can mark employees with results the person
     # hasn't opened yet (Studio keeps "last opened" itself).
     finished = dict(
@@ -204,6 +297,8 @@ async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
             {
                 **_summary(e, await _name(db, e), e.project_id in busy),
                 "last_result_at": _iso(finished.get(e.project_id)),
+                "team": teams.get(e.project_id),
+                "can_ask_count": can_ask.get(e.project_id, 0),
             }
             for e in rows
         ]

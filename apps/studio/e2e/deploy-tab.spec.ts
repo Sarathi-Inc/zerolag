@@ -147,7 +147,7 @@ test.describe("the Deploy tab", () => {
 
     // running in the Agents list: reached as an API, an MCP server and an A2A agent
     await page.goto("/agents");
-    const row = page.getByRole("list", { name: "Deployed agents" }).locator(`a[href="/agents/${id}"]`);
+    const row = page.getByRole("list", { name: "Agents you've deployed" }).locator(`a[href="/agents/${id}"]`);
     for (const how of ["API", "MCP", "A2A"]) await expect(row).toContainText(how);
     await expect(row).not.toContainText("Not deployed");
 

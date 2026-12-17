@@ -9,9 +9,10 @@ only the rules and the map.
 
 - "Zerolag" (capital Z) in all user-facing text. The product name shown to people is just
   "Zerolag", not "Zerolag Agent Studio".
-- Marketing and entry screens (landing, sign-in, sign-up, onboarding, Home) say
-  "AI employees". Inside an agent's workspace (Test, Deploy, Activity, API docs) and the
-  sidebar's Agents list it stays "agent", matching the API, MCP and A2A terms.
+- Marketing and entry screens (landing, sign-in, sign-up, onboarding, Home) and the list page
+  (sidebar item and page "AI employees", route `/agents`, since 2026-12-17) say "AI employees";
+  teams are shown there too. Inside an agent's workspace (Test, Deploy, Activity, API docs) it
+  stays "agent", matching the API, MCP and A2A terms.
 - The Assistant is called **Delegate** in everything people see (page `/delegate`, sidebar,
   Home, ⌘K, errors). Code keeps `assistant`: the package, tables, `/api/assistant/*` routes
   and identifiers.
