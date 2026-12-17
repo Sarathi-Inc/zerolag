@@ -72,14 +72,17 @@ async def get_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
     (row,) = await _agent_rows(ctx, [access.project])
     draft = await builder_routes._draft(ctx.db, access.project, ctx.request.app.state.settings)
     build = draft["build"]
+    # the team can name the owner's other agents: only those in the token's reach show
+    reach = {p.id for p in await tokens.reachable_projects(ctx.db, ctx.token)}
     lead = draft["teamLead"]
-    members = [m["agentId"] for m in draft["team"] or [] if m.get("agentId")]
+    lead_id = lead["id"] if lead and lead["id"] in reach else None
+    members = [m["agentId"] for m in draft["team"] or [] if m.get("agentId") in reach]
     change = draft["change"]
     return {
         **row,
         "build": None if build is None else views.project(build, ("status", "error")),
         "change_waiting": change is not None and change["phase"] == "waiting",
-        "team": {"lead": lead["id"] if lead else None, "members": members},
+        "team": {"lead": lead_id, "members": members},
     }
 
 
@@ -103,7 +106,7 @@ async def list_versions(ctx: Ctx, project_id: str) -> dict[str, Any]:
     changes = await version_routes._changes(
         access.scope, access.project, ctx.request.app.state.settings
     )
-    actors = {c["versionNumber"]: c["actor"] for c in changes["changes"]}
+    actors = {c["versionNumber"]: c["actor"] for c in changes["changes"] if c["kind"] == "version"}
     return {
         "versions": [
             {
@@ -125,24 +128,25 @@ async def list_tests(ctx: Ctx, project_id: str) -> dict[str, Any]:
     cases = [
         {
             "id": c["id"],
-            "name": f"Test {n}",  # saved cases have no name of their own
+            "name": None,  # saved cases have no name of their own; `id` is the stable key
             "input": views.untrusted(c["case"].get("input")),
             "expect": c["case"].get("checks"),
         }
-        for n, c in enumerate(listed["cases"], 1)
+        for c in listed["cases"]
     ]
     try:
         run = await version_routes.get_latest_run(access, ctx.request)
     except HTTPException:  # no run yet
         return {"cases": cases, "latest_run": None}
     row = await ctx.db.get(CaseRun, run["id"])
+    finished = run["status"] == "done"  # a running or errored run has no honest tally
     return {
         "cases": cases,
         "latest_run": {
             "id": run["id"],
             "status": run["status"],
-            "passed": run["passed"],
-            "failed": run["total"] - run["passed"],
+            "passed": run["passed"] if finished else None,
+            "failed": run["total"] - run["passed"] if finished else None,
             "at": builder_routes._iso(row.created_at) if row else None,
         },
     }
