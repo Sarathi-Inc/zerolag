@@ -102,12 +102,23 @@ async def test_budget_counts_all_jobs(app):
 
 
 async def test_budget_floor(app):
+    """The root keeps a reserve (the larger of $0.05 and 10% of its budget) to finish with;
+    a hand-off needs $0.05 beyond it."""
     async with app.state.sessionmaker() as db:
         _user, a, b, _t, job = await _world(db)
-        job.max_usd, job.spent_usd = Decimal("1.00"), Decimal("0.96")
+        job.max_usd, job.spent_usd = Decimal("1.00"), Decimal("0.86")  # 0.14 left
         await db.flush()
         pos = chain.Position(job.id, 0, (a.id,), False)
+        assert await chain.handoff_budget(db, job.id) == Decimal("0.04")
         assert await chain.refusal(db, pos, b.id, "B") == chain.NO_BUDGET
-        job.spent_usd = Decimal("0.95")
+        job.spent_usd = Decimal("0.85")  # 0.15 left: 0.05 for a hand-off
         await db.flush()
         assert await chain.refusal(db, pos, b.id, "B") is None
+        job.spent_usd = Decimal("0.50")
+        await db.flush()
+        assert await chain.handoff_budget(db, job.id) == Decimal("0.40")
+        # A small budget keeps the $0.05 floor as its reserve.
+        job.max_usd, job.spent_usd = Decimal("0.20"), Decimal("0.11")  # 0.09 left
+        await db.flush()
+        assert await chain.handoff_budget(db, job.id) == Decimal("0.04")
+        assert await chain.refusal(db, pos, b.id, "B") == chain.NO_BUDGET

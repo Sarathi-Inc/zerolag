@@ -1298,7 +1298,8 @@ async def wait_poll(job_id: str, seq: int, polls: int) -> str:
                 outside and count("running", out=True) >= MAX_OUTSIDE_RUNNING
             )
         if full:
-            body["held"] = result  # no slot: the next poll resumes with it
+            # No slot: the next poll resumes with it (dropped if the job is stopped first).
+            body["held"] = result
         else:
             body.pop("held", None)
             body.update(result=result, flag="next")

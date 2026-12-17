@@ -17,7 +17,7 @@ holds), never the owner's job lock.
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -26,13 +26,16 @@ from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantStep
 from zerolag.handoffs import chain, members
 from zerolag.handoffs.models import Handoff
-from zerolag.handoffs.to_employee import ENDED, STOPPED, WAITER, WENT_WRONG, _settle
+from zerolag.handoffs.to_employee import ENDED, STOPPED, WAITER, WENT_WRONG, settle
+from zerolag.runtime.agents import AGENT_TIMEOUT_S
 
 log = logging.getLogger(__name__)
 
 TICK = "handoffs_sweep"
 EVERY_MINUTE = "* * * * *"
 OPEN = ("queued", "running")
+# An agent hand-off's call is over by then, however it went.
+AGENT_GRACE = timedelta(seconds=AGENT_TIMEOUT_S + 60)
 STOPS_CHAIN = ("stopped", "error")
 
 
@@ -61,7 +64,7 @@ async def on_job_event(job_id: str, event: dict) -> None:
     for handoff_id in made:
         await stop(app, handoff_id)
     if own is not None:
-        await settle(app, own)
+        await settle_own(app, own)
 
 
 async def stop(app: Any, handoff_id: str) -> None:
@@ -90,11 +93,11 @@ async def stop(app: Any, handoff_id: str) -> None:
             await jobs.request_stop(db, row.owner_id, job.id)
         else:
             row.job_id = job.id
-            await _settle(db, row, job, name, settings)
+            await settle(db, row, job, name, settings)
         await db.commit()
 
 
-async def settle(app: Any, handoff_id: str) -> None:
+async def settle_own(app: Any, handoff_id: str) -> None:
     """The hand-off's job ended: the row takes its status, answer and cost (once)."""
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
@@ -105,8 +108,47 @@ async def settle(app: Any, handoff_id: str) -> None:
         if job is None or job.status in ACTIVE:
             return
         name = await members.name_of(db, row.owner_id, row.callee_project_id)
-        await _settle(db, row, job, name, settings)
+        await settle(db, row, job, name, settings)
         await db.commit()
+
+
+async def stop_member(db: Any, owner_id: str, project_id: str, settings: Any) -> None:
+    """An AI employee was paused: its work for hand-offs stops (its jobs serving one are asked
+    to stop; its queued hand-offs end `stopped`); its routine runs and chats finish as before.
+    The caller commits. Takes each hand-off's start lock (never the owner's job lock)."""
+    ids = (
+        await db.scalars(
+            select(Handoff.id)
+            .where(
+                Handoff.owner_id == owner_id,
+                Handoff.callee_project_id == project_id,
+                Handoff.status == "queued",
+            )
+            .order_by(Handoff.created_at)
+        )
+    ).all()
+    for handoff_id in ids:
+        key = f"handoff_start:{handoff_id}"
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+        row = await db.scalar(select(Handoff).where(Handoff.id == handoff_id).with_for_update())
+        if row is None or row.status != "queued":
+            continue  # a start won the lock first: its job is stopped below
+        name = await members.name_of(db, owner_id, project_id)
+        row.status, row.ended_at = "stopped", _now()
+        stopped = chain.MEMBER_FAILED.format(name=name, reason=STOPPED)
+        row.result_json = jobs.seal({"error": stopped}, settings)
+    serving = (
+        await db.scalars(
+            select(AssistantJob.id).where(
+                AssistantJob.owner_id == owner_id,
+                AssistantJob.agent_id == project_id,
+                AssistantJob.handoff_id.is_not(None),
+                AssistantJob.status.in_(ACTIVE),
+            )
+        )
+    ).all()
+    for job_id in serving:
+        await jobs.request_stop(db, owner_id, job_id)
 
 
 async def _waited_on(db: Any, row: Handoff, settings: Any) -> bool:
@@ -139,13 +181,20 @@ async def sweep(app: Any, now: datetime) -> None:
         ending: list[str] = []
         settling: list[str] = []
         for row in rows:
+            caller = await db.scalar(
+                select(AssistantJob.status).where(AssistantJob.id == row.caller_job_id)
+            )
+            if row.callee_kind == "agent":
+                # One HTTP call with no job of its own (`running` for up to AGENT_TIMEOUT_S):
+                # ended only when nobody can be waiting for it any more.
+                overdue = row.started_at is None or row.started_at < now - AGENT_GRACE
+                if caller not in ACTIVE or overdue or not await _waited_on(db, row, settings):
+                    ending.append(row.id)
+                continue
             job = await db.get(AssistantJob, row.job_id) if row.job_id else None
             if row.status == "running" and (job is None or job.status not in ACTIVE):
                 settling.append(row.id)
                 continue
-            caller = await db.scalar(
-                select(AssistantJob.status).where(AssistantJob.id == row.caller_job_id)
-            )
             if caller not in ACTIVE or not await _waited_on(db, row, settings):
                 ending.append(row.id)
     for handoff_id in ending:
@@ -175,7 +224,7 @@ async def _settle_or_fail(app: Any, handoff_id: str) -> None:
             row.result_json = jobs.seal({"error": failed}, settings)
             await db.commit()
     if not missing:
-        await settle(app, handoff_id)
+        await settle_own(app, handoff_id)
 
 
 jobs.register_observer(on_job_event, all_jobs=True)

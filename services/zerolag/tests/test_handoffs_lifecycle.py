@@ -664,3 +664,163 @@ async def test_sweep_settles_running_row_whose_job_ended(running):
 
 def test_sweep_is_a_registered_tick():
     assert jobs._TICKS[lifecycle.TICK] == ("* * * * *", lifecycle.sweep)
+
+
+# --- an agent hand-off in flight is not an orphan --------------------------------------------
+
+
+async def _agent_row(app, ctx, *, started_ago: float, step: str | None) -> str:
+    """A `running` agent hand-off from `ctx`'s job (no job of its own, as during the call),
+    and the caller's step in state `step` (None: no step)."""
+    async with app.state.sessionmaker() as db:
+        row = Handoff(
+            owner_id=ctx.owner_id,
+            root_job_id=ctx.job_id,
+            caller_job_id=ctx.job_id,
+            caller_seq=3,
+            caller_agent_id=ctx.agent_id,
+            callee_project_id=(await _row_member(db, ctx)),
+            callee_kind="agent",
+            depth=1,
+            chain=[ctx.agent_id],
+            status="running",
+            input_json=jobs.seal({"request": "x"}, app.state.settings),
+            started_at=jobs._now() - timedelta(seconds=started_ago),
+        )
+        db.add(row)
+        if step is not None:
+            db.add(
+                AssistantStep(
+                    job_id=ctx.job_id,
+                    seq=3,
+                    kind="tool",
+                    name="ask_x",
+                    tool_use_id="tu",
+                    status=step,
+                    body_json=jobs.seal({"input": {"request": "x"}}, app.state.settings),
+                )
+            )
+        await db.commit()
+        return row.id
+
+
+async def _row_member(db, ctx) -> str:
+    from zerolag.builder.models import Project
+
+    return await db.scalar(
+        select(Project.id).where(Project.owner_id == ctx.owner_id, Project.kind != "assistant")
+    )
+
+
+async def test_sweep_leaves_an_agent_call_in_flight(running):
+    app = running
+    ctx, _pos, _member = await _setup(app)
+    ref = await _agent_row(app, ctx, started_ago=30, step="started")
+    await lifecycle.sweep(app, jobs._now())
+    assert (await _row(app, ref)).status == "running"
+
+
+async def test_sweep_ends_an_orphaned_agent_call(running):
+    app = running
+    # Overdue: older than the agent timeout and a minute.
+    ctx, _pos, _member = await _setup(app, email="one@example.com")
+    overdue = await _agent_row(app, ctx, started_ago=lifecycle.AGENT_TIMEOUT_S + 61, step="started")
+    await lifecycle.sweep(app, jobs._now())
+    assert (await _row(app, overdue)).status == "stopped"
+    # The caller job ended.
+    ctx, _pos, _member = await _setup(app, email="two@example.com")
+    gone = await _agent_row(app, ctx, started_ago=10, step="started")
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(AssistantJob).where(AssistantJob.id == ctx.job_id).values(status="error")
+        )
+        await db.commit()
+    await lifecycle.sweep(app, jobs._now())
+    assert (await _row(app, gone)).status == "stopped"
+    # The caller moved on from that step (a crash marked it unknown).
+    ctx, _pos, _member = await _setup(app, email="three@example.com")
+    moved = await _agent_row(app, ctx, started_ago=10, step="unknown")
+    await lifecycle.sweep(app, jobs._now())
+    assert (await _row(app, moved)).status == "stopped"
+
+
+# --- a member paused mid-task ----------------------------------------------------------------
+
+
+async def test_paused_member_stops_its_handoff_work(running):
+    """Pausing an AI employee stops the jobs it runs for hand-offs (the caller gets
+    "stopped") and its queued hand-offs; its routine runs carry on."""
+    from test_handoffs_members import _signup
+
+    from zerolag.employees.models import Employee
+    from zerolag.ids import new_id
+
+    app = running
+    c, owner = await _signup(app, "pause@example.com")
+    async with app.state.sessionmaker() as db:
+        writer = await _employee(db, owner, "Writer")
+        delegate = (await ensure_identity(db, owner.id)).agent_id
+        thread = AssistantThread(owner_id=owner.id)
+        db.add(thread)
+        await db.flush()
+        caller = AssistantJob(
+            thread_id=thread.id,
+            owner_id=owner.id,
+            agent_id=delegate,
+            kind="assistant",
+            model="m",
+            max_steps=10,
+            max_usd=Decimal(1),
+            max_seconds=600,
+            input_json="x",
+        )
+        routine_thread = AssistantThread(
+            owner_id=owner.id, agent_id=writer, routine_id=new_id("rtn")
+        )
+        db.add_all([caller, routine_thread])
+        await db.flush()
+        routine_job = AssistantJob(
+            thread_id=routine_thread.id,
+            owner_id=owner.id,
+            agent_id=writer,
+            kind="employee",
+            model="m",
+            max_steps=10,
+            max_usd=Decimal(1),
+            max_seconds=600,
+            input_json="x",
+        )
+        db.add(routine_job)
+        await db.commit()
+        from zerolag.handoffs import chain
+
+        pos = await chain.position_of(db, caller)
+        member = next(m for m in await members.members_for(db, owner.id, None) if m.ready)
+        employee_id = await db.scalar(select(Employee.id).where(Employee.project_id == writer))
+    ctx = jobs.JobContext(app, caller.id, owner.id, thread.id, delegate, "assistant", False)
+    model, ref = await _callee_running(app, (ctx, pos, member))
+    callee = (await _row(app, ref)).job_id
+    # A second hand-off waits queued: the caller, the routine run and the callee hold the
+    # owner's 3 running slots.
+    queued = await to_employee.start(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
+    assert (await _row(app, queued.wait.ref)).status == "queued"
+    try:
+        r = await c.post(f"/api/employees/{employee_id}/pause", json={})
+        assert r.status_code == 200, r.text
+    finally:
+        await c.aclose()
+    assert await _stop_requested(app, callee)
+    assert not await _stop_requested(app, routine_job.id)  # its own work finishes
+    assert (await _row(app, queued.wait.ref)).status == "stopped"
+    model.gate.set()
+    assert (await _ended(app, callee)).status == "stopped"
+
+    async def answered():
+        return await to_employee.outcome(ctx, ref)
+
+    result = await _until(answered, what="the caller's answer")
+    assert result == {
+        "ok": False,
+        "handoff_id": ref,
+        "error": f"{member.name} couldn't finish: it was stopped",
+    }

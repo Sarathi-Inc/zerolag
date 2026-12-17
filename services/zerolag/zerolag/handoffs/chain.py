@@ -15,6 +15,9 @@ MAX_PER_ROOT = 10
 MAX_SEND_BACKS = 2
 MAX_CAN_ASK = 8
 MIN_START_USD = Decimal("0.05")
+# Kept back from hand-offs so the task's own job can finish with what comes back: the larger
+# of MIN_START_USD and this share of the root's `max_usd`.
+RESERVE_SHARE = Decimal("0.10")
 
 TOO_DEEP = (
     "That would be a fourth hand-off in a row. Do this part yourself or answer with what you have."
@@ -66,6 +69,14 @@ async def budget_left(db: AsyncSession, root_job_id: str) -> Decimal:
     return Decimal(max_usd or 0) - Decimal(jobs or 0) - Decimal(agents or 0)
 
 
+async def handoff_budget(db: AsyncSession, root_job_id: str) -> Decimal:
+    """What a new hand-off may spend: what the task has left less the root's reserve
+    (`max(MIN_START_USD, RESERVE_SHARE × max_usd)`), so the root can still finish."""
+    max_usd = await db.scalar(select(AssistantJob.max_usd).where(AssistantJob.id == root_job_id))
+    reserve = max(MIN_START_USD, Decimal(max_usd or 0) * RESERVE_SHARE)
+    return await budget_left(db, root_job_id) - reserve
+
+
 async def refusal(
     db: AsyncSession, pos: Position, callee_project_id: str, callee_name: str
 ) -> str | None:
@@ -79,6 +90,6 @@ async def refusal(
     )
     if (count or 0) >= MAX_PER_ROOT:
         return TOO_MANY
-    if await budget_left(db, pos.root_job_id) < MIN_START_USD:
+    if await handoff_budget(db, pos.root_job_id) < MIN_START_USD:
         return NO_BUDGET
     return None

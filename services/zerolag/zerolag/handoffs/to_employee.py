@@ -7,8 +7,9 @@ The callee works with its own apps, approvals and rules; its thread starts as ha
 outside data (memory saves wait for the owner), and its request is untrusted data.
 
 The callee's money limit is its routine default, never more than what the task's one budget
-has left (`chain.budget_left`). When the job ends the hand-off takes its status, its answer (or
-the question it asked: a member's question goes back to its caller) and its cost.
+has left less the root's reserve (`chain.handoff_budget`), so the root can still finish.
+When the job ends the hand-off takes its status, its answer (or the question it asked: a
+member's question goes back to its caller) and its cost.
 """
 
 import asyncio
@@ -240,7 +241,7 @@ async def try_start(app: Any, handoff_id: str) -> bool:
                 await db.commit()
                 return True
             name = await members.name_of(db, row.owner_id, row.callee_project_id)
-            left = await chain.budget_left(db, row.root_job_id)
+            left = await chain.handoff_budget(db, row.root_job_id)
             if left < chain.MIN_START_USD:
                 await db.rollback()
                 await _fail(app, handoff_id, chain.NO_BUDGET)
@@ -313,7 +314,7 @@ def _result(row: Handoff, name: str, settings: Any) -> dict:
     return {"ok": False, "handoff_id": row.id, "error": error}
 
 
-async def _settle(db: Any, row: Handoff, job: AssistantJob, name: str, settings: Any) -> None:
+async def settle(db: Any, row: Handoff, job: AssistantJob, name: str, settings: Any) -> None:
     """Give a hand-off whose job ended that job's status, answer (or question) and cost."""
     result, question = await final_of(db, job, settings)
     if job.status == "done" and question is not None:
@@ -363,7 +364,7 @@ async def outcome(ctx: jobs.JobContext, ref: str) -> dict | None:
                 failed = chain.MEMBER_FAILED.format(name=name, reason=WENT_WRONG)
                 row.result_json = jobs.seal({"error": failed}, settings)
             else:
-                await _settle(db, row, job, name, settings)
+                await settle(db, row, job, name, settings)
             await db.commit()
         return _result(row, name, settings)
 

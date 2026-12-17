@@ -162,9 +162,10 @@ async def call(
 
     stored = {"text": answer} if error is None else {"error": error}
     async with app.state.sessionmaker() as db:
+        # Only while still running: a stop (the caller's task, or the sweep) wins.
         await db.execute(
             update(Handoff)
-            .where(Handoff.id == handoff_id)
+            .where(Handoff.id == handoff_id, Handoff.status == "running")
             .values(
                 status="done" if error is None else "failed",
                 result_json=jobs.seal(stored, settings),

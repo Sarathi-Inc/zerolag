@@ -46,6 +46,7 @@ class Handoff(Base):
         Index("ix_handoffs_root_job_id", "root_job_id"),
         Index("ix_handoffs_owner_id_status", "owner_id", "status"),
         Index("ix_handoffs_job_id", "job_id"),
+        Index("ix_handoffs_caller_job_id", "caller_job_id"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("hof"))

@@ -315,13 +315,24 @@ async def test_send_back_reuses_thread_and_includes_fix(running):
 
 
 async def test_limits_capped_by_budget(running):
+    """A hand-off gets what the task has left less the root's reserve (10% of $1.00)."""
     app = running
     Script(app, [ANSWER])
-    ctx, pos, member = await _setup(app, max_usd="1.00", spent="0.70")
+    ctx, pos, member = await _setup(app, max_usd="1.00", spent="0.50")
     out = await to_employee.start(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
     row = await _row(app, out.wait.ref)
     job = await _job(app, row.job_id)
-    assert job.max_usd == Decimal("0.30")
+    assert job.max_usd == Decimal("0.40")
+
+
+async def test_no_budget_beyond_the_reserve_fails(running):
+    app = running
+    Script(app, [ANSWER])
+    ctx, pos, member = await _setup(app, max_usd="1.00", spent="0.86")
+    out = await to_employee.start(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
+    result = await _poll(ctx, out.wait.ref)
+    assert result == {"ok": False, "handoff_id": out.wait.ref, "error": chain.NO_BUDGET}
+    assert (await _row(app, out.wait.ref)).job_id is None
 
 
 def test_messages_hold_the_request_as_untrusted_data():

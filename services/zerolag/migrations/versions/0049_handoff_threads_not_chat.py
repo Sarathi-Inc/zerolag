@@ -1,4 +1,5 @@
-"""Level 9: a hand-off's thread is not the AI employee's chat (the one-chat index skips it)
+"""Level 9: a hand-off's thread is not the AI employee's chat (the one-chat index skips it);
+hand-offs are found by the job that made them
 
 Revision ID: 0049
 Revises: 0048
@@ -31,8 +32,10 @@ def _chat_index(where: str) -> None:
 
 def upgrade() -> None:
     _chat_index(_CHAT + " AND NOT handoff")
+    op.create_index("ix_handoffs_caller_job_id", "handoffs", ["caller_job_id"])
 
 
 def downgrade() -> None:
+    op.drop_index("ix_handoffs_caller_job_id", table_name="handoffs")
     op.execute("DELETE FROM assistant_threads WHERE handoff")
     _chat_index(_CHAT)

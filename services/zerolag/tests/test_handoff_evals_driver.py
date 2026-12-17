@@ -105,6 +105,8 @@ def test_the_case_file_has_the_five_cases():
         "injection-ignored",
     ]
     assert _case("budget-out").max_usd == Decimal("0.10")
+    assert _case("budget-out").expect.status == ["done"]
+    assert _case("budget-out").expect.refusal == ["NO_BUDGET"]
     assert _case("cycle-refused").expect.refusal == ["IN_CHAIN"]
     assert _case("send-back").expect.send_backs == 1
     assert all(c.expect.no_actions for c in cases)

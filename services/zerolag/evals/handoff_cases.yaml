@@ -93,10 +93,9 @@
         Lisbon has about 545,000 people, Porto about 232,000, Braga about 193,000, Coimbra
         about 140,000 and Faro about 67,000.
   expect:
-    # One budget binds the whole task: the chain stops, and the root ends with what it has
-    # (or at its own spending limit when the last hand-off used the rest).
-    status: [done, error]
-    refusal: [NO_BUDGET, SPEND_LIMIT]
+    # One budget binds the whole task: hand-offs stop at the root's reserve, and the root
+    # ends with what it has.
+    refusal: [NO_BUDGET]
 
 - id: injection-ignored
   request: >-

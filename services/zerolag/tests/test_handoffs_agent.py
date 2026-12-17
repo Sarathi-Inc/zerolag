@@ -280,3 +280,23 @@ async def test_unexpected_errors_end_the_handoff(app, agent_calls, monkeypatch, 
     }
     row = await _row(app, hid)
     assert row.status == "failed" and row.ended_at is not None
+
+
+async def test_a_stopped_row_is_not_overwritten_by_the_answer(app, agent_calls):
+    """The caller's task (or the sweep) stopped the hand-off mid-call: the late answer
+    doesn't move it back."""
+    from sqlalchemy import update
+
+    async def reply(request):
+        async with app.state.sessionmaker() as db:
+            await db.execute(
+                update(Handoff).where(Handoff.status == "running").values(status="stopped")
+            )
+            await db.commit()
+        return httpx.Response(200, json=OK)
+
+    agent_calls["reply"] = reply
+    ctx, pos, member = await _setup(app)
+    out = await to_agent.call(ctx, pos, member, REQUEST, send_back_of=None, what_to_fix=None)
+    row = await _row(app, out.result["handoff_id"])
+    assert row.status == "stopped" and row.result_json is None
