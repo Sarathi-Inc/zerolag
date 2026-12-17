@@ -1,9 +1,8 @@
 from zerolag.builder.capabilities import Capabilities, capabilities, capability_text
 
 NOT_YET = [
-    ("Improving and rolling back on its own", "Level 8"),
-    ("Finding new skills on its own", "Level 8"),
     ("Teams of agents", "Level 9"),
+    ("Finding new skills on its own", "a later release"),
     ("Voice agents", "a later release"),
 ]
 LABELS = [
@@ -105,8 +104,7 @@ async def test_memory_moved_from_not_yet_to_can_build(app, client):
 
 LEARNING_LINE = (
     "Learn from feedback (chat agents, io agents and AI employees): propose improved "
-    "instructions from ratings, test them against saved cases, and go live only when you "
-    "approve"
+    "instructions from ratings and test them against saved cases"
 )
 
 
@@ -120,3 +118,14 @@ async def test_learning_moved_from_not_yet_to_can_build(app, client):
     assert "Learning from feedback (Level 7)" not in text
     body = (await client.get("/api/capabilities")).json()
     assert body["learning"] == LEARNING_LINE
+
+
+async def test_self_evolving_moved_from_not_yet_to_can_build(app, client):
+    c = capabilities(app.state.catalog, app.state.provider_keys)
+    assert all("Improving" not in n.feature for n in c.not_yet)
+    assert all(n.level != "Level 8" for n in c.not_yet)
+    text = capability_text(c)
+    assert f"- {c.self_evolving}" in text
+    assert text.index(c.self_evolving) < text.index("Not yet:")
+    body = (await client.get("/api/capabilities")).json()
+    assert body["self_evolving"] == c.self_evolving

@@ -1048,7 +1048,8 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 # Assistant is shown as Delegate (builder evals 40/40).
 MAIN_PROMPT_SHA = "ccde9ee25b8680fd314814eac420dc222fb715e3f6ecfbecd3bdb0244dd889f8"
 # Re-pinned 2026-12-13: Levels 8 and 9 swapped, so decline_out_of_scope's "Not yet" list changed.
-MAIN_TOOLS_SHA = "fa902f8e681a402fdd6093be2eb20905c06ff7af297f4d2198a0f24f7540f844"
+# The decline enum changed when Level 8 was marked built (2026-12-17).
+MAIN_TOOLS_SHA = "a309cde2c0c15000f715601da5af29f4b99845e3fb81630db5ce9a230f22abdd"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

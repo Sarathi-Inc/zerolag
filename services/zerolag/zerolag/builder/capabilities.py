@@ -32,15 +32,19 @@ MEMORY = (
 )
 LEARNING = (
     "Learn from feedback (chat agents, io agents and AI employees): propose improved "
-    "instructions from ratings, test them against saved cases, and go live only when you "
-    "approve"
+    "instructions from ratings and test them against saved cases"
+)
+SELF_EVOLVING = (
+    "Self-evolving: agents notice when they get worse, improve themselves within a daily "
+    "budget, and release a change only when it meets the release standard (saved tests, "
+    "quality, cost); they ask you before each release until they earn Automatic, watch "
+    "themselves after it and roll back by themselves if live results get worse"
 )
 
 # Must match docs/agent-builder-capability-levels.md (the source of truth for levels).
 NOT_YET = [
-    ("Improving and rolling back on its own", "Level 8"),
-    ("Finding new skills on its own", "Level 8"),
     ("Teams of agents", "Level 9"),
+    ("Finding new skills on its own", "a later release"),
     ("Voice agents", "a later release"),
 ]
 
@@ -60,6 +64,7 @@ class Capabilities(BaseModel):
     history: str
     memory: str
     learning: str
+    self_evolving: str
     models: list[str]
     not_yet: list[NotYet]
 
@@ -75,6 +80,7 @@ def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
         history=HISTORY,
         memory=MEMORY,
         learning=LEARNING,
+        self_evolving=SELF_EVOLVING,
         models=[m.label for m in catalog.models if m.enabled and effective_route(catalog, m, keys)],
         not_yet=[NotYet(feature=f, level=lv) for f, lv in NOT_YET],
     )
@@ -92,6 +98,7 @@ def capability_text(c: Capabilities) -> str:
         f"- {c.history}",
         f"- {c.memory}",
         f"- {c.learning}",
+        f"- {c.self_evolving}",
         f"- Models available: {', '.join(c.models)}",
         "",
         "Not yet:",
