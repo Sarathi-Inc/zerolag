@@ -138,3 +138,33 @@ async def test_lead_pool_prompt_mentions_members_and_wrong_answer(app):
     await pools.write_pool_cases(app, solo, oid, plan, "core", 5, [])
     user = judge.calls[0]["messages"][0]["content"]
     assert WRONG not in user and "ask_" not in user and '"members"' not in user
+
+
+async def test_live_and_replay_name_ask_tools_alike(app):
+    """Two members of the same name, the first not deployed: the deployed one is
+    `ask_twin_name_2` both live and in replay."""
+    from test_handoffs_tools import _employee_ctx
+
+    from zerolag.handoffs import tools as ask
+
+    _c, oid = await _login(app)
+    await _c.aclose()
+    owner = SimpleNamespace(id=oid)
+    async with app.state.sessionmaker() as db:
+        lead = await _employee(db, owner, "Lead")
+        idle = await _agent(db, owner, "io", "none", "Twin")
+        live = await _agent(db, owner, "io", "running", "Twin")
+        for n, pid in enumerate((idle, live)):
+            db.add(
+                CanAsk(employee_project_id=lead, member_project_id=pid, owner_id=oid, position=n)
+            )
+        await db.commit()
+    ctx = await _employee_ctx(app, oid, lead)
+    tools, section = await ask.ask_tools(ctx)
+    assert [t.name for t in tools] == ["ask_twin_name_2"]
+    assert "- ask_twin_name_2: Twin name" in section
+    offered = await replay.ask_offers(app, oid, lead)
+    assert [(n, m.project_id) for n, m in offered] == [
+        ("ask_twin_name", idle),
+        ("ask_twin_name_2", live),
+    ]

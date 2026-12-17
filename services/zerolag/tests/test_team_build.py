@@ -8,10 +8,13 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 from test_builder_employees import employee_prd
+from test_builder_loop import Script, _msg, _turn
+from test_builder_loop import text as say
 from test_generate_build import _login, settle
 from test_handoffs_members import _agent
 from test_team_builder_tools import _io, _new, _reuse, _team
 
+from zerolag.builder.loop import ERROR_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.tools import dispatch
 from zerolag.employees.models import Employee
@@ -221,7 +224,7 @@ async def test_failure_stops_and_keeps_built(app, fake):
     assert await _employee(app, ids["e"]) is None
     assert await _employee(app, lead_id) is None
     lead = await _lead(app, lead_id)
-    assert lead.status == "build_failed"
+    assert lead.status == "prd"  # never activated: it can be re-planned or approved again
     assert lead.messages[-1]["role"] == "assistant" and lead.messages[-1]["text"] == expected
     body = (await c.get(f"/api/projects/{lead_id}/team-build")).json()
     assert body["status"] == "failed" and body["error"] == expected
@@ -273,7 +276,7 @@ async def test_restart_then_retry_resumes(app, fake):
     tb = await _tb(app, lead_id)
     assert tb.status == "failed" and tb.error == build_mod.INTERRUPTED_MESSAGE
     assert [s["status"] for s in tb.steps] == ["done", "failed"]
-    assert (await _lead(app, lead_id)).status == "build_failed"
+    assert (await _lead(app, lead_id)).status == "prd"
 
     fake.hold = None
     r = await c.post(f"/api/projects/{lead_id}/team-build/retry", json={})
@@ -421,4 +424,132 @@ async def test_draft_member_cannot_be_approved_alone(app, fake):
     assert fake.order == []
     async with app.state.sessionmaker() as db:
         assert await db.scalar(select(Build.id).where(Build.project_id == ids["a"])) is None
+    await c.aclose()
+
+
+# --- batch B review fixes ----------------------------------------------------------------------
+
+
+async def test_failed_active_lead_stays_ready_and_takes_a_turn(app, fake, upstream_mock):
+    c, oid = await _login(app)
+    lead_id = await _team_lead(app, oid, [_new("a")], {"a": _io("Writer")})
+    await c.post(f"/api/projects/{lead_id}/approve", json={})
+    await settle()
+    assert (await _lead(app, lead_id)).status == "ready"
+    # a team change whose new member fails
+    async with app.state.sessionmaker() as db:
+        lead = await db.get(Project, lead_id)
+        await _call(app, db, lead, "submit_member_plan", {"key": "f", "plan": _io("Fact checker")})
+        await _call(app, db, lead, "submit_prd", employee_prd(team=_team(_new("a"), _new("f"))))
+    ids = await _ids(app, lead_id)
+    fake.fail.add(ids["f"])
+    assert (await c.post(f"/api/projects/{lead_id}/approve", json={})).status_code == 200
+    await settle()
+    assert (await _tb(app, lead_id)).status == "failed"
+    lead = await _lead(app, lead_id)
+    assert lead.status == "ready"
+    assert lead.messages[-1]["text"].startswith("Fact checker couldn't be built:")
+    employee = await _employee(app, lead_id)
+    assert employee.status == "active" and employee.prd_version == 1  # still the earlier plan
+    assert await _can_ask(app, oid, lead_id) == [ids["a"]]
+    Script(upstream_mock, _msg([say("Sure, what should change?")], stop="end_turn"))
+    p = await _turn(app, lead_id, "Make the checker stricter")
+    assert p.messages[-1]["text"] == "Sure, what should change?"
+    # the failed team build can still be retried
+    fake.fail.clear()
+    assert (await c.post(f"/api/projects/{lead_id}/team-build/retry", json={})).status_code == 200
+    await settle()
+    assert await _can_ask(app, oid, lead_id) == [ids["a"], ids["f"]]
+    await c.aclose()
+
+
+async def test_failed_new_lead_can_be_replanned_and_approved(app, fake, upstream_mock):
+    c, oid = await _login(app)
+    lead_id = await _team_lead(
+        app, oid, [_new("a"), _new("b")], {"a": _io("Writer"), "b": _io("Checker")}
+    )
+    ids = await _ids(app, lead_id)
+    fake.fail.add(ids["b"])
+    await c.post(f"/api/projects/{lead_id}/approve", json={})
+    await settle()
+    assert (await _lead(app, lead_id)).status == "prd"
+    Script(upstream_mock, _msg([say("Let's drop the checker.")], stop="end_turn"))
+    p = await _turn(app, lead_id, "Drop the checker")
+    assert p.status == "prd"
+    async with app.state.sessionmaker() as db:
+        lead = await db.get(Project, lead_id)
+        await _call(app, db, lead, "submit_prd", employee_prd(team=_team(_new("a"))))
+    r = await c.post(f"/api/projects/{lead_id}/approve", json={})
+    assert r.status_code == 200, r.text
+    await settle()
+    assert fake.order == [ids["a"], ids["b"]]  # a was already built: not rebuilt
+    assert (await _tb(app, lead_id)).status == "ready"
+    assert (await _lead(app, lead_id)).status == "ready"
+    assert await _can_ask(app, oid, lead_id) == [ids["a"]]
+    await c.aclose()
+
+
+async def test_retry_after_member_deleted_refuses_and_replan_works(app, fake):
+    c, oid = await _login(app)
+    gone = await _reused_chat(app, oid, title="Gone")
+    lead_id = await _team_lead(app, oid, [_new("a"), _reuse(gone)], {"a": _io("Writer")})
+    ids = await _ids(app, lead_id)
+    fake.fail.add(ids["a"])
+    await c.post(f"/api/projects/{lead_id}/approve", json={})
+    await settle()
+    async with app.state.sessionmaker() as db:
+        await db.delete(await db.get(Project, gone))
+        await db.commit()
+    fake.fail.clear()
+    r = await c.post(f"/api/projects/{lead_id}/team-build/retry", json={})
+    assert r.status_code == 409 and r.json()["detail"] == MEMBER_NOT_FOUND
+    assert (await _lead(app, lead_id)).status == "prd"
+    async with app.state.sessionmaker() as db:
+        lead = await db.get(Project, lead_id)
+        await _call(app, db, lead, "submit_prd", employee_prd(team=_team(_new("a"))))
+    assert (await c.post(f"/api/projects/{lead_id}/approve", json={})).status_code == 200
+    await settle()
+    assert (await _tb(app, lead_id)).status == "ready"
+    assert await _can_ask(app, oid, lead_id) == [ids["a"]]
+    await c.aclose()
+
+
+async def test_unexpected_step_error_names_the_member(app, fake, monkeypatch):
+    c, oid = await _login(app)
+    lead_id = await _team_lead(
+        app, oid, [_new("a"), _new("e")], {"a": _io("Writer"), "e": employee_prd(name="Researcher")}
+    )
+
+    async def boom(app_, project_id):
+        raise RuntimeError("database fell over")
+
+    monkeypatch.setattr(team_build, "_activate_member", boom)
+    await c.post(f"/api/projects/{lead_id}/approve", json={})
+    await settle()
+    tb = await _tb(app, lead_id)
+    assert [s["status"] for s in tb.steps] == ["done", "failed"]
+    name = tb.steps[1]["name"]
+    assert tb.steps[1]["error"] == ERROR_MESSAGE
+    assert tb.error == TEAM_BUILD_FAILED.format(name=name, reason=ERROR_MESSAGE)
+    assert (
+        name != await _name(app, oid, lead_id)
+        and name == (await _lead(app, (await _ids(app, lead_id))["e"])).title
+    )
+    assert "database" not in tb.error
+    await c.aclose()
+
+
+async def test_lead_gone_settles_the_team_build(app, fake, monkeypatch):
+    c, oid = await _login(app)
+    lead_id = await _team_lead(app, oid, [_new("a")], {"a": _io("Writer")})
+
+    async def gone(db, row):
+        return None
+
+    monkeypatch.setattr(team_build, "_lead_of", gone)
+    await c.post(f"/api/projects/{lead_id}/approve", json={})
+    await settle()
+    tb = await _tb(app, lead_id)
+    assert tb.status == "failed" and tb.error == team_build.LEAD_GONE
+    assert tb.ended_at is not None
     await c.aclose()

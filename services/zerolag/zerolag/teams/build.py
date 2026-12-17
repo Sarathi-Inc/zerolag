@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 PART_OF_TEAM = "This agent is part of a team plan. Approve the team instead."
 NOTHING_TO_RETRY = "There's no team build to try again."
 TEAM_BUSY = "Zerolag is already building this team."
+LEAD_GONE = "The team's lead wasn't found."
 
 # The leads whose team build runs in this process (recovery skips them).
 _running: set[str] = set()
@@ -264,12 +265,16 @@ async def _run(app: FastAPI, team_build_id: str) -> None:
         if step["status"] == "done":
             continue
         await _set_step(app, team_build_id, i, "running")
-        if step["action"] == "build":
-            error = await _build_member(app, step["project_id"])
-        elif step["action"] == "activate":
-            error = await _activate_member(app, step["project_id"])
-        else:
-            error = None
+        try:
+            if step["action"] == "build":
+                error = await _build_member(app, step["project_id"])
+            elif step["action"] == "activate":
+                error = await _activate_member(app, step["project_id"])
+            else:
+                error = None
+        except Exception:  # the member's step failed, not the lead's
+            log.exception("team build %s: step %s failed", team_build_id, i)
+            error = ERROR_MESSAGE
         if error is not None:
             await _fail(app, team_build_id, i, error)
             return
@@ -359,8 +364,10 @@ async def _finish_lead(app: FastAPI, team_build_id: str) -> None:
         row = await s.get(TeamBuild, team_build_id, with_for_update=True)
         if row is None:
             return
-        lead = await s.get(Project, row.lead_project_id, with_for_update=True)
-        if lead is None:
+        lead = await _lead_of(s, row)
+        if lead is None:  # deleted mid-build: settle the team build, never leave it building
+            row.status, row.error, row.ended_at = "failed", LEAD_GONE, _now()
+            await s.commit()
             return
         owner_id = row.owner_id
         before = await current_version(s, lead.id)
@@ -387,6 +394,10 @@ async def _finish_lead(app: FastAPI, team_build_id: str) -> None:
     await _after_activation(app, lead_id, owner_id, before, after)
 
 
+async def _lead_of(db: AsyncSession, row: TeamBuild) -> Project | None:
+    return await db.get(Project, row.lead_project_id, with_for_update=True)
+
+
 async def _fail(app: FastAPI, team_build_id: str, index: int | None, reason: str) -> None:
     """Record a failed step (or the lead's own failure, `index` None) and say so on the
     lead's conversation."""
@@ -405,10 +416,20 @@ async def _fail(app: FastAPI, team_build_id: str, index: int | None, reason: str
         row.status, row.ended_at = "failed", _now()
         row.error = TEAM_BUILD_FAILED.format(name=name, reason=reason)
         if lead is not None:
-            if lead.status == "building":
-                lead.status = "build_failed"
+            await _settle_lead(s, lead)
             lead.messages = [*lead.messages, ui_message("assistant", row.error)]
         await s.commit()
+
+
+async def _settle_lead(db: AsyncSession, lead: Project) -> None:
+    """After a failed team build the lead stays usable: an active employee goes back to
+    `ready` (it keeps running its earlier version and takes changes); a lead never activated
+    goes back to `prd`, so it can be re-planned or approved again. The failed team build can
+    still be retried. (Startup recovery may already have marked it `build_failed`.)"""
+    if lead.status not in ("building", "build_failed"):
+        return
+    employee = await db.scalar(select(Employee.id).where(Employee.project_id == lead.id))
+    lead.status = "ready" if employee is not None else "prd"
 
 
 async def recover_team_builds(app: FastAPI) -> None:
@@ -428,8 +449,7 @@ async def recover_team_builds(app: FastAPI) -> None:
             row.error = build_mod.INTERRUPTED_MESSAGE
             lead = await s.get(Project, row.lead_project_id)
             if lead is not None:
-                if lead.status == "building":
-                    lead.status = "build_failed"
+                await _settle_lead(s, lead)
                 lead.messages = [
                     *lead.messages,
                     ui_message("assistant", build_mod.INTERRUPTED_MESSAGE),
