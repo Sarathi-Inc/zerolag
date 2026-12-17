@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 
 from zerolag.accounts.admin_routes import router as admin_router
 from zerolag.accounts.invites import seed_invites
@@ -56,6 +57,9 @@ from zerolag.outside.token_routes import router as personal_tokens_router
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
+from zerolag.public_api import catch_all_router as v1_catch_all
+from zerolag.public_api import on_invalid as v1_on_invalid
+from zerolag.public_api import router as v1_router
 from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
@@ -298,10 +302,13 @@ def create_app(
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
     app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
+    app.include_router(v1_router)  # public, versioned: a personal token (zlp_) applies
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
     app.router.routes.append(outside_mcp.route(app.state.outside_mcp))  # before REST's catch-all
     app.router.routes.append(account_mcp.route(app.state.account_mcp))  # the exact path `/mcp`
     app.router.routes.extend(outside_a2a.build(app))  # the same
     app.include_router(outside_routes.router)  # public, outside /api: an employee key applies
+    app.include_router(v1_catch_all)  # last: any other /v1 path or method is a 404 sentence
+    app.add_exception_handler(RequestValidationError, v1_on_invalid)  # other paths: FastAPI's
 
     return app

@@ -1,0 +1,232 @@
+"""The `/v1` call: one decorator for every route, so nothing is reachable undeclared.
+
+Before a handler runs: the bearer must be a live personal token (`zlp_…`) whose owner isn't
+disabled (401, one sentence for every case), within the per-minute limit it shares with `/mcp`
+(429 with Retry-After), and holding the call's permission (403 naming it; `"any"` lets every
+live token in). After the handler, or on any refusal once the token is known, the call is
+recorded in the token's audit log and committed with the handler's writes before the answer
+goes out. Refusals are `{"detail": sentence}`; anything unexpected is a 500 sentence that
+holds nothing of the error. Every answer has the public security and no-store headers.
+
+A path or method that isn't a declared call is a 404 (`catch_all_router`, included last).
+"""
+
+import contextlib
+import inspect
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import wraps
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.accounts.models import User
+from zerolag.builder.models import Project
+from zerolag.outside import audit, permissions, routes, tokens
+from zerolag.outside.intake import RETRY_AFTER_S, TOO_FAST_TOKEN
+from zerolag.outside.keys import OutsideRefused
+from zerolag.outside.models import PersonalToken
+from zerolag.scoped import OwnerScope
+from zerolag.sharing.access import AgentAccess
+
+log = logging.getLogger(__name__)
+
+PREFIX = "/v1"
+ANY = "any"  # a call every live token may make
+NOT_OURS = "That isn't part of Zerolag's API."
+FAILED = "Something went wrong. Try again in a minute."
+AGENT_NOT_FOUND = "That agent wasn't found."
+BAD_REQUEST = "That request isn't valid. Check its parameters."
+STATE_PROJECT = "v1_project_id"  # request.state: the agent the call was about, for its event
+
+router = APIRouter(prefix=PREFIX, include_in_schema=True, tags=["v1"])
+catch_all_router = APIRouter(include_in_schema=False)
+
+
+@dataclass(frozen=True)
+class Call:
+    name: str
+    permission: str
+
+
+CALLS: dict[tuple[str, str], Call] = {}
+
+
+@dataclass(frozen=True)
+class Ctx:
+    request: Request
+    db: AsyncSession  # the call's own session; the decorator commits it
+    token: PersonalToken
+    owner: User
+
+
+def permission_sentence(permission: str) -> str:
+    return f"This token needs the {permission} permission for that."
+
+
+def request_for(app: Any) -> Request:
+    """A request with no HTTP behind it, for a `Ctx` built outside a `/v1` call (`/mcp`'s read
+    tools): the Studio functions a view calls read only `request.app` and `request.state`; it
+    carries no headers and no query."""
+    return Request({"type": "http", "method": "GET", "path": PREFIX, "headers": [], "app": app})
+
+
+async def agent(ctx: Ctx, project_id: str) -> AgentAccess:
+    """The owner's own agent `project_id`, if the token reaches it, as the owner's access.
+    Anything else (another person's agent, one shared with the owner, one out of reach, an
+    unknown id) is the same 404. Marks the call's audit event with the agent."""
+    project = await ctx.db.scalar(
+        select(Project).where(
+            Project.id == project_id,
+            Project.owner_id == ctx.owner.id,
+            Project.kind == "agent",
+        )
+    )
+    token = ctx.token
+    if project is None or not (token.all_agents or project.id in (token.project_ids or [])):
+        raise OutsideRefused(404, AGENT_NOT_FOUND)
+    setattr(ctx.request.state, STATE_PROJECT, project.id)
+    owner = ctx.owner
+    return AgentAccess(OwnerScope(ctx.db, owner.id), project, owner, "owner", owner)
+
+
+def _answer(result: Any) -> Response:
+    if isinstance(result, Response):
+        result.headers.update(routes._headers())
+        return result
+    return JSONResponse(jsonable_encoder(result), headers=routes._headers())
+
+
+async def _record(
+    app: Any, request: Request, token: PersonalToken, name: str, outcome: str, status: int
+) -> None:
+    """The call's event in its own session (a refusal before the call had one)."""
+    async with app.state.sessionmaker() as db:
+        project_id = getattr(request.state, STATE_PROJECT, None)
+        await audit.record(db, token, name, outcome, status, project_id)
+        await db.commit()
+
+
+async def _run(
+    request: Request,
+    key: tuple[str, str],
+    handler: Callable[..., Awaitable[Any]],
+    params: dict[str, Any],
+) -> Response:
+    app = request.app
+    try:
+        token = await tokens.authenticate_and_commit(app, routes._bearer(request))
+    except OutsideRefused as exc:
+        return routes._refused(exc)  # no token: nothing to record against
+    call = CALLS[key]  # read each time: the registry is the source of truth
+    async with app.state.sessionmaker() as db:
+        owner = await db.get(User, token.owner_id)
+        if owner is None or owner.disabled_at is not None:
+            refusal: OutsideRefused | None = OutsideRefused(401, tokens.BAD_TOKEN)
+        elif not routes._rate_ok(app, token.id):  # one count with /mcp's
+            refusal = OutsideRefused(429, TOO_FAST_TOKEN, RETRY_AFTER_S)
+        elif call.permission != ANY and not permissions.has(token, call.permission):
+            refusal = OutsideRefused(403, permission_sentence(call.permission))
+        else:
+            refusal = None
+        if refusal is not None:
+            await audit.record(db, token, call.name, "refused", refusal.status)
+            await db.commit()
+            return routes._refused(refusal)
+        ctx = Ctx(request=request, db=db, token=token, owner=owner)
+        try:
+            answer = _answer(await handler(ctx, **params))
+        except (OutsideRefused, HTTPException) as exc:
+            await db.rollback()
+            if isinstance(exc, HTTPException):
+                sentence = exc.detail if isinstance(exc.detail, str) else FAILED
+                exc = OutsideRefused(exc.status_code, sentence)
+            await _record(app, request, token, call.name, "refused", exc.status)
+            return routes._refused(exc)
+        except Exception:
+            log.exception("/v1 call %s failed", call.name)
+            await db.rollback()
+            await _record(app, request, token, call.name, "failed", 500)
+            return routes._error(500, FAILED)
+        project_id = getattr(request.state, STATE_PROJECT, None)
+        try:
+            await audit.record(db, token, call.name, "done", answer.status_code, project_id)
+            await db.commit()  # the handler's writes and the event, before the answer
+        except Exception:
+            # no event, no answer: the call failed as a whole (its writes rolled back)
+            log.exception("/v1 call %s could not be recorded", call.name)
+            with contextlib.suppress(Exception):
+                await db.rollback()
+            return routes._error(500, FAILED)
+        return answer
+
+
+def call(method: str, path: str, name: str, permission: str):
+    """Declares `method path` (the full path, `/v1/…`) as the call `name`, needing
+    `permission` (one of `permissions.PERMISSIONS`, or "any"). The handler takes `ctx: Ctx`
+    first; its other parameters are FastAPI's (path and query), as on any route."""
+    if not path.startswith(PREFIX + "/"):
+        raise ValueError(f"a /v1 call's path starts with {PREFIX}/: {path!r}")
+    if permission != ANY and permission not in permissions.PERMISSIONS:
+        raise ValueError(f"unknown permission {permission!r}")
+    key = (method.upper(), path)
+    if key in CALLS:
+        raise ValueError(f"{key} is declared twice")
+
+    def register(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        sig = inspect.signature(handler, eval_str=True)
+        rest = [
+            p.replace(kind=inspect.Parameter.KEYWORD_ONLY)
+            for p in list(sig.parameters.values())[1:]  # past ctx
+        ]
+        request_param = inspect.Parameter(
+            "_v1_request", inspect.Parameter.KEYWORD_ONLY, annotation=Request
+        )
+
+        @wraps(handler)
+        async def endpoint(_v1_request: Request, **params: Any) -> Response:
+            return await _run(_v1_request, key, handler, params)
+
+        endpoint.__signature__ = sig.replace(  # type: ignore[attr-defined]
+            parameters=[request_param, *rest], return_annotation=Response
+        )
+        CALLS[key] = Call(name=name, permission=permission)
+        router.add_api_route(
+            path[len(PREFIX) :],
+            endpoint,
+            methods=[key[0]],
+            name=name,
+            response_model=None,
+        )
+        return handler
+
+    return register
+
+
+async def on_invalid(request: Request, exc: RequestValidationError) -> Response:
+    """A `/v1` call whose path or query doesn't parse: a sentence, never FastAPI's error list.
+    Other routes keep FastAPI's answer."""
+    path = request.url.path
+    if path != PREFIX and not path.startswith(PREFIX + "/"):
+        return await request_validation_exception_handler(request, exc)
+    return routes._error(422, BAD_REQUEST)
+
+
+@catch_all_router.api_route(
+    PREFIX + "/{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
+@catch_all_router.api_route(
+    PREFIX, methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+)
+async def not_ours(path: str = "") -> Response:
+    """Anything under `/v1` that isn't a declared call. No token check and no event: it names
+    no call, and the same 404 for everyone tells a caller nothing."""
+    return routes._error(404, NOT_OURS)

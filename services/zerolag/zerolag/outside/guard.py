@@ -14,9 +14,10 @@ With `require_key=False` (the public agent card) it only checks the employee exi
 outside access on: GET only, no key, no body, no rate limit.
 
 With `mode="token"` (Zerolag's own MCP server at `/mcp`) there is no slug: the bearer is a
-personal token (`tokens.authenticate`, its last use committed), the minute limit counts by
-the token's id, and the caller is a `TokenCaller`. Each mode takes only its own kind: an
-employee key on `/mcp`, or a personal token on `/employees/<slug>/…`, is refused (401).
+personal token (`tokens.authenticate`, its last use committed) whose owner isn't disabled,
+the minute limit counts by the token's id, and the caller is a `TokenCaller`. Each mode takes
+only its own kind: an employee key on `/mcp`, or a personal token on `/employees/<slug>/…`, is
+refused (401).
 """
 
 from collections.abc import Awaitable, Callable, MutableMapping
@@ -27,6 +28,7 @@ from typing import Any, Literal
 from sqlalchemy import select
 from starlette.requests import Request
 
+from zerolag.accounts.models import User
 from zerolag.employees.models import Employee
 from zerolag.outside import routes, tokens
 from zerolag.outside.intake import RETRY_AFTER_S, TOO_FAST_TOKEN
@@ -131,6 +133,10 @@ async def _key_caller(request: Request, slug: str) -> Caller:
 async def _token_caller(request: Request) -> TokenCaller:
     app = request.app
     token = await tokens.authenticate_and_commit(app, routes._bearer(request))
+    async with app.state.sessionmaker() as db:
+        owner = await db.get(User, token.owner_id)
+    if owner is None or owner.disabled_at is not None:  # as /v1: one sentence for every case
+        raise OutsideRefused(401, tokens.BAD_TOKEN)
     if not routes._rate_ok(app, token.id):  # ids differ by prefix: one count with keys' is safe
         raise OutsideRefused(429, TOO_FAST_TOKEN, RETRY_AFTER_S)
     return TokenCaller(token=token, owner_id=token.owner_id)

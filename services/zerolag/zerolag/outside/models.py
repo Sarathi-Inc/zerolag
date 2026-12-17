@@ -6,6 +6,7 @@ question are stored sealed (Fernet): they hold the caller's data.
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import (
@@ -16,10 +17,12 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
     false,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -31,6 +34,7 @@ TaskStatus = Literal[
 ]
 TaskEventKind = Literal["status", "tool_call", "cost"]
 WebhookEvent = Literal["waiting", "ended"]
+TokenEventOutcome = Literal["done", "refused", "requested", "failed"]
 
 # How an outside task's key or token is named on approval cards, Work runs and Delegate history.
 FROM_OUTSIDE = "From outside · "
@@ -56,8 +60,8 @@ class EmployeeKey(Base):
 
 class PersonalToken(Base):
     """The owner's own token (`zlp_…`) for Zerolag's MCP server: shown once, stored hashed,
-    always expiring. It reaches every employee of the owner's, or the chosen ones, and
-    Delegate when `delegate` is on."""
+    always expiring. It holds `permissions` over the owner's own agents (all, or the chosen
+    `project_ids`), and may spend up to `daily_cap_usd` a day."""
 
     __tablename__ = "personal_tokens"
     __table_args__ = (Index("ix_personal_tokens_owner_id", "owner_id"),)
@@ -66,13 +70,37 @@ class PersonalToken(Base):
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(60))
     token_hash: Mapped[str] = mapped_column(String, unique=True)
-    all_employees: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    employee_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # Employee.id values
-    delegate: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    permissions: Mapped[list[str]] = mapped_column(JSON, default=list)
+    all_agents: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    project_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # Project.id values
+    daily_cap_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    confirm_risky: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class TokenEvent(Base):
+    """One call a personal token made: which call, on which agent, how it ended. Never its
+    arguments or result. Kept 90 days (`outside/audit.py`)."""
+
+    __tablename__ = "token_events"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('done','refused','requested','failed')", name="ck_token_events_outcome"
+        ),
+        Index("ix_token_events_token_id_created_at", "token_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("tev"))
+    token_id: Mapped[str] = mapped_column(ForeignKey("personal_tokens.id", ondelete="CASCADE"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    call: Mapped[str] = mapped_column(String(60))
+    project_id: Mapped[str | None] = mapped_column(String, default=None)
+    outcome: Mapped[TokenEventOutcome] = mapped_column(String)
+    status: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class EmployeeTask(Base):

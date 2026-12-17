@@ -19,16 +19,19 @@ import {
   TokenList,
 } from "@/components/studio/settings/personal-access";
 import {
-  DELEGATE_WARNING,
+  OFFERED_PERMISSIONS,
   REVOKE_TOKEN_CONFIRM,
   TOKEN_SHOWN_ONCE,
   canCreate,
   claudeCodeConfig,
+  defaultCap,
+  curlExample,
   dateBounds,
   expiryFields,
   expiryWords,
   reachWords,
   sortTokens,
+  type Permission,
   type PersonalToken,
 } from "@/lib/personal-tokens";
 import { HistoryListView } from "@/components/studio/delegate/history-list";
@@ -38,9 +41,11 @@ import type { ThreadSummary } from "@/lib/assistant";
 const token = (over: Partial<PersonalToken> = {}): PersonalToken => ({
   id: "ptk1",
   name: "Claude Code",
-  all_employees: true,
-  employee_ids: [],
-  delegate: false,
+  permissions: ["read", "use"],
+  all_agents: true,
+  project_ids: [],
+  daily_cap_usd: "10.00",
+  confirm_risky: true,
   created_at: "2026-12-15T08:00:00Z",
   expires_at: "2027-03-15T08:00:00Z",
   last_used_at: null,
@@ -48,21 +53,24 @@ const token = (over: Partial<PersonalToken> = {}): PersonalToken => ({
 });
 
 describe("personal tokens", () => {
-  it("lists reach, Delegate, expiry and last use, with a Revoke button", () => {
+  it("lists permissions, reach, cap and expiry, with Activity and a Revoke button", () => {
     const out = renderToStaticMarkup(
       createElement(TokenList, {
-        tokens: [token(), token({ id: "ptk2", name: "Cursor", all_employees: false, employee_ids: ["e1"], delegate: true })],
+        tokens: [token(), token({ id: "ptk2", name: "Cursor", all_agents: false, project_ids: ["e1"], permissions: ["delegate"], daily_cap_usd: "2.50" })],
         names: { e1: "Sales helper" },
         busy: false,
         onRevoke: () => {},
       }),
     );
-    expect(out).toContain("All AI employees");
+    expect(out).toContain("All agents");
     expect(out).toContain("Sales helper");
-    expect(out).toContain("Delegate on");
-    expect(out).toContain("Delegate off");
+    expect(out).toContain("Read, Use");
+    expect(out).toContain("Delegate");
+    expect(out).toContain("$10.00 a day");
+    expect(out).toContain("$2.50 a day");
     expect(out).toContain("Never used");
     expect(out).toContain("Expires");
+    expect(out).toContain("Activity");
     expect(out).toContain('aria-label="Revoke Claude Code"');
   });
   it("shows an expired token as Expired, after the live ones", () => {
@@ -79,17 +87,49 @@ describe("personal tokens", () => {
     expect(out).not.toContain("Expires Mon 1 Dec");
     expect(out.indexOf("Claude Code")).toBeLessThan(out.indexOf("Old tool"));
   });
-  it("a token may reach only Delegate", () => {
-    const f = { name: "Claude Code", all: false, chosen: [] as string[], delegate: false, expiry: "90" as const, date: "" };
-    expect(canCreate(f)).toBe(false); // reaches nothing
-    expect(canCreate({ ...f, delegate: true })).toBe(true); // Delegate only
-    expect(canCreate({ ...f, chosen: ["e1"] })).toBe(true);
-    expect(canCreate({ ...f, all: true })).toBe(true);
-    expect(canCreate({ ...f, delegate: true, name: " " })).toBe(false);
-    expect(canCreate({ ...f, delegate: true, expiry: "date" })).toBe(false);
+  it("canCreate needs a permission, reach for read or use, a cap and a date", () => {
+    const f = { name: "Claude Code", permissions: [] as Permission[], all: false, chosen: [] as string[], cap: "10.00", expiry: "90" as const, date: "" };
+    expect(canCreate(f)).toBe(false); // no permission
+    expect(canCreate({ ...f, permissions: ["use"] })).toBe(false); // no reach
+    expect(canCreate({ ...f, permissions: ["read"] })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["read:sensitive"] })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["delegate"] })).toBe(true); // Delegate alone
+    expect(canCreate({ ...f, permissions: ["use"], chosen: ["a1"] })).toBe(true);
+    expect(canCreate({ ...f, permissions: ["read"], all: true })).toBe(true);
+    expect(canCreate({ ...f, permissions: ["delegate"], name: " " })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "" })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "0" })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "0.49" })).toBe(false); // below $0.50
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "0.004" })).toBe(false); // sent as 0.00
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "0.50" })).toBe(true);
+    expect(canCreate({ ...f, permissions: ["delegate"], ownerCap: 5 })).toBe(false); // above the owner's
+    expect(canCreate({ ...f, permissions: ["delegate"], cap: "5", ownerCap: 5 })).toBe(true);
+    expect(canCreate({ ...f, permissions: ["delegate"], expiry: "date" })).toBe(false);
+  });
+  it("starts the cap at $10 or the owner's lower cap", () => {
+    expect(defaultCap(null)).toBe("10.00");
+    expect(defaultCap(25)).toBe("10.00");
+    expect(defaultCap(2)).toBe("2.00");
+    const out = renderToStaticMarkup(createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {}, ownerCap: 2 }));
+    expect(out).toContain('value="2.00"');
+    expect(out).toContain("At most your own daily cap of $2.00, and at least $0.50");
   });
   it("names the reach in words", () => {
-    expect(reachWords(token({ all_employees: false, employee_ids: ["x"] }), {})).toBe("An AI employee");
+    expect(reachWords(token(), {})).toBe("All agents");
+    expect(reachWords(token({ all_agents: false, project_ids: ["x", "y"] }), { x: "Sales helper" })).toBe("Sales helper, An agent");
+    expect(reachWords(token({ all_agents: false, project_ids: [] }), {})).toBe("No agents");
+  });
+  it("offers four permissions with the agreed words", () => {
+    expect(OFFERED_PERMISSIONS.map((p) => p.value)).toEqual(["read", "read:sensitive", "use", "delegate"]);
+    expect(OFFERED_PERMISSIONS[1].description).toBe(
+      "Read details — also allowed actions and custom app addresses. Never secret values.",
+    );
+    expect(OFFERED_PERMISSIONS[3].description).toBe(
+      "Delegate — ask Delegate. It can act across your account; actions still wait for your approval.",
+    );
+  });
+  it("curlExample builds the /v1/me line with no real token", () => {
+    expect(curlExample("https://zl.example.com/")).toBe('curl -H "Authorization: Bearer <your token>" https://zl.example.com/v1/me');
   });
   it("the config has a placeholder, never a real token", () => {
     const cfg = claudeCodeConfig("https://zl.example.com/");
@@ -109,12 +149,14 @@ describe("personal tokens", () => {
     expect(TOKEN_SHOWN_ONCE).toBe("Copy it now: it won't be shown again.");
     expect(out.split("zlp_secret").length).toBe(2); // not in the config
   });
-  it("the form carries the exact Delegate warning and the three expiries", () => {
+  it("the form offers permissions, reach, cap, a locked risky-action box and the three expiries", () => {
     const out = renderToStaticMarkup(
-      createElement(CreateTokenForm, { employees: [], busy: false, onCreate: () => {} }),
+      createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {} }),
     );
-    expect(DELEGATE_WARNING).toBe("Anything you could ask Delegate, this token can ask. Actions still wait for your approval.");
-    expect(out).toContain("Anything you could ask Delegate, this token can ask. Actions still wait for your approval.");
+    for (const p of OFFERED_PERMISSIONS) expect(out).toContain(p.description.replace("won't", "won&#x27;t"));
+    expect(out).toContain("At most your own daily cap");
+    expect(out).toContain("Confirm risky actions in Zerolag");
+    expect(out).toContain("Deploying and other risky actions will wait for you here.");
     expect(out).toContain("In 30 days");
     expect(out).toContain("In 90 days");
     expect(out).toContain("On a date");
@@ -127,7 +169,7 @@ describe("personal tokens", () => {
   });
   it("bounds the expiry date from tomorrow to 364 days out", () => {
     expect(dateBounds(new Date("2026-12-15T22:00:00Z"))).toEqual({ min: "2026-12-16", max: "2027-12-14" });
-    const form = createElement(CreateTokenForm, { employees: [], busy: false, onCreate: () => {} });
+    const form = createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {} });
     expect(renderToStaticMarkup(form)).not.toContain('type="date"'); // only after "On a date"
   });
   it("words the revoke confirmation", () => {

@@ -65,6 +65,7 @@ from zerolag.outside.models import (
     PersonalToken,
     WebhookDelivery,
 )
+from zerolag.outside.permissions import has
 from zerolag.teams.limits import is_lead, lead_usd
 
 log = logging.getLogger(__name__)
@@ -581,8 +582,10 @@ async def _gone(db: AsyncSession, task: EmployeeTask, employee: Employee | None)
     if token.expires_at <= _now():
         return TOKEN_EXPIRED
     if task.employee_id is None:
-        return None if token.delegate else NO_DELEGATE
-    if employee is not None and not (token.all_employees or employee.id in token.employee_ids):
+        return None if has(token, "delegate") else NO_DELEGATE
+    if employee is not None and not (
+        has(token, "use") and (token.all_agents or employee.project_id in (token.project_ids or []))
+    ):
         return OUT_OF_REACH
     return None
 
@@ -703,6 +706,7 @@ async def _try_start(app: Any, task_id: str) -> str:
                     thread_id = thread.id
                     messages = outside_messages(text, given.get("data"), name)
                 owner_id = task.owner_id
+                personal_token_id = task.token_id
                 limits = _job_limits(task.limits_json)
                 await db.commit()
             except Exception as exc:  # noqa: BLE001 - never block the queue behind it
@@ -721,6 +725,7 @@ async def _try_start(app: Any, task_id: str) -> str:
                 limits=limits,
                 agent_id=agent_id,
                 outside=True,
+                personal_token_id=personal_token_id,
             )
         except jobs.JobRefused as exc:
             sentence = str(exc)

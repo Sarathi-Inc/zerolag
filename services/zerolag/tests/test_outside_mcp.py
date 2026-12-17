@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 import httpx2
 import pytest
 import pytest_asyncio
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -42,7 +42,7 @@ from zerolag.config import Settings
 from zerolag.outside.intake import BAD_INPUT
 
 TOOLS = ["start_task", "get_task", "cancel_task"]
-DBOS_DB = "zerolag_dbos_test_outside_mcp"
+DBOS_DB = side_db("zerolag_dbos_test_outside_mcp")
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 
 

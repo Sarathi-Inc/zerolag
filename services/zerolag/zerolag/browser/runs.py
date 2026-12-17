@@ -582,7 +582,8 @@ async def start(
         # The run's own model token: the job token's purpose and outside flag, so an agent's
         # or an outside task's run spends from the agents' share (the Assistant's chat run,
         # like the Assistant, from the owner's cap only). It ends with the run (revoked) and
-        # at the latest at its minutes plus 5.
+        # at the latest at its minutes plus 5. A personal token's job keeps its token, so the
+        # run's spend counts against that token's cap too.
         if token.purpose in AGENT_PURPOSES:
             plaintext, row_t = await issue_token(
                 db,
@@ -593,6 +594,7 @@ async def start(
                 long_running=token.long_running,
                 expires_at=_token_end(settings),
                 outside=token.outside,
+                personal_token_id=token.personal_token_id,
             )
         else:
             plaintext, row_t = await issue_token(
@@ -602,6 +604,7 @@ async def start(
                 TOKEN_NAME,
                 agent_id=token.agent_id,
                 expires_at=_token_end(settings),
+                personal_token_id=token.personal_token_id,
             )
         run = BrowserRun(
             owner_id=owner_id,

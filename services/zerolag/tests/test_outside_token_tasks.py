@@ -5,6 +5,7 @@ the same thread as a new task."""
 # ruff: noqa: F401, F811
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -32,6 +33,7 @@ from zerolag.assistant import tools as brain
 from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.connections.approval_routes import _sources
 from zerolag.employees import spec as employee_spec
+from zerolag.employees.models import Employee
 from zerolag.outside import intake, tokens
 from zerolag.outside import tasks as ot
 from zerolag.outside.keys import OutsideRefused
@@ -47,9 +49,11 @@ async def _token(app, owner: str, *, name="Claude Code", delegate=False, ids=Non
             db,
             owner,
             name=name,
-            all_employees=all_ and ids is None,
-            employee_ids=ids or [],
-            delegate=delegate,
+            permissions=["use", "delegate"] if delegate else ["use"],
+            all_agents=all_ and ids is None,
+            project_ids=[(await db.get(Employee, i)).project_id for i in (ids or [])],
+            daily_cap_usd=Decimal("10.00"),
+            confirm_risky=True,
             expires_at=datetime.now(UTC) + timedelta(days=30),
         )
         await db.commit()
@@ -126,7 +130,9 @@ async def test_a_token_task_needs_the_employee_in_reach_and_the_token_live(runni
     assert [t.status for t in queued] == ["queued", "queued"]
     async with app.state.sessionmaker() as db:
         await db.execute(
-            update(PersonalToken).where(PersonalToken.id == token.id).values(employee_ids=[two.id])
+            update(PersonalToken)
+            .where(PersonalToken.id == token.id)
+            .values(project_ids=[two.project_id])
         )
         await db.commit()
     opened.set()
@@ -137,7 +143,9 @@ async def test_a_token_task_needs_the_employee_in_reach_and_the_token_live(runni
         assert (await ot.view(app, ended))["error"] == ot.OUT_OF_REACH
     async with app.state.sessionmaker() as db:
         await db.execute(
-            update(PersonalToken).where(PersonalToken.id == token.id).values(employee_ids=[one.id])
+            update(PersonalToken)
+            .where(PersonalToken.id == token.id)
+            .values(project_ids=[one.project_id])
         )
         await db.commit()
     opened = gate(app, [FINAL])
@@ -338,9 +346,11 @@ async def test_authenticate_and_commit_records_last_used(app):
             db,
             owner,
             name="Claude Code",
-            all_employees=True,
-            employee_ids=[],
-            delegate=False,
+            permissions=["use"],
+            all_agents=True,
+            project_ids=[],
+            daily_cap_usd=Decimal("10.00"),
+            confirm_risky=True,
             expires_at=datetime.now(UTC) + timedelta(days=30),
         )
         await db.commit()

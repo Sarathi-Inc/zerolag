@@ -24,7 +24,12 @@ _QUANTUM = Decimal("0.000001")
 LIMIT_HEADER = "x-zerolag-limit"
 
 LimitCode = Literal[
-    "daily_limit", "monthly_limit", "agent_share_limit", "account_disabled", "helper_limit"
+    "daily_limit",
+    "monthly_limit",
+    "agent_share_limit",
+    "account_disabled",
+    "helper_limit",
+    "token_limit",
 ]
 
 _DAILY = "You've reached your daily spending limit of "
@@ -32,6 +37,8 @@ _MONTHLY = "You've reached your monthly spending limit of "
 _SHARE = "Deployed agents have used their share of today's limit "
 # A collaborator's own limit on one shared agent: theirs to see, never rewritten for them.
 _HELPER = "This agent's helper allowance for today is used up."
+# A personal token's own daily cap: the owner raises it on the token's page.
+_TOKEN = "This token has reached its daily spending cap of "
 # Every refusal sentence starts with its prefix (the amounts and times come after).
 _PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
     (_DAILY, "daily_limit"),
@@ -39,6 +46,7 @@ _PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
     (_SHARE, "agent_share_limit"),
     (DISABLED, "account_disabled"),
     (_HELPER, "helper_limit"),
+    (_TOKEN, "token_limit"),
 )
 # Sentences stored before the admin page (run errors, feedback notes): recognised, never made.
 _LEGACY_PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
@@ -119,7 +127,7 @@ def with_contact(sentence: str, code: str, settings: Settings) -> str:
     """The Studio's form of a refusal: who to ask, when a contact email is set."""
     if code == "account_disabled":
         return disabled_sentence(settings)
-    if code == "helper_limit":  # the owner raises it, not the admin
+    if code in ("helper_limit", "token_limit"):  # the owner raises it, not the admin
         return sentence
     email = settings.contact_email()
     return f"{sentence} To raise it, contact {email}." if email else sentence
@@ -309,6 +317,47 @@ async def helper_spent_today(
     return total.quantize(_QUANTUM)
 
 
+async def token_spent_today(
+    db: AsyncSession, personal_token_id: str, now: datetime, tz: str | None
+) -> Decimal:
+    """Model plus tool spend since midnight in the owner's zone caused by one personal token's
+    tasks (its jobs' model tokens)."""
+    start, end = day_bounds(now, tz)
+    total = Decimal(0)
+    for table in (UsageEvent, ToolEvent):
+        part = await db.scalar(
+            select(func.coalesce(func.sum(table.cost_usd), 0))
+            .select_from(table)
+            .join(ModelToken, ModelToken.id == table.token_id)
+            .where(
+                ModelToken.personal_token_id == personal_token_id,
+                table.created_at >= start,
+                table.created_at < end,
+            )
+        )
+        total += Decimal(part)
+    return total.quantize(_QUANTUM)
+
+
+async def token_refusal(
+    db: AsyncSession, personal_token_id: str, user: User, settings: Settings, now: datetime
+) -> Refusal | None:
+    """Why this personal token's work may not spend now, or None: its own daily cap (never
+    above the owner's) is reached. Days are the owner's."""
+    from zerolag.outside.models import PersonalToken  # lazy: outside imports this module
+
+    now = now.astimezone(UTC)
+    token = await db.get(PersonalToken, personal_token_id)
+    if token is None:
+        return None
+    tz = user.timezone
+    cap = min(token.daily_cap_usd, effective_cap(user, settings))
+    if await token_spent_today(db, personal_token_id, now, tz) >= cap:
+        at = day_bounds(now, tz)[1]
+        return Refusal("token_limit", f"{_TOKEN}${cap:.2f}. It renews at {_when(at, now, tz)}.", at)
+    return None
+
+
 async def limit_refusal(
     db: AsyncSession, user: User, settings: Settings, now: datetime
 ) -> Refusal | None:
@@ -346,7 +395,7 @@ async def spend_refusal(
 ) -> Refusal | None:
     """Why this token may not spend now, or None. The account's limits come first, then
     the agents' share for agent tokens, then the agent's helper allowance for a
-    collaborator's token. Days are the owner's (`user`, the token's owner)."""
+    collaborator's token, then a personal token's own cap. Days are the owner's (`user`, the token's owner)."""
     now = now.astimezone(UTC)
     tz = user.timezone
     if (refusal := await limit_refusal(db, user, settings, now)) is not None:
@@ -368,6 +417,8 @@ async def spend_refusal(
             at = day_bounds(now, tz)[1]
             when = _when(at, now, tz)
             return Refusal("helper_limit", f"{_HELPER} It renews at {when}.", at)
+    if token.personal_token_id is not None:
+        return await token_refusal(db, token.personal_token_id, user, settings, now)
     return None
 
 

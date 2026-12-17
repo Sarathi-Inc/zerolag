@@ -2,34 +2,41 @@
 token allows it) through Zerolag's MCP server.
 
 A token is shown once and stored hashed, and always expires (at most MAX_EXPIRY_DAYS away). It
-reaches every employee of the owner's, or the chosen ones, active or paused. It is the owner's
+holds permissions over every agent of the owner's, or the chosen ones (employees active or
+paused). It is the owner's
 own, so it doesn't need an employee's outside access switch (keys and the per-employee
 addresses still do).
 """
 
 import secrets
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
+from zerolag.builder.models import Project
+from zerolag.config import Settings
 from zerolag.employees.models import Employee
 from zerolag.outside.keys import LAST_USED_EVERY, OutsideRefused
 from zerolag.outside.models import PersonalToken
+from zerolag.outside.permissions import normalise
 from zerolag.proxy.tokens import hash_token
 
 TOKEN_PREFIX = "zlp_"
 MAX_EXPIRY_DAYS = 365
 NAME_MAX = 60
-MAX_EMPLOYEES = 200
+MAX_AGENTS = 200
+MIN_CAP = Decimal("0.50")
 
 BAD_TOKEN = "That token isn't valid."
 NOT_FOUND = "That token wasn't found."
-NOT_YOURS = "Choose AI employees you own."
+NOT_YOURS = "Choose agents you own."
 BAD_EXPIRY = "Choose an expiry in the future, at most a year away."
-REACHES_NOTHING = "Choose at least one AI employee, or Delegate."
-TOO_MANY_EMPLOYEES = "A token can reach at most 200 AI employees by name. Choose all instead."
+TOO_MANY_AGENTS = "A token can reach at most 200 agents by name. Choose all instead."
+BAD_CAP = "Choose a daily spending cap from $0.50 up to your own daily cap."
 BAD_NAME = "Give the token a name of 1 to 60 characters on one line."
 
 
@@ -48,39 +55,56 @@ async def create(
     owner_id: str,
     *,
     name: str,
-    all_employees: bool,
-    employee_ids: list[str],
-    delegate: bool,
+    permissions: list[str],
+    all_agents: bool,
+    project_ids: list[str],
+    daily_cap_usd: Decimal,
+    confirm_risky: bool,
     expires_at: datetime,
+    settings: Settings | None = None,
 ) -> tuple[PersonalToken, str]:
     """A new token and its plaintext (shown once)."""
+    from zerolag.proxy.limits import effective_cap  # lazy: keeps this module light
+
     name = clean_name(name)
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     now = datetime.now(UTC)
     if expires_at <= now or expires_at > now + timedelta(days=MAX_EXPIRY_DAYS):
         raise OutsideRefused(422, BAD_EXPIRY)
-    if len(employee_ids) > MAX_EMPLOYEES:
-        raise OutsideRefused(422, TOO_MANY_EMPLOYEES)
-    chosen = list(dict.fromkeys(employee_ids))  # once each, in order
-    if not all_employees and not chosen and not delegate:
-        raise OutsideRefused(422, REACHES_NOTHING)
+    granted = normalise(permissions)
+    if len(project_ids) > MAX_AGENTS:
+        raise OutsideRefused(422, TOO_MANY_AGENTS)
+    chosen = list(dict.fromkeys(project_ids))  # once each, in order
     if chosen:
         owned = set(
             await db.scalars(
-                select(Employee.id).where(Employee.owner_id == owner_id, Employee.id.in_(chosen))
+                select(Project.id).where(
+                    Project.owner_id == owner_id,
+                    Project.kind == "agent",
+                    Project.id.in_(chosen),
+                )
             )
         )
         if owned != set(chosen):
             raise OutsideRefused(422, NOT_YOURS)
+    owner = await db.get(User, owner_id)
+    if owner is None:
+        raise OutsideRefused(404, NOT_FOUND)
+    cap = Decimal(daily_cap_usd)
+    if not cap.is_finite() or cap < MIN_CAP or cap > effective_cap(owner, settings or Settings()):
+        raise OutsideRefused(422, BAD_CAP)
+    cap = cap.quantize(Decimal("0.01"))
     plaintext = TOKEN_PREFIX + secrets.token_urlsafe(32)
     token = PersonalToken(
         owner_id=owner_id,
         name=name,
         token_hash=hash_token(plaintext),
-        all_employees=all_employees,
-        employee_ids=[] if all_employees else chosen,
-        delegate=delegate,
+        permissions=granted,
+        all_agents=all_agents,
+        project_ids=[] if all_agents else chosen,
+        daily_cap_usd=cap,
+        confirm_risky=confirm_risky,
         expires_at=expires_at,
     )
     db.add(token)
@@ -124,13 +148,23 @@ async def authenticate(db: AsyncSession, bearer: str | None, now: datetime) -> P
     return token
 
 
+async def reachable_projects(db: AsyncSession, token: PersonalToken) -> list[Project]:
+    """The owner's own agents in the token's reach (never ones shared with the owner),
+    oldest first."""
+    stmt = select(Project).where(Project.owner_id == token.owner_id, Project.kind == "agent")
+    if not token.all_agents:
+        stmt = stmt.where(Project.id.in_(token.project_ids or []))
+    return list(await db.scalars(stmt.order_by(Project.created_at, Project.id)))
+
+
 async def reachable(db: AsyncSession, token: PersonalToken) -> list[Employee]:
-    """The owner's employees in the token's scope, active or paused, oldest first."""
+    """The owner's employees whose agent is in the token's reach, active or paused, oldest
+    first."""
     stmt = select(Employee).where(
         Employee.owner_id == token.owner_id, Employee.status.in_(("active", "paused"))
     )
-    if not token.all_employees:
-        stmt = stmt.where(Employee.id.in_(token.employee_ids or []))
+    if not token.all_agents:
+        stmt = stmt.where(Employee.project_id.in_(token.project_ids or []))
     return list(await db.scalars(stmt.order_by(Employee.created_at, Employee.id)))
 
 

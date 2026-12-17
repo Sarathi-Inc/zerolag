@@ -2,6 +2,10 @@
 
 Date: 2026-12-15. Status: draft for the owner's review.
 
+> Note, 2026-12-17: the non-goal "changing what an employee is from outside" is lifted by the
+> design `2026-12-17-zerolag-build-from-your-ai-tool-design.md`. Personal tokens now carry
+> permissions (`read`, `read:sensitive`, `use`, `delegate`), and a read API at `/v1` was added.
+
 ## Why
 
 AI employees (and Delegate) only work inside the Studio today: every route needs the owner's

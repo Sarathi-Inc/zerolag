@@ -191,6 +191,10 @@ class AssistantJob(Base):
     actor_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), default=None
     )
+    # The personal token whose task this job serves (None: not an outside token's work).
+    personal_token_id: Mapped[str | None] = mapped_column(
+        ForeignKey("personal_tokens.id", ondelete="SET NULL"), default=None
+    )
     # The job's current in-process model token (never shown; revoked when the job ends).
     token_id: Mapped[str | None] = mapped_column(String, default=None)
     input_json: Mapped[str] = mapped_column(Text)  # Fernet ciphertext: the first messages
