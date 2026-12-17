@@ -31,6 +31,7 @@ from zerolag.outside.guard import KeyGuard, token_caller
 from zerolag.outside.keys import NOT_FOUND, OutsideRefused
 from zerolag.outside.mcp import Started, _guarded
 from zerolag.outside.models import PersonalToken
+from zerolag.outside.permissions import has
 
 PATH = "/mcp"
 NAME = "Zerolag"
@@ -55,7 +56,7 @@ class EmployeeEntry(BaseModel):
 class _Server(MCPServer):
     async def list_tools(self) -> list[MCPTool]:
         tools = await super().list_tools()
-        if token_caller().token.delegate:
+        if has(token_caller().token, "delegate"):
             return tools
         return [t for t in tools if t.name not in DELEGATE_TOOLS]
 
@@ -66,7 +67,7 @@ def _token() -> PersonalToken:
 
 def _with_delegate() -> PersonalToken:
     token = _token()
-    if not token.delegate:
+    if not has(token, "delegate"):
         raise OutsideRefused(403, NO_DELEGATE)
     return token
 
@@ -76,7 +77,10 @@ def _key(text: str) -> str:
 
 
 async def _reachable(app: FastAPI, token: PersonalToken) -> list[tuple[Employee, str]]:
-    """The token's employees, oldest first, each with the name people see."""
+    """The token's employees, oldest first, each with the name people see (none without
+    `use`)."""
+    if not has(token, "use"):
+        return []
     async with app.state.sessionmaker() as db:
         employees = await tokens.reachable(db, token)
         if not employees:

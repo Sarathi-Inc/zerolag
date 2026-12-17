@@ -474,7 +474,7 @@ async def test_personal_token_writes_are_visible_immediately(app):
 
     try:
         probed.arm("POST", "/api/personal-tokens", status)
-        made = {"name": "Laptop", "all_employees": True, "employee_ids": [], "delegate": False}
+        made = {"name": "Laptop", "permissions": ["use"], "all_agents": True}
         r = await c.post("/api/personal-tokens", json=made)
         assert r.status_code == 201, r.text
         assert probed.result == 200

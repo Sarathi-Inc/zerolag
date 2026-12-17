@@ -8,6 +8,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import httpx2
 import pytest
@@ -76,9 +77,11 @@ async def _token(app, owner: str, *, ids=None, delegate=False, name="Claude Code
             db,
             owner,
             name=name,
-            all_employees=ids is None,
-            employee_ids=ids or [],
-            delegate=delegate,
+            permissions=["use", "delegate"] if delegate else ["use"],
+            all_agents=ids is None,
+            project_ids=[(await db.get(Employee, i)).project_id for i in (ids or [])],
+            daily_cap_usd=Decimal("10.00"),
+            confirm_risky=True,
             expires_at=datetime.now(UTC) + timedelta(days=30),
         )
         await db.commit()

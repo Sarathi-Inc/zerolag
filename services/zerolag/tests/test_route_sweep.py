@@ -387,7 +387,7 @@ async def _create_personal_token(client: httpx.AsyncClient):
     """A personal token of A's."""
     r = await client.post(
         "/api/personal-tokens",
-        json={"name": "A's token", "all_employees": True, "employee_ids": [], "delegate": False},
+        json={"name": "A's token", "permissions": ["use"], "all_agents": True},
     )
     assert r.status_code == 201, r.text
     token_id = r.json()["token"]["id"]

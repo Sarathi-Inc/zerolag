@@ -65,6 +65,7 @@ from zerolag.outside.models import (
     PersonalToken,
     WebhookDelivery,
 )
+from zerolag.outside.permissions import has
 from zerolag.teams.limits import is_lead, lead_usd
 
 log = logging.getLogger(__name__)
@@ -581,8 +582,10 @@ async def _gone(db: AsyncSession, task: EmployeeTask, employee: Employee | None)
     if token.expires_at <= _now():
         return TOKEN_EXPIRED
     if task.employee_id is None:
-        return None if token.delegate else NO_DELEGATE
-    if employee is not None and not (token.all_employees or employee.id in token.employee_ids):
+        return None if has(token, "delegate") else NO_DELEGATE
+    if employee is not None and not (
+        has(token, "use") and (token.all_agents or employee.project_id in (token.project_ids or []))
+    ):
         return OUT_OF_REACH
     return None
 

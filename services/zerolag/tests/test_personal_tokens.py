@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -17,7 +18,7 @@ from zerolag.assistant import runtime as jobs
 from zerolag.config import Settings
 from zerolag.employees.models import Employee
 from zerolag.ids import new_id
-from zerolag.outside import keys, tokens
+from zerolag.outside import keys, permissions, tokens
 from zerolag.outside import tasks as ot
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.models import EmployeeTask, PersonalToken, WebhookDelivery
@@ -25,7 +26,7 @@ from zerolag.proxy.tokens import hash_token
 
 PW = "correct horse battery"
 URL = "/api/personal-tokens"
-NOT_YOURS = "Choose AI employees you own."
+NOT_YOURS = "Choose agents you own."
 BAD_TOKEN = "That token isn't valid."
 NOT_FOUND = "That token wasn't found."
 TOKEN_REVOKED = "This task was cancelled because its token was revoked."
@@ -75,7 +76,7 @@ async def two_owners(app):
 
 
 def _body() -> dict:
-    return {"name": "Claude Code", "all_employees": True, "employee_ids": [], "delegate": False}
+    return {"name": "Claude Code", "permissions": ["use"], "all_agents": True}
 
 
 def _iso_in(days: float) -> str:
@@ -89,9 +90,11 @@ def _parse(s: str) -> datetime:
 async def _make(app, owner_id: str, **over) -> tuple[PersonalToken, str]:
     args = {
         "name": "Laptop",
-        "all_employees": True,
-        "employee_ids": [],
-        "delegate": False,
+        "permissions": ["use"],
+        "all_agents": True,
+        "project_ids": [],
+        "daily_cap_usd": Decimal("10.00"),
+        "confirm_risky": True,
         "expires_at": datetime.now(UTC) + timedelta(days=30),
         **over,
     }
@@ -118,7 +121,7 @@ async def test_a_token_is_shown_once_stored_hashed_and_expires(app, owner):
     made = body["token"]
     assert made["id"].startswith("ptk")
     assert made["name"] == "Claude Code"
-    assert made["all_employees"] is True and made["delegate"] is False
+    assert made["all_agents"] is True and made["permissions"] == ["read", "use"]
     expires = _parse(made["expires_at"])
     assert abs(expires - (datetime.now(UTC) + timedelta(days=90))) < timedelta(minutes=1)
     async with app.state.sessionmaker() as db:
@@ -131,11 +134,13 @@ async def test_a_token_is_shown_once_stored_hashed_and_expires(app, owner):
     assert plaintext not in str(listed) and row.token_hash not in str(listed)
     assert "plaintext" not in listed[0] and "token_hash" not in listed[0]
 
-    r = await c.post(URL, json={**_body(), "expires_in_days": 30, "delegate": True})
+    r = await c.post(
+        URL, json={**_body(), "expires_in_days": 30, "permissions": ["use", "delegate"]}
+    )
     assert r.status_code == 201, r.text
     expires = _parse(r.json()["token"]["expires_at"])
     assert abs(expires - (datetime.now(UTC) + timedelta(days=30))) < timedelta(minutes=1)
-    assert r.json()["token"]["delegate"] is True
+    assert r.json()["token"]["permissions"] == ["read", "use", "delegate"]
     when = _iso_in(200)
     r = await c.post(URL, json={**_body(), "expires_at": when})
     assert r.status_code == 201, r.text
@@ -180,13 +185,13 @@ async def test_expiry_must_be_future_and_within_a_year(app, owner):
 
 async def test_scope_takes_only_the_owners_employees(app, two_owners):
     (a, emp_a), (_b, emp_b) = two_owners
-    for ids in ([emp_b.id], [emp_a.id, emp_b.id], ["emp_nope"], [emp_a.project_id]):
-        r = await a.post(URL, json={**_body(), "all_employees": False, "employee_ids": ids})
+    for ids in ([emp_b.project_id], [emp_a.project_id, emp_b.project_id], ["prj_nope"], [emp_a.id]):
+        r = await a.post(URL, json={**_body(), "all_agents": False, "project_ids": ids})
         assert r.status_code == 422, ids
         assert r.json()["detail"] == NOT_YOURS
-    r = await a.post(URL, json={**_body(), "all_employees": False, "employee_ids": [emp_a.id]})
+    r = await a.post(URL, json={**_body(), "all_agents": False, "project_ids": [emp_a.project_id]})
     assert r.status_code == 201, r.text
-    assert r.json()["token"]["employee_ids"] == [emp_a.id]
+    assert r.json()["token"]["project_ids"] == [emp_a.project_id]
     chosen = r.json()["plaintext"]
     r = await a.post(URL, json=_body())
     every = r.json()["plaintext"]
@@ -358,20 +363,21 @@ async def test_another_owner_gets_404_on_every_token_route(app, two_owners):
     assert row.revoked_at is None
 
 
-async def test_a_token_must_reach_something_and_name_at_most_200_employees(app, owner):
+async def test_a_token_names_at_most_200_agents_and_only_offered_permissions(app, owner):
     c, owner_id = owner
-    nothing = {**_body(), "all_employees": False, "employee_ids": [], "delegate": False}
-    r = await c.post(URL, json=nothing)
-    assert r.status_code == 422
-    assert r.json()["detail"] == "Choose at least one AI employee, or Delegate."
-    r = await c.post(URL, json={**nothing, "delegate": True})  # Delegate alone is fine
-    assert r.status_code == 201, r.text
+    base = {**_body(), "all_agents": False}
     employee = await _employee(app, owner_id)
-    r = await c.post(URL, json={**nothing, "employee_ids": [employee.id] * 201})
+    r = await c.post(URL, json={**base, "project_ids": [employee.project_id] * 201})
     assert r.status_code == 422
-    assert r.json()["detail"] == tokens.TOO_MANY_EMPLOYEES
-    r = await c.post(URL, json={**nothing, "employee_ids": [employee.id] * 200})
-    assert r.status_code == 201 and r.json()["token"]["employee_ids"] == [employee.id]
+    assert r.json()["detail"] == tokens.TOO_MANY_AGENTS
+    r = await c.post(URL, json={**base, "project_ids": [employee.project_id] * 200})
+    assert r.status_code == 201 and r.json()["token"]["project_ids"] == [employee.project_id]
+    assert r.json()["token"]["daily_cap_usd"] == "10.00"
+    assert r.json()["token"]["confirm_risky"] is True
+    r = await c.post(URL, json={**base, "permissions": ["build"]})
+    assert r.status_code == 422 and r.json()["detail"] == permissions.BAD_PERMISSIONS
+    r = await c.post(URL, json={**base, "permissions": ["delegate"]})  # Delegate alone is fine
+    assert r.status_code == 201, r.text
 
 
 async def test_cancel_queued_needs_a_caller(app):

@@ -19,6 +19,7 @@ from zerolag.employees.models import Employee
 from zerolag.outside import tasks as ot
 from zerolag.outside.keys import NOT_FOUND, OutsideRefused
 from zerolag.outside.models import EmployeeKey, EmployeeTask, PersonalToken
+from zerolag.outside.permissions import has
 from zerolag.outside.webhooks import BAD_WEBHOOK_URL, BadWebhookUrl, check_url
 from zerolag.proxy.limits import spend_refusal
 from zerolag.proxy.tokens import ModelToken
@@ -87,12 +88,14 @@ def _webhook(body: dict) -> str | None:
 
 
 def _reaches(token: PersonalToken, employee: Employee | None) -> None:
-    """A token starts tasks only on its employees, and on Delegate when it allows that."""
+    """A token starts tasks only on its employees (`use`), and on Delegate with `delegate`."""
     if employee is None:
-        if not token.delegate:
+        if not has(token, "delegate"):
             raise OutsideRefused(403, NO_DELEGATE)
-    elif employee.owner_id != token.owner_id or not (
-        token.all_employees or employee.id in (token.employee_ids or [])
+    elif (
+        employee.owner_id != token.owner_id
+        or not has(token, "use")
+        or not (token.all_agents or employee.project_id in (token.project_ids or []))
     ):
         raise OutsideRefused(404, NOT_FOUND)
 
