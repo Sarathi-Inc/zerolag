@@ -70,7 +70,15 @@ export interface FeedItem {
 
 export interface Home {
   needs: Need[];
-  team: { employees: number; working: number; paused: number; needs_you: number; deployed: number };
+  team: {
+    employees: number;
+    working: number;
+    paused: number;
+    needs_you: number;
+    deployed: number;
+    /** employees whose active plan has a team */
+    teams?: number;
+  };
   week: {
     /** This week's Monday 00:00 in the person's zone, as ISO UTC. */
     since: string;
@@ -181,6 +189,7 @@ export function openNotice(id: string | null | undefined): void {
 export function teamLine(team: Home["team"], newResults = 0): string {
   const parts: string[] = [];
   if (team.employees) parts.push(plural(team.employees, "AI employee", "AI employees"));
+  if (team.employees && team.teams) parts.push(plural(team.teams, "team", "teams"));
   if (team.working) parts.push(`${team.working} working`);
   if (team.paused) parts.push(`${team.paused} paused`);
   if (team.needs_you) parts.push(`${team.needs_you} ${team.needs_you === 1 ? "needs" : "need"} you`);

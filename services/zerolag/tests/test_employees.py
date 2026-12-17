@@ -938,3 +938,260 @@ async def test_an_employee_cant_be_rebuilt(app):
             r = await c.post(f"/api/projects/{employee.project_id}/{path}", json={})
             assert r.status_code == 409, r.text
             assert r.json()["detail"] == EMPLOYEE_NOT_REBUILDABLE
+
+
+async def test_runs_mark_handoff_runs(app):
+    """Level 9 plan 3: a run on a hand-off thread says who asked (and is never "outside")."""
+    from decimal import Decimal
+
+    from test_handoffs_members import _employee as _member_employee
+    from test_handoffs_members import _signup
+
+    from zerolag.assistant.identity import ensure_identity
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+    from zerolag.employees.models import Employee
+    from zerolag.handoffs.models import Handoff
+
+    c, owner = await _signup(app, "asked@example.com")
+
+    def job(thread_id: str, agent_id: str, kind: str, **kw) -> AssistantJob:
+        return AssistantJob(
+            thread_id=thread_id,
+            owner_id=owner.id,
+            agent_id=agent_id,
+            kind=kind,
+            model="m",
+            max_steps=1,
+            max_usd=Decimal(1),
+            max_seconds=60,
+            input_json="x",
+            **kw,
+        )
+
+    async with app.state.sessionmaker() as db:
+        writer = await _member_employee(db, owner, "Writer")
+        employee_id = await db.scalar(select(Employee.id).where(Employee.project_id == writer))
+        delegate = (await ensure_identity(db, owner.id)).agent_id
+        root_thread = AssistantThread(owner_id=owner.id)
+        thread = AssistantThread(
+            owner_id=owner.id,
+            agent_id=writer,
+            handoff=True,
+            read_outside_data=True,
+            outside=True,  # the chain started outside: still not an outside run here
+            title="Asked by Delegate: Write the weekly summary",
+        )
+        db.add_all([root_thread, thread])
+        await db.flush()
+        root = job(root_thread.id, delegate, "assistant")
+        db.add(root)
+        await db.flush()
+        row = Handoff(
+            owner_id=owner.id,
+            root_job_id=root.id,
+            caller_job_id=root.id,
+            caller_seq=1,
+            caller_agent_id=delegate,
+            callee_project_id=writer,
+            callee_kind="employee",
+            depth=1,
+            chain=[delegate, writer],
+            thread_id=thread.id,
+            status="running",
+            input_json="x",
+        )
+        db.add(row)
+        await db.flush()
+        db.add(job(thread.id, writer, "employee", handoff_id=row.id, status="done"))
+        # a caller deleted since (its name from the title), and a hand-off row deleted since
+        gone_thread = AssistantThread(
+            owner_id=owner.id, agent_id=writer, handoff=True, title="Asked by Old sales: Check it"
+        )
+        no_row_thread = AssistantThread(
+            owner_id=owner.id, agent_id=writer, handoff=True, title="Asked by Sales: Send it"
+        )
+        db.add_all([gone_thread, no_row_thread])
+        await db.flush()
+        gone = Handoff(
+            owner_id=owner.id,
+            root_job_id=root.id,
+            caller_job_id=root.id,
+            caller_seq=2,
+            caller_agent_id="prj_deleted",
+            callee_project_id=writer,
+            callee_kind="employee",
+            depth=2,
+            chain=[delegate, "prj_deleted", writer],
+            thread_id=gone_thread.id,
+            status="done",
+            input_json="x",
+        )
+        db.add(gone)
+        await db.flush()
+        db.add(job(gone_thread.id, writer, "employee", handoff_id=gone.id, status="done"))
+        db.add(job(no_row_thread.id, writer, "employee", status="done"))
+        await db.commit()
+        root_id, thread_id = root.id, thread.id
+        gone_id, no_row_id = gone_thread.id, no_row_thread.id
+    try:
+        runs = (await c.get(f"/api/employees/{employee_id}")).json()["runs"]
+    finally:
+        await c.aclose()
+    by_thread = {r["thread_id"]: r for r in runs}
+    assert by_thread[gone_id]["handoff"] == {"from": "Old sales", "root_job_id": root_id}
+    assert by_thread[gone_id]["title"] == "Check it"
+    assert by_thread[no_row_id]["handoff"] == {"from": "Sales", "root_job_id": None}
+    assert by_thread[no_row_id]["routine_name"] == "Asked by Sales"
+    run = by_thread[thread_id]
+    assert run["handoff"] == {"from": "Delegate", "root_job_id": root_id}
+    assert run["title"] == "Write the weekly summary"
+    assert run["routine_name"] == "Asked by Delegate"
+    assert run["thread_id"] == thread_id and "outside" not in run
+
+
+# --- the list's teams and Can ask -------------------------------------------------------------
+
+
+async def _lead(db, owner, members: list[dict], title: str = "Lead") -> str:
+    """An active AI employee whose plan has a team of `members`."""
+    project = Project(owner_id=owner.id, title=title, prompt="", status="ready")
+    db.add(project)
+    await db.flush()
+    db.add(
+        PrdVersion(
+            project_id=project.id,
+            owner_id=owner.id,
+            version=1,
+            data={
+                "template": "employee",
+                "employee": _plan(),
+                "team": {"members": members, "how": "The lead asks each one."},
+            },
+        )
+    )
+    await db.flush()
+    await activate(db, project, 1)
+    return project.id
+
+
+def _member(**ref) -> dict:
+    return {"role": "Helps", "why": "It knows how.", **ref}
+
+
+async def _listed(c) -> dict[str, dict]:
+    r = await c.get("/api/employees")
+    assert r.status_code == 200, r.text
+    return {e["agent_id"]: e for e in r.json()["employees"]}
+
+
+async def test_employee_list_has_team_and_can_ask(app):
+    from test_handoffs_members import _agent, _signup
+    from test_handoffs_members import _employee as _member_employee
+
+    from zerolag.handoffs import members as handoff_members
+
+    c, owner = await _signup(app, "team@example.com")
+    async with app.state.sessionmaker() as db:
+        chat = await _agent(db, owner, "chat", "running", "Chat")
+        writer = await _member_employee(db, owner, "Writer", status="paused")
+        lead = await _lead(db, owner, [_member(agentId=chat), _member(draftKey="writer")])
+        drafted = await db.get(Project, writer)
+        drafted.team_lead_id, drafted.team_key = lead, "writer"
+        await handoff_members.set_can_ask(db, owner.id, lead, [chat, writer])
+        writer_name = (await handoff_members.members_for(db, owner.id, lead))[1].name
+        await db.commit()
+    try:
+        listed = await _listed(c)
+    finally:
+        await c.aclose()
+    assert listed[lead]["team"] == {
+        "members": [
+            {"project_id": chat, "name": "Chat name", "kind": "agent", "ready": True},
+            {"project_id": writer, "name": writer_name, "kind": "employee", "ready": False},
+        ]
+    }
+    assert listed[lead]["can_ask_count"] == 2
+    # the member keeps its own row
+    assert listed[writer]["team"] is None and listed[writer]["can_ask_count"] == 0
+
+
+async def test_team_skips_gone_members(app):
+    from test_handoffs_members import _agent, _signup
+
+    c, owner = await _signup(app, "gone@example.com")
+    async with app.state.sessionmaker() as db:
+        kept = await _agent(db, owner, "io", "none", "Kept")
+        deleted = await _agent(db, owner, "chat", "running", "Deleted")
+        lead = await _lead(
+            db,
+            owner,
+            [
+                _member(agentId=deleted),
+                _member(agentId=kept),
+                _member(agentId="prj_never_was"),
+                _member(draftKey="not-drafted"),
+            ],
+        )
+        await db.delete(await db.get(Project, deleted))
+        await db.commit()
+    try:
+        listed = await _listed(c)
+    finally:
+        await c.aclose()
+    assert listed[lead]["team"] == {
+        "members": [{"project_id": kept, "name": "Kept name", "kind": "agent", "ready": False}]
+    }
+
+
+async def test_a_member_named_twice_is_listed_once(app):
+    from test_handoffs_members import _agent, _signup
+
+    c, owner = await _signup(app, "twice@example.com")
+    async with app.state.sessionmaker() as db:
+        chat = await _agent(db, owner, "chat", "running", "Chat")
+        drafted = await _agent(db, owner, "io", "none", "Drafted")
+        lead = await _lead(
+            db,
+            owner,
+            [
+                _member(agentId=chat),
+                _member(agentId=chat),
+                _member(draftKey="d"),
+                _member(agentId=drafted),
+            ],
+        )
+        row = await db.get(Project, drafted)
+        row.team_lead_id, row.team_key = lead, "d"
+        await db.commit()
+    try:
+        listed = await _listed(c)
+    finally:
+        await c.aclose()
+    assert [m["project_id"] for m in listed[lead]["team"]["members"]] == [chat, drafted]
+
+
+async def test_plain_employee_has_no_team(app):
+    from test_handoffs_members import _agent, _signup
+    from test_handoffs_members import _employee as _member_employee
+
+    from zerolag.handoffs import members as handoff_members
+
+    c, owner = await _signup(app, "plain@example.com")
+    stranger_c, stranger = await _signup(app, "stranger@example.com")
+    async with app.state.sessionmaker() as db:
+        plain = await _member_employee(db, owner, "Plain")
+        asks = await _member_employee(db, owner, "Asks")
+        chat = await _agent(db, owner, "chat", "running", "Chat")
+        await handoff_members.set_can_ask(db, owner.id, asks, [chat])
+        # another owner's agent named in a team is never shown
+        theirs = await _lead(db, stranger, [_member(agentId=chat)])
+        await db.commit()
+    try:
+        listed = await _listed(c)
+        their_list = await _listed(stranger_c)
+    finally:
+        await c.aclose()
+        await stranger_c.aclose()
+    assert listed[plain]["team"] is None and listed[plain]["can_ask_count"] == 0
+    assert listed[asks]["team"] is None and listed[asks]["can_ask_count"] == 1
+    assert their_list[theirs]["team"] == {"members": []}

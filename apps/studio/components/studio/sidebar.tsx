@@ -267,7 +267,7 @@ export function SidebarBody({
         {item("/home", "Home", House, needs.length)}
         {item("/delegate", "Delegate", Zap, undefined, dot)}
         {item("/approvals", "Approvals", ShieldCheck, pending)}
-        {item("/agents", "Agents", Bot)}
+        {item("/agents", "AI employees", Bot)}
         {collapsed ? (
           <hr className="mx-2 my-2 border-border" />
         ) : (

@@ -6,6 +6,7 @@ import { CheckCircle2, Clock, Pencil, TriangleAlert, XCircle } from "lucide-reac
 import { errorMessage } from "@/lib/api";
 import {
   askedWhile,
+  chainLine,
   DECLINE_REASON_HINT,
   DECLINE_REASON_LABEL,
   DECLINE_REASON_MAX,
@@ -166,6 +167,12 @@ export function RequestedBy({ approval }: { approval: Pick<Approval, "requestedB
   return <p className="mt-0.5 text-xs text-muted">{askedWhile(approval.requestedByEmail)}</p>;
 }
 
+/** The hand-off chain that led here ("Asked by A → B → C"); nothing without one. */
+export function ChainLine({ approval }: { approval: Pick<Approval, "chain"> }) {
+  const line = chainLine(approval.chain);
+  return line ? <p className="mt-0.5 text-xs break-words text-muted">{line}</p> : null;
+}
+
 /** One approval: what will happen (app, action, exact details) first, the agent's own words second. */
 export function ApprovalCard({
   id,
@@ -293,6 +300,7 @@ export function ApprovalCard({
       <header className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="text-[15px] font-semibold text-text">{approval.agent_name} wants to do this</h3>
+          <ChainLine approval={approval} />
           {approval.source ? <p className="mt-0.5 text-xs text-muted">{approval.source}</p> : null}
           <RequestedBy approval={approval} />
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted">

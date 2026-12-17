@@ -2,16 +2,17 @@
 
 Zerolag is a coding agent that builds AI agents as code and deploys them, so each agent
 runs on its own (API, MCP server, A2A agent) without Zerolag. Its web app is the
-Studio (`apps/studio/`); people see it simply as **Zerolag**. Read `README.md` for how it works end to end; this file holds
+Studio (`apps/studio/`); people see it simply as **Zerolag**. Read `README.md` and `docs/guide.md` for how it works end to end; this file holds
 only the rules and the map.
 
 ## Naming
 
 - "Zerolag" (capital Z) in all user-facing text. The product name shown to people is just
   "Zerolag", not "Zerolag Agent Studio".
-- Marketing and entry screens (landing, sign-in, sign-up, onboarding, Home) say
-  "AI employees". Inside an agent's workspace (Test, Deploy, Activity, API docs) and the
-  sidebar's Agents list it stays "agent", matching the API, MCP and A2A terms.
+- Marketing and entry screens (landing, sign-in, sign-up, onboarding, Home) and the list page
+  (sidebar item and page "AI employees", route `/agents`, since 2026-12-17) say "AI employees";
+  teams are shown there too. Inside an agent's workspace (Test, Deploy, Activity, API docs) it
+  stays "agent", matching the API, MCP and A2A terms.
 - The Assistant is called **Delegate** in everything people see (page `/delegate`, sidebar,
   Home, ⌘K, errors). Code keeps `assistant`: the package, tables, `/api/assistant/*` routes
   and identifiers.
@@ -21,7 +22,7 @@ only the rules and the map.
 ## Levels
 
 - Capability levels: `docs/agent-builder-capability-levels.md` is the single source of truth for
-  the levels' order, scope and status; change it first. Levels 1–8 are built
+  the levels' order, scope and status; change it first. Levels 1–9 are built
   (Level 5: AI employees with apps, browser, approvals, routines, and the Assistant, shown as Delegate; since 2026-12-15 employees also take tasks
   from outside software over REST, with their own keys, and actions still wait for approval; your own AI tools reach them, and Delegate, through the MCP server at `/mcp` with a personal token;
   Level 6: memory — the Assistant and AI employees remember you; deployed chat agents
@@ -31,8 +32,10 @@ only the rules and the map.
   Level 8 (built 2026-12-17, testing continues): self-evolving — agents notice, improve, release
   and roll back by themselves, with earned autonomy (Suggest → Automatic) and every change held to
   one release standard (metrics and evals); new skills from the internet moved to a later release.
-  Next is Level 9: multi-agent (swapped with Level 8 on 2026-12-13); plan 1 (hand-offs, Can ask)
-  and plan 2 (teams from the builder: a lead AI employee plus reused and new members) are built.
+  Level 9 (built 2026-12-17): multi-agent (swapped with Level 8 on 2026-12-13) — hand-offs between
+  the owner's own agents (Can ask lists), teams from the builder (a lead AI employee plus reused and
+  new members), one trace per task, and a send-back is feedback for the member.
+  Next is Level 10: organisations, departments and sharing (planned; design not written yet).
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

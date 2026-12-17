@@ -61,7 +61,7 @@ function Header({ title, share }: { title: string; share?: ReactNode }) {
     <header className="flex items-center gap-2 pb-2">
       <Link
         href="/agents"
-        aria-label="Back to agents"
+        aria-label="Back to AI employees"
         className="-ml-2 flex size-9 items-center justify-center rounded-button text-text transition-colors duration-150 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
       >
         <ArrowLeft className="size-4" aria-hidden="true" />

@@ -47,6 +47,9 @@ export interface Approval {
   source?: string | null;
   /** the collaborator whose test of a shared AI employee asked for it; null for the owner's own */
   requestedByEmail?: string | null;
+  /** a hand-off's chain of agent names, from the task's start to the agent that asked; null
+   *  when no hand-off led here */
+  chain?: string[] | null;
 }
 
 export interface Decision {
@@ -266,6 +269,10 @@ export const isRunning = (a: Approval) =>
 
 /** Who asked, when a collaborator's test asked for it. */
 export const askedWhile = (email: string) => `Asked while ${email} was testing`;
+
+/** Who asked whom on the way to this approval; null without a hand-off chain of two or more. */
+export const chainLine = (chain: string[] | null | undefined) =>
+  chain && chain.length >= 2 ? `Asked by ${chain.join(" → ")}` : null;
 /** The agent's own words, always shown after this so nobody mistakes them for fact. */
 export const agentSays = (text: string) => `The agent says: ${text}`;
 export const secondaryText = (a: Pick<Approval, "summary">, item?: Pick<ApprovalItem, "label">): string[] =>

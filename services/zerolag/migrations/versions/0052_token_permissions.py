@@ -5,8 +5,8 @@ Replaces `all_employees`, `employee_ids` and `delegate` with `permissions`, `all
 `use` on the employees they reached, `delegate` if their switch was on. The downgrade maps back
 (`use` to the employees of the reached agents, `delegate` to the switch).
 
-Revision ID: 0051
-Revises: 0050
+Revision ID: 0052
+Revises: 0051
 """
 
 import json
@@ -15,8 +15,8 @@ from decimal import Decimal
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0051"
-down_revision = "0050"
+revision = "0052"
+down_revision = "0051"
 branch_labels = None
 depends_on = None
 

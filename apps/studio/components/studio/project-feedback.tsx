@@ -61,7 +61,9 @@ export const whoText = (i: Pick<FeedbackItem, "source">, collaborator = false) =
       ? "Left by a rollback"
       : i.source === "collaborator"
         ? "A collaborator"
-        : "A user";
+        : i.source === "handoff"
+          ? "Sent back by another agent"
+          : "A user";
 
 export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Rated 👎");
 

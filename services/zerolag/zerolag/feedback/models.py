@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -19,7 +20,8 @@ from zerolag.ids import new_id
 
 # "rollback": a bad run a rollback left for the owner (never an anchor, never pushed back).
 # "drift": a correction of the owner's on a drifting agent (never an anchor, never pushed back).
-SOURCES = ("owner", "caller", "rollback", "drift", "collaborator")
+# "handoff": another of the owner's agents sent this agent's hand-off answer back (Level 9).
+SOURCES = ("owner", "caller", "rollback", "drift", "collaborator", "handoff")
 RATINGS = ("up", "down")
 LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
 STATUSES = (
@@ -63,6 +65,13 @@ class FeedbackItem(Base):
         CheckConstraint(_in("label", LABELS), name="ck_feedback_items_label"),
         CheckConstraint(_in("status", STATUSES), name="ck_feedback_items_status"),
         Index("ix_feedback_items_project_status", "project_id", "status"),
+        # At most one item per sent-back hand-off.
+        Index(
+            "uq_feedback_items_handoff_id",
+            "handoff_id",
+            unique=True,
+            postgresql_where=text("handoff_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("fbi"))
@@ -92,6 +101,10 @@ class FeedbackItem(Base):
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
     # The status last written to the agent (None: the agent still has "received").
     pushed_status: Mapped[str | None] = mapped_column(String, default=None)
+    # The hand-off whose answer was sent back ("handoff" items only).
+    handoff_id: Mapped[str | None] = mapped_column(
+        ForeignKey("handoffs.id", ondelete="SET NULL"), default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now

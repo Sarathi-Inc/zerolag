@@ -38,6 +38,7 @@ import {
 } from "@/lib/delegate";
 import { notifyIfMemoryMessages } from "@/lib/memory";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
+import { HandoffTrace, traceSpots } from "@/components/studio/handoff-trace";
 import { EmployeeCard, MessageView } from "@/components/studio/assistant/message-view";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -131,6 +132,9 @@ export function DelegateTaskView({
   const lastResult = latestResult(messages);
   const used = usedFrom(Object.values(steps).flat());
   const shown = messages.filter((m) => m !== firstUser && m.kind !== "plan");
+  // Each job is its own task root: its hand-offs show after its last message, however it ended.
+  const spots = traceSpots(shown, [...messages.map((m) => m.job_id), job?.id]);
+  const trace = (id: string) => <HandoffTrace key={`trace-${id}`} jobId={id} running={job?.id === id && active} />;
 
   return (
     <div className="mx-auto w-full max-w-[1160px] pt-6 pb-16 md:pt-10">
@@ -164,8 +168,10 @@ export function DelegateTaskView({
             <div key={m.id} id={`dg-msg-${m.id}`} className="flex scroll-mt-6 flex-col gap-[18px]">
               <TaskMessage msg={m} all={messages} isPrivate={isPrivate} />
               {done && m === lastResult ? <TaskReceipt receipt={done} /> : null}
+              {spots.after.get(m.id)?.map(trace)}
             </div>
           ))}
+          {spots.trailing.map(trace)}
           {done && !lastResult ? <TaskReceipt receipt={done} /> : null}
           {job?.status === "stopped" || job?.status === "error" ? (
             <div

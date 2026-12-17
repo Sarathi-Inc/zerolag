@@ -19,3 +19,4 @@ export * from "./autonomy";
 export * from "./notices";
 export * from "./admin";
 export * from "./sharing";
+export * from "./handoffs";

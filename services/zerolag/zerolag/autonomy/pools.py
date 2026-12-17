@@ -97,6 +97,11 @@ TEAM_SHAPE = (
     '"from": "<the member\'s name>", "answer": "…"}}], using the members\' tool names from '
     "the plan."
 )
+HANDOFF_ASK = (
+    "Write {n} Core test case where this AI employee asks one of its team members for part of "
+    "the work and the member's recorded answer is wrong or incomplete; its checks require the "
+    "lead to send it back or say what is wrong."
+)
 TEAM_CORE_ASK = (
     " At least one case must record a member answer that is wrong or incomplete; its checks "
     "require the lead to send it back or say what is wrong."
@@ -143,16 +148,21 @@ def _prompt(
     n: int,
     avoid: list[dict[str, Any]],
     team: list[dict[str, str]] | None = None,
+    ask: str | None = None,
 ) -> str:
     """`team`: a lead's members (name, job, ask tool name), shown in the plan; its Core
-    tests must include a wrong member answer."""
+    tests must include a wrong member answer. `ask`: what to write instead of the pool's own
+    ask (a lead's one hand-off case)."""
     template = str(plan.get("template") or "")
     shown = {**plan, "members": team} if team else plan
     parts = [f"<plan>\n{_inert(_shown_plan(shown))}\n</plan>"]
     for case in avoid[-MAX_AVOID:]:
         parts.append(f"<avoid>\n{_inert(input_line(case)[:MAX_SHOWN])}\n</avoid>")
-    ask = (CORE_ASK if pool == "core" else HIDDEN_ASK).format(n=n)
-    parts.append(ask + (TEAM_CORE_ASK if team and pool == "core" else ""))
+    if ask is not None:
+        parts.append(ask.format(n=n))
+    else:
+        ask = (CORE_ASK if pool == "core" else HIDDEN_ASK).format(n=n)
+        parts.append(ask + (TEAM_CORE_ASK if team and pool == "core" else ""))
     parts.append(_shape(template, bool(team)))
     return "\n".join(parts)
 
@@ -206,10 +216,11 @@ async def write_pool_cases(
     pool: str,
     n: int,
     avoid: list[dict[str, Any]],
+    ask: str | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `n` valid cases for `pool` ("core" or "hidden"), each with a judge check; invalid
-    ones are dropped. Raises `PoolsFailed` when the model can't be reached and `CapReached`
-    when the daily cap refuses the call."""
+    ones are dropped. `ask` replaces the pool's own ask (`_prompt`). Raises `PoolsFailed` when
+    the model can't be reached and `CapReached` when the daily cap refuses the call."""
     model = app.state.settings.builder_model
     team = await _team(app, project_id, owner_id, plan)
     async with app.state.sessionmaker() as s:
@@ -224,7 +235,7 @@ async def write_pool_cases(
             call(
                 model,
                 SYSTEM,
-                [{"role": "user", "content": _prompt(plan, pool, n, avoid, team)}],
+                [{"role": "user", "content": _prompt(plan, pool, n, avoid, team, ask)}],
                 [],
                 MAX_TOKENS,
             ),
@@ -472,6 +483,78 @@ async def _maybe_generate(app: Any, project_id: str, owner_id: str) -> None:
         log.exception("could not check whether project %s needs tests written", project_id)
         return
     await generate_pools(app, project_id, owner_id)
+
+
+# ---- a Can ask change: one hand-off case for the lead
+
+
+def asks_a_member(case: dict[str, Any]) -> bool:
+    """Whether a case records an answer from a member it asked (an `ask_` tool)."""
+    from zerolag.handoffs.tools import is_ask_tool
+
+    return any(
+        isinstance(r, dict) and isinstance(r.get("tool"), str) and is_ask_tool(r["tool"])
+        for r in case.get("recorded") or []
+    )
+
+
+def top_up_handoff_case(app: Any, project_id: str, owner_id: str) -> None:
+    """The owner changed an AI employee's Can ask list: in the background, when it now has
+    someone to ask and no Core test that records a member's answer, write one Core test whose
+    member answer is wrong, kept only if it catches a broken agent. With no Core tests at all
+    it writes the full pools instead. As `after_plan_version` writes pools: not with
+    self-improvement off, and only when the agent's run slot is free. Never raises."""
+    if not app.state.settings.pools_on_plan:
+        return
+    _spawn(_top_up(app, project_id, owner_id))
+
+
+async def _top_up(app: Any, project_id: str, owner_id: str) -> None:
+    from zerolag.autonomy.models import AgentAutonomy
+    from zerolag.handoffs import members
+
+    settings = app.state.settings
+    try:
+        async with app.state.sessionmaker() as s:
+            plan = await saved.plan_data(s, project_id)
+            if plan.get("template") != "employee":
+                return
+            row = await s.get(AgentAutonomy, project_id)
+            if row is not None and row.mode == "off":
+                return
+            if not await members.members_for(s, owner_id, project_id):
+                return
+            rows = await saved.list_rows(s, project_id)
+            existing = [saved.open_case(r, settings) for r in rows]
+        if len(rows) >= saved.MAX_SAVED_CASES:
+            return
+        if any(r.pool == "core" and asks_a_member(c) for r, c in zip(rows, existing, strict=True)):
+            return
+        no_core = not any(r.pool == "core" for r in rows)
+    except Exception:
+        log.exception("could not check whether project %s needs a hand-off test", project_id)
+        return
+    if no_core:
+        # No Core tests yet: write its full pools (a lead's Core ask includes a wrong member
+        # answer), never one case that would stop them being written.
+        await generate_pools(app, project_id, owner_id)
+        return
+    if not runs.reserve(project_id):
+        return  # another run holds the slot; the next change tries again
+    try:
+        written = await write_pool_cases(
+            app, project_id, owner_id, plan, "core", 1, existing, HANDOFF_ASK
+        )
+        written = [c for c in written if asks_a_member(c)]
+        kept, _dropped = await _prove(app, project_id, owner_id, written)
+        if await _store(app, project_id, owner_id, "core", kept[:1]):
+            await _note(app, project_id, owner_id, WROTE.format(core=1, hidden=0))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("writing a hand-off test for project %s failed", project_id)
+    finally:
+        runs.release(project_id)
 
 
 async def _quiet_status(

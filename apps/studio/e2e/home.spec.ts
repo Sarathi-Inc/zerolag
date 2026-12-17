@@ -146,10 +146,10 @@ for (const scheme of ["light", "dark"] as const) {
 
 test("agents list starts empty, with no sample agents", async ({ page }) => {
   await page.goto("/agents");
-  await expect(page.getByText("No agents yet", { exact: true })).toBeVisible();
+  await expect(page.getByText("No AI employees yet", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: /Customer Support Agent/ })).toHaveCount(0);
-  // the header has a New agent link too; the empty state's is the last
-  await page.getByRole("main").getByRole("link", { name: "New agent" }).last().click();
+  // the header has a New AI employee link too; the empty state's is the last
+  await page.getByRole("main").getByRole("link", { name: "New AI employee" }).last().click();
   await expect(page).toHaveURL(/\/agents\/new(\/prj_[\w-]+)?$/);
 });
 
@@ -161,26 +161,26 @@ test("agents filter and search", async ({ page }) => {
   // drafts are listed quietly, In progress
   const rows = page.getByRole("list", { name: "In progress" }).getByRole("link");
   await expect(rows).toHaveCount(2);
-  await expect(page.getByRole("heading", { name: "AI employees" })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Deployed agents" })).toHaveCount(0);
-  const filters = page.getByRole("radiogroup", { name: "Filter agents" }).getByRole("radio");
-  await expect(filters).toHaveCount(4);
-  for (const [i, name] of ["All", "Needs you", "Working", "Drafts"].entries()) {
+  await expect(page.getByRole("heading", { name: "Your AI employees" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Agents you've deployed" })).toHaveCount(0);
+  const filters = page.getByRole("radiogroup", { name: "Filter" }).getByRole("radio");
+  await expect(filters).toHaveCount(5);
+  for (const [i, name] of ["All", "Needs you", "Working", "Teams", "Drafts"].entries()) {
     await expect(filters.nth(i)).toHaveAccessibleName(name);
   }
   await page.getByRole("radio", { name: "Needs you" }).click();
-  await expect(page.getByText("No agents match")).toBeVisible();
+  await expect(page.getByText("Nothing matches")).toBeVisible();
   await page.getByRole("radio", { name: "Drafts" }).click();
   await expect(rows).toHaveCount(2);
   await page.getByRole("radio", { name: "All" }).click();
   // search reads names and jobs: the planned draft's job mentions a "support team"
-  await page.getByRole("searchbox", { name: "Search agents" }).fill("support");
+  await page.getByRole("searchbox", { name: "Search AI employees and agents" }).fill("support");
   await expect(rows).toHaveCount(2);
-  await page.getByRole("searchbox", { name: "Search agents" }).fill("support agent");
+  await page.getByRole("searchbox", { name: "Search AI employees and agents" }).fill("support agent");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("Build a support agent");
-  await page.getByRole("searchbox", { name: "Search agents" }).fill("zzz");
-  await expect(page.getByText("No agents match")).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search AI employees and agents" }).fill("zzz");
+  await expect(page.getByText("Nothing matches")).toBeVisible();
 });
 
 test("a11y /agents", async ({ page }) => {

@@ -24,7 +24,7 @@ For each level:
 | 6 | Memory agent | Built (2026-12-07) |
 | 7 | Learning agent (feedback, saved tests, versions, the improver) | Built (2026-12-10) |
 | 8 | Self-evolving agent (the loop, held to a release standard) | Built (2026-12-17) |
-| 9 | Multi-agent | **Next**: plan 1 built (2026-12-17): hand-offs between the owner's own agents; plan 2 built (teams from the builder) |
+| 9 | Multi-agent (hand-offs, teams of your own agents) | Built (2026-12-17) |
 | 10 | Organisations, departments and sharing | Planned (after Level 9) |
 
 Alongside the levels: **Build from your own AI tool** (added 2026-12-17, after Level 9, before
@@ -270,15 +270,16 @@ anything is installed. Built only once the loop is proven.
 
 ---
 
-## Level 9 — Multi-agent (next)
+## Level 9 — Multi-agent (built)
 
 > Design approved 2026-12-17: `docs/superpowers/specs/2026-12-17-zerolag-level9-multi-agent-design.md`.
 > Teams of the owner's own agents: a lead coordinates members that are real, tested agents.
 > Outside agents over A2A are a later add-on.
-> Built so far: plan 1 (2026-12-17), hand-offs and Can ask lists; plan 2 (teams from the
-> builder): the builder plans a team (`list_agents`, `submit_member_plan`, a lead plan's `team`
-> section), one approval builds it. "Teams of agents" left the builder's "Not yet" list;
-> "Teams with agents outside Zerolag" joined it (a later release).
+> **Built (2026-12-17).** Plans 1–3: plan 1, hand-offs and Can ask lists; plan 2, teams from the
+> builder; plan 3, the Studio parts: the Can ask list on an AI employee's Role tab, one trace of
+> every hand-off of a task (on Delegate tasks, in a lead's Work and from a member's run), "Asked
+> by" runs in Work, the chain on approval cards, and a sent-back answer becomes feedback for the
+> member (never a rollback or drift reason).
 
 **Agent can**
 - Delegate hands tasks to AI employees; an AI employee hands parts of its task to the agents on
@@ -300,6 +301,8 @@ anything is installed. Built only once the loop is proven.
 
 **Not in Level 9:** outside agents over A2A, task agents as members (until they can learn),
 running several members at once, members creating new agents mid-task.
+Left for later: a deployed chat or io member's Activity doesn't show "Asked by" or a trace link
+yet, and Usage has no per-member split (the trace shows each hand-off's cost).
 
 ---
 

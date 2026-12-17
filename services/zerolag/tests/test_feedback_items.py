@@ -9,7 +9,7 @@ from sqlalchemy import select
 from test_case_runs import Judge
 from test_generate_build import _login, _project
 
-from zerolag.assistant.runtime import ModelError
+from zerolag.assistant.runtime import ModelError, ModelReply
 from zerolag.feedback import sorter, store
 from zerolag.feedback.models import FeedbackItem
 from zerolag.runtime import activity
@@ -199,6 +199,45 @@ async def test_cap_refusal_leaves_it_unlabelled(app, agent_runs):
         sorter.CAPPED_NOTE,
     )
     assert "@" not in item.status_note
+
+
+class _CutAtLimit:
+    """A sorter model that, like the real one, stops at `max_tokens` (about 4 characters per
+    token): a long verdict comes back cut off when the limit is too small."""
+
+    def __init__(self, reply: dict) -> None:
+        self.text = json.dumps(reply)
+        self.limits: list[int] = []
+
+    def __call__(self, app, plaintext):
+        async def call(model, system, messages, tools, max_tokens, temperature=None):
+            self.limits.append(max_tokens)
+            return ModelReply([{"type": "text", "text": self.text[: max_tokens * 4]}], 0)
+
+        return call
+
+
+async def test_a_long_verdict_is_not_cut_off(app, agent_runs):
+    # A sent-back hand-off's item carries the request, the earlier answer and the fix, and the
+    # drafted case echoes them: about 1,000 tokens of verdict, which an 800-token limit cut off.
+    long_case = {**CASE, "input": "Where is my order? " + "Order details follow. " * 160}
+    model = _CutAtLimit({**FIX, "case": long_case})
+    c, _oid, pid = await _setup(app, agent_runs, model)
+    await _rate(c, pid)
+    await sorter.wait_idle()
+    (item,) = await _items(app, pid)
+    assert item.label == "fix"
+    assert model.limits and model.limits[0] >= 2000
+
+
+async def test_an_unreadable_verdict_is_logged(app, agent_runs, caplog):
+    c, _oid, pid = await _setup(app, agent_runs, Judge('{"label": "fix", "reason": "cut of'))
+    with caplog.at_level("WARNING", logger="zerolag.feedback.sorter"):
+        await _rate(c, pid)
+        await sorter.wait_idle()
+    (item,) = await _items(app, pid)
+    assert (item.label, item.status) == ("unlabelled", "received")
+    assert any("couldn't be read" in r.getMessage() for r in caplog.records)
 
 
 def test_a_refusal_note_is_never_sent_to_the_agent():

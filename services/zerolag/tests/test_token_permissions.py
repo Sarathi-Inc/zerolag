@@ -136,7 +136,7 @@ def test_migration_maps_old_tokens() -> None:
             f"'h-{tid}', {all_e}, '{ids}', {delegate}, now(), now() + interval '30 days')"
         )
 
-    command.upgrade(cfg, "0050")
+    command.upgrade(cfg, "0051")
     for sql in (
         (
             "INSERT INTO users (id, email, password_hash, created_at) "
@@ -165,7 +165,7 @@ def test_migration_maps_old_tokens() -> None:
         ),
     ):
         asyncio.run(run(sql))
-    command.upgrade(cfg, "0051")
+    command.upgrade(cfg, "0052")
     rows = {
         r[0]: r[1:]
         for r in asyncio.run(
@@ -182,7 +182,7 @@ def test_migration_maps_old_tokens() -> None:
     assert rows["t-capped"][:2] == (["use"], True) and rows["t-capped"][4] == Decimal("7.50")
     for tid in ("t-all", "t-named", "t-delegate"):
         assert rows[tid][3] is True and rows[tid][4] == default
-    command.downgrade(cfg, "0050")
+    command.downgrade(cfg, "0051")
     back = {
         r[0]: r[1:]
         for r in asyncio.run(

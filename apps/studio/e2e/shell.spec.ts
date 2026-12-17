@@ -14,7 +14,7 @@ test.describe("sidebar", () => {
       "Home",
       "Delegate",
       "Approvals",
-      "Agents",
+      "AI employees",
       "Knowledge",
       "Memory",
       "Connections",
@@ -25,9 +25,9 @@ test.describe("sidebar", () => {
   test("active item", async ({ page }) => {
     await page.goto("/approvals");
     await expect(nav(page).getByRole("link", { name: "Approvals" })).toHaveAttribute("aria-current", "page");
-    await expect(nav(page).getByRole("link", { name: "Agents" })).not.toHaveAttribute("aria-current", "page");
+    await expect(nav(page).getByRole("link", { name: "AI employees" })).not.toHaveAttribute("aria-current", "page");
     await page.goto("/agents/new");
-    await expect(nav(page).getByRole("link", { name: "Agents" })).toHaveAttribute("aria-current", "page");
+    await expect(nav(page).getByRole("link", { name: "AI employees" })).toHaveAttribute("aria-current", "page");
   });
 
   test("collapse persists", async ({ page }) => {
@@ -54,7 +54,7 @@ test.describe("sidebar", () => {
     await page.goto("/usage");
     await page.getByRole("button", { name: "Collapse sidebar" }).click();
     await expect(nav(page).getByRole("link", { name: "Home, 2 waiting", exact: true })).toBeVisible();
-    await expect(nav(page).getByRole("link", { name: "Agents", exact: true })).toBeVisible();
+    await expect(nav(page).getByRole("link", { name: "AI employees", exact: true })).toBeVisible();
   });
 
   test("logo goes home", async ({ page }) => {
@@ -104,7 +104,7 @@ test("mobile drawer", async ({ page }, info) => {
   await page.goto("/home");
   await expect(page.getByTestId("sidebar")).toBeHidden();
   await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("dialog").getByRole("link", { name: "Agents" }).click();
+  await page.getByRole("dialog").getByRole("link", { name: "AI employees" }).click();
   await expect(page).toHaveURL(/\/agents$/);
   await expect(page.getByRole("dialog")).toBeHidden();
 });

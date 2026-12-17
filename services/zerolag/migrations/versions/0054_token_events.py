@@ -3,15 +3,15 @@
 `token_events`: one row per call a token makes (the call, the agent, the outcome, the status;
 never arguments or results), kept 90 days.
 
-Revision ID: 0053
-Revises: 0052
+Revision ID: 0054
+Revises: 0053
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0053"
-down_revision = "0052"
+revision = "0054"
+down_revision = "0053"
 branch_labels = None
 depends_on = None
 
