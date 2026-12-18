@@ -281,6 +281,27 @@ async def require_multipart(request: Request, _user: Owner) -> None:
         raise HTTPException(413, TOO_LARGE_UPLOAD)
 
 
+def _taken(name: str) -> SkillError:
+    return SkillError(
+        f"You already have a skill called {name}. Rename it or delete the other one first."
+    )
+
+
+async def _check_collision(
+    db: Db, owner: User, parsed: ParsedSkill, *, source: str, url: str | None = None
+) -> None:
+    """A name you own is updated only by the same kind of save: an upload over a skill you
+    wrote, or an import from the same link. Anything else would overwrite another skill."""
+    existing = await library.get(db, owner.id, parsed.name)
+    if existing is None or existing.owner_id is None:
+        return  # new, or a reserved starter name (library.save refuses it)
+    if source == "yours" and existing.source == "yours":
+        return
+    if source == "imported" and existing.source == "imported" and existing.source_url == url:
+        return
+    raise _taken(parsed.name)
+
+
 @router.post("/upload", status_code=201, dependencies=[Depends(require_multipart)])
 async def upload_skill(file: UploadFile, db: Db, owner: Owner) -> dict[str, Any]:
     data = await file.read(UPLOAD_LIMIT + 1)
@@ -293,6 +314,7 @@ async def upload_skill(file: UploadFile, db: Db, owner: Owner) -> dict[str, Any]
             parsed = parse_zip(data)
         else:
             parsed = parse_folder({"SKILL.md": data})
+        await _check_collision(db, owner, parsed, source="yours")
         doc = await library.save(db, owner.id, parsed, source="yours")
     except SkillError as exc:
         await db.rollback()
@@ -325,6 +347,7 @@ async def import_preview(body: UrlIn, request: Request, owner: Owner, db: Db) ->
 async def import_skill(body: UrlIn, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
     try:
         parsed = await _fetch(request, body.url)
+        await _check_collision(db, owner, parsed, source="imported", url=body.url.strip())
         doc = await library.save(
             db, owner.id, parsed, source="imported", source_url=body.url.strip()
         )

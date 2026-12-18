@@ -1,6 +1,7 @@
 """Import a skill folder from a public GitHub link: one archive from codeload.github.com
 through the safe public fetch (no API, no token, nothing executed)."""
 
+import asyncio
 import io
 import re
 import tarfile
@@ -15,6 +16,8 @@ BAD_LINK = "Paste a link to a GitHub folder that holds a SKILL.md."
 TOO_LARGE = "That repository is too large to import (over 20 MB)."
 CANT_DOWNLOAD = "Zerolag couldn't download that repository. Check that the link is public."
 UNREADABLE = "That repository's archive couldn't be read."
+MAX_MEMBERS = 5000
+TOO_MANY_FILES = "That repository has too many files to import."
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_UNPACKED_BYTES = 100 * 1024 * 1024  # everything the archive unpacks to, kept or not
 MAX_KEPT_FILE_BYTES = 1_000_000
@@ -50,7 +53,12 @@ def _unpack(archive: bytes, folder: str) -> dict[str, bytes]:
     seen = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-            for member in tar:
+            count = 0
+            while (member := tar.next()) is not None:
+                tar.members.clear()  # don't keep every header in memory
+                count += 1
+                if count > MAX_MEMBERS:
+                    raise SkillError(TOO_MANY_FILES)
                 seen += max(member.size, 0)
                 if seen > MAX_UNPACKED_BYTES:
                     raise SkillError(TOO_LARGE)
@@ -94,4 +102,4 @@ async def fetch_github_folder(
         raise SkillError(TOO_LARGE)
     if got.status != 200:
         raise SkillError(CANT_DOWNLOAD)
-    return _unpack(got.body, folder)
+    return await asyncio.to_thread(_unpack, got.body, folder)

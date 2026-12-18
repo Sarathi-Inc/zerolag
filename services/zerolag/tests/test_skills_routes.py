@@ -399,3 +399,48 @@ async def test_delete_pinned_refused(app):
         assert await _names(app, c) == []
     finally:
         await c.aclose()
+
+
+async def test_archive_with_too_many_files(app):
+    c = await _signup(app, "a@x.io")
+    try:
+        files = {"SKILL.md": _md(name="big").encode()}
+        files.update({f"f{i}": b"" for i in range(5001)})
+        _stub_github(app, _tarball(files))
+        r = await c.post("/api/skills/import", json={"url": "https://github.com/a/b"})
+        assert r.status_code == 422
+        assert r.json()["detail"] == "That repository has too many files to import."
+        assert await _names(app, c) == []
+    finally:
+        await c.aclose()
+
+
+async def test_name_collisions_on_upload_and_import(app):
+    c = await _signup(app, "a@x.io")
+    try:
+        refused = "You already have a skill called {} . Rename it or delete the other one first."
+        up = {"file": ("SKILL.md", _md(name="mine").encode())}
+        assert (await c.post("/api/skills/upload", files=up)).json()["version"] == 1
+        # upload over a skill you wrote: a new version
+        up = {"file": ("SKILL.md", _md(name="mine", body="two").encode())}
+        assert (await c.post("/api/skills/upload", files=up)).json()["version"] == 2
+        # importing over a skill you wrote: refused
+        _stub_github(app, _tarball({"SKILL.md": _md(name="mine").encode()}))
+        r = await c.post("/api/skills/import", json={"url": "https://github.com/a/mine"})
+        assert r.status_code == 422
+        assert r.json()["detail"] == refused.format("mine").replace(" .", ".")
+        # import, then upload over the imported skill: refused
+        _stub_github(app, _tarball({"SKILL.md": _md(name="pdf").encode()}))
+        url = "https://github.com/a/pdf"
+        assert (await c.post("/api/skills/import", json={"url": url})).status_code == 201
+        up = {"file": ("SKILL.md", _md(name="pdf", body="x").encode())}
+        r = await c.post("/api/skills/upload", files=up)
+        assert r.status_code == 422 and "already have a skill called pdf" in r.json()["detail"]
+        # the same link again: a new version; another link with that name: refused
+        r = await c.post("/api/skills/import", json={"url": url})
+        assert r.status_code == 201 and r.json()["version"] == 2
+        r = await c.post("/api/skills/import", json={"url": "https://github.com/other/pdf"})
+        assert r.status_code == 422 and "already have a skill called pdf" in r.json()["detail"]
+        assert (await c.get("/api/skills/pdf")).json()["version"] == 2
+    finally:
+        await c.aclose()
