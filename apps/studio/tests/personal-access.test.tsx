@@ -29,6 +29,7 @@ import {
   dateBounds,
   expiryFields,
   expiryWords,
+  permissionWords,
   reachWords,
   sortTokens,
   type Permission,
@@ -49,6 +50,7 @@ const token = (over: Partial<PersonalToken> = {}): PersonalToken => ({
   created_at: "2026-12-15T08:00:00Z",
   expires_at: "2027-03-15T08:00:00Z",
   last_used_at: null,
+  requested_by: null,
   ...over,
 });
 
@@ -119,13 +121,16 @@ describe("personal tokens", () => {
     expect(reachWords(token({ all_agents: false, project_ids: ["x", "y"] }), { x: "Sales helper" })).toBe("Sales helper, An agent");
     expect(reachWords(token({ all_agents: false, project_ids: [] }), {})).toBe("No agents");
   });
-  it("offers five permissions with the agreed words", () => {
-    expect(OFFERED_PERMISSIONS.map((p) => p.value)).toEqual(["read", "read:sensitive", "build", "use", "delegate"]);
+  it("offers eight permissions with the agreed words, in the server's order", () => {
+    expect(OFFERED_PERMISSIONS.map((p) => p.value)).toEqual(["read", "read:sensitive", "build", "use", "approve", "delegate", "deploy", "admin"]);
     expect(OFFERED_PERMISSIONS[1].description).toBe(
       "Read details — also allowed actions and custom app addresses. Never secret values.",
     );
-    expect(OFFERED_PERMISSIONS[4].description).toBe(
+    expect(OFFERED_PERMISSIONS[5].description).toBe(
       "Delegate — ask Delegate. It can act across your account; actions still wait for your approval.",
+    );
+    expect(OFFERED_PERMISSIONS[3].description).toBe(
+      "Use — give AI employees tasks and call your deployed agents. Agent calls count against your daily cap, not the token's.",
     );
   });
   it("curlExample builds the /v1/me line with no real token", () => {
@@ -153,7 +158,7 @@ describe("personal tokens", () => {
     const out = renderToStaticMarkup(
       createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {} }),
     );
-    for (const p of OFFERED_PERMISSIONS) expect(out).toContain(p.description.replace("won't", "won&#x27;t"));
+    for (const p of OFFERED_PERMISSIONS) expect(out).toContain(p.description.replaceAll("'", "&#x27;"));
     expect(out).toContain("At most your own daily cap");
     expect(out).toContain("Confirm risky actions in Zerolag");
     expect(out).toContain("Deploying and other risky actions will wait for you here.");
@@ -237,5 +242,70 @@ describe("build and risky confirmation", () => {
     expect(out).toContain("Build — start agents, talk to their builder, approve plans, run tests and improvements. Risky and live changes wait for you.");
     expect(out).toMatch(/aria-describedby="token-risky-d" checked=""/);
     expect(out).not.toContain("will happen without asking you");
+  });
+});
+
+describe("approve, deploy and admin", () => {
+  const words = {
+    approve:
+      "Approve in your app — answer this AI employee's approvals from the app that started the task. Paying, deleting and new kinds of actions still come here.",
+    deploy: "Deploy — deploy, take offline, pause and resume. Deploying waits for you.",
+    admin: "Admin — ask to connect apps and change autonomy. Connections always wait for you.",
+  };
+  it("offers the three with their descriptions", () => {
+    const out = renderToStaticMarkup(createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {} }));
+    for (const [value, text] of Object.entries(words)) {
+      expect(OFFERED_PERMISSIONS.find((p) => p.value === value)?.description).toBe(text);
+      expect(out).toContain(text.replace("employee's", "employee&#x27;s"));
+    }
+  });
+  it("approve needs use, and all three need a reach", () => {
+    const f = { name: "App", permissions: [] as Permission[], all: false, chosen: [] as string[], cap: "10.00", expiry: "90" as const, date: "" };
+    expect(canCreate({ ...f, permissions: ["approve"], all: true })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["use", "approve"], all: true })).toBe(true);
+    expect(canCreate({ ...f, permissions: ["deploy"] })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["admin"] })).toBe(false);
+    expect(canCreate({ ...f, permissions: ["deploy"], chosen: ["a1"] })).toBe(true);
+    expect(canCreate({ ...f, permissions: ["admin"], all: true })).toBe(true);
+  });
+  it("names them in a row", () => {
+    expect(permissionWords(["admin", "use", "approve", "deploy"])).toBe("Use, Approve in your app, Deploy, Admin");
+  });
+  it("a use token's row says which token asked for it", () => {
+    const out = renderToStaticMarkup(
+      createElement(TokenList, {
+        tokens: [token({ requested_by: "Claude Code", name: "Billing app", permissions: ["use"] }), token({ id: "ptk2", name: "Mine" })],
+        names: {},
+        busy: false,
+        onRevoke: () => {},
+      }),
+    );
+    expect(out).toContain("Requested by Claude Code");
+    expect(out.split("Requested by").length).toBe(2);
+  });
+});
+
+describe("an approval answered in an app", () => {
+  it("the card says which app answered it", async () => {
+    const { DecidedVia } = await import("@/components/studio/approvals/approval-card");
+    const { decidedViaLine } = await import("@/lib/approvals");
+    expect(decidedViaLine({ status: "done", decided_via: "Billing app · Priya" })).toBe("Approved in Billing app · Priya");
+    expect(decidedViaLine({ status: "partly_approved", decided_via: "Billing app · Priya" })).toBe("Approved in Billing app · Priya");
+    expect(decidedViaLine({ status: "rejected", decided_via: "Billing app · Priya" })).toBe("Declined in Billing app · Priya");
+    expect(decidedViaLine({ status: "approved", decided_via: null })).toBeNull();
+    const out = renderToStaticMarkup(createElement(DecidedVia, { approval: { status: "approved", decided_via: "<b>App</b> · Priya" } }));
+    expect(out).toContain("Approved in &lt;b&gt;App&lt;/b&gt; · Priya");
+    expect(renderToStaticMarkup(createElement(DecidedVia, { approval: { status: "approved", decided_via: null } }))).toBe("");
+  });
+  it("Home's feed says it too", async () => {
+    const { feedText } = await import("@/lib/home");
+    const base = { agent_name: "Support", title: null };
+    expect(feedText({ ...base, kind: "approval_approved", decided_via: "Billing app · Priya" })).toBe(
+      "Support's request was approved in Billing app · Priya.",
+    );
+    expect(feedText({ ...base, kind: "approval_rejected", decided_via: "Billing app · Priya" })).toBe(
+      "Support's request was declined in Billing app · Priya.",
+    );
+    expect(feedText({ ...base, kind: "approval_approved", decided_via: null })).toBe("You approved Support's request.");
   });
 });

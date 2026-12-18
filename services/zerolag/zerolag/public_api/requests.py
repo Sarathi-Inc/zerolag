@@ -16,6 +16,10 @@ runs outside any lock and the request ends `approved` or `failed`. A second answ
 
 A pending request expires after 7 days. Both are checked whenever requests are read or
 decided.
+
+A result may hold a secret (a use token's plaintext, sealed, as `{"token": …}`): every view
+shows only `{"token_shown": false}`; `take_secret` hands it to the requesting token once and
+leaves `{"token_shown": true}`.
 """
 
 import logging
@@ -43,6 +47,9 @@ INTERRUPTED = "This request was interrupted. Ask again."
 EXPIRES_AFTER = timedelta(days=7)
 STUCK_AFTER = timedelta(minutes=15)
 SUMMARY_MAX = 200
+CONNECTION_CALL = "request_connection"  # the one kind of request a connection completes
+USE_TOKEN_CALL = "request_use_token"  # a new use token: the owner sees its terms
+OWNER_ANSWER = "owner_answer"  # the payload key `decide` gives the owner's own choices under
 
 # (app, owner, project, pin, payload) -> result
 Executor = Callable[[FastAPI, User, Project, dict, dict], Awaitable[dict]]
@@ -119,6 +126,39 @@ def _iso(dt: datetime | None) -> str | None:
     return None if dt is None else dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+SECRET = "token"  # a result's sealed secret
+SHOWN = {"token_shown": True}
+
+
+def _shown_result(result: dict | None) -> dict | None:
+    """A result as any view shows it: a secret not yet taken is only said to be there."""
+    if isinstance(result, dict) and SECRET in result:
+        return {"token_shown": False}
+    return result
+
+
+async def take_secret(db: AsyncSession, r: TokenRequest, settings: Any) -> dict | None:
+    """The request's secret as `{"token": plaintext}`, once: the row is locked and its result
+    becomes `{"token_shown": true}` in the caller's transaction (commit it before answering).
+    None when it holds none (or it was taken already). Only the requesting token's own read
+    calls this."""
+    from zerolag.assistant.runtime import unseal  # lazy: keeps this module light
+
+    locked = await db.scalar(
+        select(TokenRequest)
+        .where(TokenRequest.id == r.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    result = locked.result_json if locked is not None else None
+    if locked is None or not isinstance(result, dict) or SECRET not in result:
+        return None
+    plaintext = unseal(result[SECRET], settings)
+    locked.result_json = dict(SHOWN)
+    await db.flush()
+    return {SECRET: plaintext}
+
+
 def request_view(r: TokenRequest, name: str | None = None) -> dict[str, Any]:
     """The request as the token and the owner see it; `name` is the agent's shown name."""
     return {
@@ -129,7 +169,7 @@ def request_view(r: TokenRequest, name: str | None = None) -> dict[str, Any]:
         "status": r.status,
         "created_at": _iso(r.created_at),
         "decided_at": _iso(r.decided_at),
-        "result": r.result_json,
+        "result": _shown_result(r.result_json),
         "error": r.error,
     }
 
@@ -210,8 +250,13 @@ async def changes(db: AsyncSession, r: TokenRequest) -> list[str] | None:
     return None if project is None else await hook(db, project, _pin(r), _payload(r))
 
 
-async def decide(app: FastAPI, owner: User, request_id: str, approve: bool) -> TokenRequest:
+async def decide(
+    app: FastAPI, owner: User, request_id: str, approve: bool, answer: dict | None = None
+) -> TokenRequest:
     """The owner's answer. Raises `OutsideRefused` (404) for a request that isn't the owner's.
+    `answer` holds what the owner chose beside yes (a connection request's `connection_id`):
+    the executor gets it in the payload as `OWNER_ANSWER`, always the owner's, never the
+    token's.
 
     A request no longer pending (`approving` included) is returned as is. Otherwise, under
     the row's lock: past 7 days it ends `expired`; a no ends `declined`; a yes on an agent
@@ -248,6 +293,9 @@ async def decide(app: FastAPI, owner: User, request_id: str, approve: bool) -> T
         if r.status != "approving":
             return r
         pin, payload, call = _pin(r), _payload(r), r.call
+        payload.pop(OWNER_ANSWER, None)  # only ever the owner's
+        if answer:
+            payload[OWNER_ANSWER] = dict(answer)
     status, result, error = await _execute(app, owner, project, call, pin, payload, r.id)
     async with app.state.sessionmaker() as db:
         await db.execute(

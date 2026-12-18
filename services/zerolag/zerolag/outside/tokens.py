@@ -22,7 +22,7 @@ from zerolag.config import Settings
 from zerolag.employees.models import Employee
 from zerolag.outside.keys import LAST_USED_EVERY, OutsideRefused
 from zerolag.outside.models import PersonalToken
-from zerolag.outside.permissions import normalise
+from zerolag.outside.permissions import has, normalise
 from zerolag.proxy.tokens import hash_token
 
 TOKEN_PREFIX = "zlp_"
@@ -38,6 +38,7 @@ BAD_EXPIRY = "Choose an expiry in the future, at most a year away."
 TOO_MANY_AGENTS = "A token can reach at most 200 agents by name. Choose all instead."
 BAD_CAP = "Choose a daily spending cap from $0.50 up to your own daily cap."
 BAD_NAME = "Give the token a name of 1 to 60 characters on one line."
+REQUESTER_GONE = "The token that asked for this one was revoked or has expired."
 
 
 def clean_name(name: str) -> str:
@@ -112,10 +113,54 @@ async def create(
     return token, plaintext
 
 
+async def create_use_token(
+    db: AsyncSession,
+    owner_id: str,
+    *,
+    project_id: str,
+    name: str,
+    daily_cap_usd: Decimal,
+    expires_at: datetime,
+    requested_by_id: str,
+    approve: bool = False,
+    settings: Settings | None = None,
+) -> tuple[PersonalToken, str]:
+    """A use token for a backend (`use`, plus `approve` when asked; the one agent), made when
+    the owner approves `requested_by_id`'s request, and its plaintext. Its cap is at most the
+    asking token's; its expiry at most a year away (as every token's). Revoking the asking
+    token later leaves this one live."""
+    requester = await db.get(PersonalToken, requested_by_id)
+    if (
+        requester is None
+        or requester.owner_id != owner_id
+        or requester.revoked_at is not None
+        or requester.expires_at <= datetime.now(UTC)
+    ):
+        raise OutsideRefused(409, REQUESTER_GONE)
+    if Decimal(daily_cap_usd) > requester.daily_cap_usd:
+        raise OutsideRefused(422, BAD_CAP)
+    token, plaintext = await create(
+        db,
+        owner_id,
+        name=name,
+        permissions=["use", "approve"] if approve else ["use"],
+        all_agents=False,
+        project_ids=[project_id],
+        daily_cap_usd=daily_cap_usd,
+        confirm_risky=True,
+        expires_at=expires_at,
+        settings=settings,
+    )
+    token.requested_by_id = requester.id
+    await db.flush()
+    return token, plaintext
+
+
 async def revoke(db: AsyncSession, settings: Any, owner_id: str, token_id: str) -> None:
     """Revoke a token: its queued tasks end `cancelled` (no webhook), its pending
     confirmation requests `declined` and its queued builder turns `failed`, all in the
-    caller's transaction. Tasks and turns already running carry on. The token's row is
+    caller's transaction. Tasks and turns already running carry on, and use tokens it asked
+    for stay live (they may serve a backend). The token's row is
     locked first: a request or a turn being made meanwhile (`still_live`) waits, then is
     refused."""
     from zerolag.builder import turns  # lazy: import cycles
@@ -172,6 +217,23 @@ async def authenticate(db: AsyncSession, bearer: str | None, now: datetime) -> P
     return token
 
 
+def can_use(token: PersonalToken, owner_id: str, project_id: str) -> bool:
+    """Whether the token may use this agent (call it, or hand it tasks): it has `use`, and the
+    agent is its owner's own and in its reach."""
+    return (
+        has(token, "use")
+        and token.owner_id == owner_id
+        and (token.all_agents or project_id in (token.project_ids or []))
+    )
+
+
+async def owner_live(db: AsyncSession, token: PersonalToken) -> None:
+    """Refuses (401, the bad-token sentence) a token whose owner is gone or disabled."""
+    owner = await db.get(User, token.owner_id)
+    if owner is None or owner.disabled_at is not None:
+        raise OutsideRefused(401, BAD_TOKEN)
+
+
 async def reachable_projects(db: AsyncSession, token: PersonalToken) -> list[Project]:
     """The owner's own agents in the token's reach (never ones shared with the owner),
     oldest first."""
@@ -199,6 +261,18 @@ async def authenticate_and_commit(app: Any, bearer: str | None) -> PersonalToken
         token = await authenticate(db, bearer, datetime.now(UTC))
         await db.commit()
         return token
+
+
+async def limited_reach(db: AsyncSession, token_id: str | None) -> set[str] | None:
+    """The agents a personal token's work may see and use: None when there is no token (the
+    Studio's own work) or it reaches all agents, else its chosen agents (none for a token
+    that's gone)."""
+    if token_id is None:
+        return None
+    token = await db.get(PersonalToken, token_id)
+    if token is None:
+        return set()
+    return None if token.all_agents else set(token.project_ids or [])
 
 
 async def add_agent(db: AsyncSession, token_id: str, project_id: str) -> None:

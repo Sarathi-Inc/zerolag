@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
@@ -50,7 +51,8 @@ def _iso(dt: datetime | None) -> str | None:
     return None if dt is None else dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _token(t: PersonalToken) -> dict[str, Any]:
+def _token(t: PersonalToken, requested_by: str | None = None) -> dict[str, Any]:
+    """A token's row; `requested_by` names the token that asked for a use token."""
     return {
         "id": t.id,
         "name": t.name,
@@ -62,6 +64,7 @@ def _token(t: PersonalToken) -> dict[str, Any]:
         "created_at": _iso(t.created_at),
         "expires_at": _iso(t.expires_at),
         "last_used_at": _iso(t.last_used_at),
+        "requested_by": requested_by,
     }
 
 
@@ -78,13 +81,17 @@ def _expiry(body: TokenBody) -> datetime:
 
 @router.get("")
 async def list_tokens(request: Request, db: Db, owner: Owner) -> dict[str, Any]:
-    rows = await db.scalars(
-        select(PersonalToken)
+    """The live tokens, oldest first. A use token names the token that asked for it, even
+    when that one was revoked since."""
+    asker = aliased(PersonalToken)
+    rows = await db.execute(
+        select(PersonalToken, asker.name)
+        .outerjoin(asker, asker.id == PersonalToken.requested_by_id)
         .where(PersonalToken.owner_id == owner.id, PersonalToken.revoked_at.is_(None))
         .order_by(PersonalToken.created_at, PersonalToken.id)
     )
     base = request.app.state.settings.public_base_url.rstrip("/")
-    return {"tokens": [_token(t) for t in rows], "base_url": base}
+    return {"tokens": [_token(t, by) for t, by in rows.all()], "base_url": base}
 
 
 @router.post("", status_code=201)
@@ -165,6 +172,7 @@ async def token_events(
                 "call": e.call,
                 "agent": names.get(e.project_id) if e.project_id else None,
                 "outcome": e.outcome,
+                "detail": e.detail,  # who decided, for an approval answered in the token's app
                 "at": _iso(e.created_at),
             }
             for e in page

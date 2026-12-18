@@ -36,6 +36,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { connectionRequestHref, forgetConnect, pendingConnectRequest, requestParam } from "@/lib/token-requests";
+import { ConnectionRequest } from "./connection-request";
 import { CustomDialog } from "./custom-dialog";
 import { Logins } from "./logins";
 
@@ -130,6 +132,7 @@ function Catalogue({ onError }: { onError: (message: string) => void }) {
     setConnecting(app.slug);
     try {
       const { redirect_url } = await connectApp(app.slug);
+      forgetConnect(); // not for an AI tool's request
       window.location.assign(redirect_url);
     } catch (e) {
       onError(errorMessage(e));
@@ -287,8 +290,11 @@ function Content() {
   const [logins, setLogins] = useState(false);
 
   useEffect(() => {
-    // Drop ?connected / ?failed from the address once it has been shown.
-    if (parseFlash(params)) router.replace("/connections");
+    // Drop ?connected / ?failed from the address once it has been shown; back from a sign-in
+    // started for an AI tool's request, go back to that request (it answers itself).
+    if (!parseFlash(params)) return;
+    const back = pendingConnectRequest();
+    router.replace(back ? connectionRequestHref(back) : "/connections");
   }, [params, router]);
 
   useEffect(() => {
@@ -331,6 +337,7 @@ function Content() {
     setError(null);
     try {
       const { redirect_url } = await connectApp(c.app);
+      forgetConnect(); // not for an AI tool's request
       window.location.assign(redirect_url);
     } catch (e) {
       setError(errorMessage(e));
@@ -338,6 +345,7 @@ function Content() {
     }
   }
 
+  const requestId = requestParam(params);
   const flash = notice ?? (seed ? flashText(seed, connections ?? []) : null);
   const attention = (connections ?? []).filter(needsAttention);
   const accounts = (connections ?? []).filter((c) => !needsAttention(c));
@@ -382,6 +390,15 @@ function Content() {
         <p role="alert" className="mt-4 text-[15px] text-danger">
           {error}
         </p>
+      ) : null}
+
+      {requestId ? (
+        <ConnectionRequest
+          key={requestId}
+          requestId={requestId}
+          connections={connections ?? []}
+          onConnected={(c) => setConnections((prev) => [{ ...c, used_by: [] }, ...(prev ?? []).filter((x) => x.id !== c.id)])}
+        />
       ) : null}
 
       {failed ? (

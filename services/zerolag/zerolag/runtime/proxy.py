@@ -1,5 +1,13 @@
 """The public address of deployed agents: `/agents/<slug>/{path}` streams to the agent's
-container. No Zerolag login applies here: the agent's own bearer key does.
+container. No Zerolag login applies here: the agent's own bearer key does (checked by the
+agent), or the owner's use token.
+
+- Use tokens: a `Bearer zlp_…` is checked here, never passed on. One that is live, has `use`
+  and reaches this agent (its owner's own) is swapped for the agent's own key (kept sealed,
+  `AgentRuntime.agent_key_sealed`) before the request goes on; the token's minute limit applies
+  and each call is in its audit log (`use_agent`). Any other `zlp_` is refused (401) with the
+  tokens' sentence; a deployment made before keys were sealed answers 409 until redeployed,
+  and without ZEROLAG_SECRET_KEY tokens can't call agents at all (503).
 
 - Requests: only an allowlist of headers is forwarded (never Zerolag's cookies); the
   upstream URL is the slug's own container plus a checked path; bodies are capped at 1 MB
@@ -27,6 +35,7 @@ import http.cookiejar
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -35,6 +44,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from starlette.background import BackgroundTask
 
+from zerolag.proxy.tokens import hash_token
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
 
@@ -57,6 +67,9 @@ TASK_TOO_LARGE_MESSAGE = "The request body is larger than 2 MB."
 SLOW_BODY_MESSAGE = "The request body took too long to arrive."
 TIMEOUT_MESSAGE = "The agent didn't answer in time."
 BUSY_MESSAGE = "This agent is busy — try again shortly."
+REDEPLOY_MESSAGE = "Redeploy this agent once so tokens can call it."
+NO_SECRET_KEY_MESSAGE = "Tokens can't call agents until Zerolag has a secret key set."
+USE_CALL = "use_agent"  # a use token's call, in its audit log
 
 FORWARD_REQUEST = (
     "authorization",
@@ -277,8 +290,13 @@ def _response_headers(response: httpx.Response, slug: str) -> list[tuple[bytes, 
     return out
 
 
-def _error(status: int, detail: str) -> JSONResponse:
-    return JSONResponse({"detail": detail}, status_code=status, headers=dict(SECURITY_HEADERS))
+def _error(status: int, detail: str, retry_after: int | None = None) -> JSONResponse:
+    headers = dict(SECURITY_HEADERS)
+    if status == 401:
+        headers["www-authenticate"] = CHALLENGE
+    if retry_after is not None:
+        headers["retry-after"] = str(retry_after)
+    return JSONResponse({"detail": detail}, status_code=status, headers=headers)
 
 
 def _safe_path(path: str) -> str | None:
@@ -317,32 +335,109 @@ async def _read_body(request: Request, max_body: int = MAX_BODY) -> bytes:
     return b"".join(chunks)
 
 
-async def _container(request: Request, slug: str) -> str | None:
+@dataclass(frozen=True)
+class _Deployed:
+    container: str
+    project_id: str
+    owner_id: str
+    key_hash: str | None
+    key_sealed: str | None = field(repr=False)
+
+
+async def _deployed(request: Request, slug: str) -> _Deployed | None:
     if not SLUG.fullmatch(slug):
         return None
     async with request.app.state.sessionmaker() as s:
         row = await s.execute(
-            select(AgentRuntime.deployed_container, AgentRuntime.deployed_status).where(
-                AgentRuntime.slug == slug
-            )
+            select(
+                AgentRuntime.deployed_container,
+                AgentRuntime.deployed_status,
+                AgentRuntime.project_id,
+                AgentRuntime.owner_id,
+                AgentRuntime.agent_key_hash,
+                AgentRuntime.agent_key_sealed,
+            ).where(AgentRuntime.slug == slug)
         )
         found = row.first()
     if found is None:
         return None
-    container, status = found
+    container, status, project_id, owner_id, key_hash, key_sealed = found
     if not container or status in ("none", "stopped"):
         return None
-    return container
+    return _Deployed(container, project_id, owner_id, key_hash, key_sealed)
+
+
+def _credential(value: str) -> str:
+    """The credential part of an Authorization value (after its scheme, if it has one)."""
+    scheme, _, rest = value.strip().partition(" ")
+    return rest.strip() if rest.strip() else scheme
+
+
+def _bearer(request: Request) -> str | None:
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    return value.strip() if scheme.lower() == "bearer" and value.strip() else None
+
+
+async def _use_token_key(request: Request, agent: _Deployed, bearer: str) -> str:
+    """The agent's own key, for a use token that may call it. Raises OutsideRefused: 401 for
+    any token that isn't live, lacks `use` or doesn't reach this agent; 409 when the
+    deployment has no sealed key yet. Like the agent's own key, no per-minute limit applies
+    here (spend still meets the owner's daily cap). Its last use is committed, and every call
+    of a live token is recorded (`use_agent`) before the answer."""
+    # Lazy: the outside package imports this module.
+    from zerolag.assistant.runtime import unseal
+    from zerolag.connections.crypto import ConnectionsError
+    from zerolag.outside import audit, tokens
+    from zerolag.outside.keys import OutsideRefused
+
+    app = request.app
+    token = await tokens.authenticate_and_commit(app, bearer)  # 401 when it isn't live
+    yours = token.owner_id == agent.owner_id
+    try:
+        async with app.state.sessionmaker() as db:
+            await tokens.owner_live(db, token)
+        if not tokens.can_use(token, agent.owner_id, agent.project_id):
+            raise OutsideRefused(401, tokens.BAD_TOKEN)
+        if not app.state.settings.zerolag_secret_key.get_secret_value():
+            raise OutsideRefused(503, NO_SECRET_KEY_MESSAGE)  # a redeploy wouldn't help
+        try:
+            key = unseal(agent.key_sealed, app.state.settings) if agent.key_sealed else None
+        except (ConnectionsError, ValueError):  # sealed with another secret key
+            key = None
+        if not isinstance(key, str) or hash_token(key) != agent.key_hash:
+            raise OutsideRefused(409, REDEPLOY_MESSAGE)
+    except OutsideRefused as exc:
+        # Another owner's agent is never named in this token's log.
+        project_id = agent.project_id if yours else None
+        await audit.record_call(app, token, USE_CALL, "refused", exc.status, project_id)
+        raise
+    await audit.record_call(app, token, USE_CALL, "done", 200, agent.project_id)
+    return key
 
 
 @router.api_route("/agents/{slug}/{path:path}", methods=METHODS)
 async def agent_proxy(slug: str, path: str, request: Request):
-    container = await _container(request, slug)
-    if container is None:
+    from zerolag.outside.keys import OutsideRefused  # lazy: outside imports this module
+    from zerolag.outside.tokens import BAD_TOKEN, TOKEN_PREFIX
+
+    agent = await _deployed(request, slug)
+    if agent is None:
         return _error(404, NOT_DEPLOYED_MESSAGE)
+    container = agent.container
     agent_path = _safe_path(path)
     if agent_path is None:
         return _error(404, NOT_DEPLOYED_MESSAGE)
+    agent_key: str | None = None  # in place of a use token
+    given = request.headers.getlist("authorization")
+    if any(_credential(v).startswith(TOKEN_PREFIX) for v in given):
+        # Only one well-formed `Bearer zlp_…`; a token is never passed on in any other shape.
+        bearer = _bearer(request)
+        if len(given) != 1 or not (bearer and bearer.startswith(TOKEN_PREFIX)):
+            return _error(401, BAD_TOKEN)
+        try:
+            agent_key = await _use_token_key(request, agent, bearer)
+        except OutsideRefused as exc:
+            return _error(exc.status, exc.sentence, exc.retry_after)
     task_create = _is_task_create(request.method, agent_path)
     try:
         async with asyncio.timeout(BODY_TIMEOUT_S):
@@ -360,6 +455,9 @@ async def agent_proxy(slug: str, path: str, request: Request):
     # Only the path and query change: scheme, host and port stay the container's own.
     url = base.copy_with(path=agent_path, query=request.url.query.encode() or None)
     headers = {k: v for k, v in request.headers.items() if k.lower() in FORWARD_REQUEST}
+    if agent_key is not None:  # the container never sees the token
+        headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+        headers["authorization"] = f"Bearer {agent_key}"
 
     timeout_s, stream_read_s = TIMEOUT_S, STREAM_READ_TIMEOUT_S
     release = _take(app.state.proxy_in_flight, slug, MAX_IN_FLIGHT)

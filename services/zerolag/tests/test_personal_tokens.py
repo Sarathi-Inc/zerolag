@@ -374,8 +374,10 @@ async def test_a_token_names_at_most_200_agents_and_only_offered_permissions(app
     assert r.status_code == 201 and r.json()["token"]["project_ids"] == [employee.project_id]
     assert r.json()["token"]["daily_cap_usd"] == "10.00"
     assert r.json()["token"]["confirm_risky"] is True
-    r = await c.post(URL, json={**base, "permissions": ["deploy"]})
+    r = await c.post(URL, json={**base, "permissions": ["approve"]})  # only with use
     assert r.status_code == 422 and r.json()["detail"] == permissions.BAD_PERMISSIONS
+    r = await c.post(URL, json={**base, "permissions": ["use", "approve"]})
+    assert r.status_code == 201 and r.json()["token"]["permissions"] == ["use", "approve"]
     r = await c.post(URL, json={**base, "permissions": ["delegate"]})  # Delegate alone is fine
     assert r.status_code == 201, r.text
 

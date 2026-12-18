@@ -38,8 +38,10 @@ from zerolag.builder.tools import (
     unshared_names,
 )
 from zerolag.models_catalog.routing import resolve_model_name
+from zerolag.outside import tokens
 from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
 from zerolag.teams import MAX_NEW_MEMBERS
+from zerolag.teams.drafts import drafts_of
 
 __all__ = [
     "ERROR_MESSAGE",
@@ -113,7 +115,8 @@ async def run_turn(
     the collaborator, whose turn's spend counts toward the agent's helper allowance. `via`:
     where the message came from (a personal token's turn), kept on the person's message for
     the Studio to show; the model never sees it. `personal_token_id`: the token whose turn
-    this is (its spend counts on that token)."""
+    this is (its spend counts on that token; with a limited reach, the turn sees and puts in a
+    team only the agents it reaches, and the members it drafts join that reach)."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -138,6 +141,7 @@ async def run_turn(
                 user_message["author"] = author_email
             if via is not None:
                 user_message["via"] = via
+            drafted: list[str] = []
             try:
                 await _run(
                     app,
@@ -149,15 +153,35 @@ async def run_turn(
                     collaborator,
                     actor_user_id,
                     personal_token_id,
+                    drafted,
                 )
                 await db.commit()
             except Exception:
                 log.exception("builder turn failed for project %s", project.id)
                 await _fail_safe(db, project, snapshot, user_message)
+                drafted = []
+            if personal_token_id is not None and drafted:
+                try:  # the turn is kept already: this never fails it
+                    await _drafts_join_reach(db, project, personal_token_id, drafted)
+                except Exception:
+                    log.exception("drafted members didn't join a token's reach (%s)", project.id)
+                    await db.rollback()
             return project
     finally:
         if not lock.locked() and _locks.get(project.id) is lock:
             del _locks[project.id]
+
+
+async def _drafts_join_reach(
+    db: AsyncSession, project: Project, token_id: str, keys: list[str]
+) -> None:
+    """The members a token's turn drafted (by key) join its reach, after the turn is kept: the
+    token can approve and build the team it planned. Commits."""
+    drafts = await drafts_of(db, project.id)
+    for key in dict.fromkeys(keys):
+        if (draft := drafts.get(key)) is not None:
+            await tokens.add_agent(db, token_id, draft.id)
+    await db.commit()
 
 
 def _say(project: Project, *messages: dict[str, Any]) -> None:
@@ -202,6 +226,7 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict
 # Builder tools whose results list the owner's whole account (all company knowledge, all
 # connected apps). On a collaborator's turn the model never sees an earlier turn's copy.
 _OWNER_LISTS = frozenset({"list_knowledge", "list_connections", "list_agents", "list_skills"})
+_AGENT_LISTS = frozenset({"list_agents"})
 LISTED_FOR_OWNER = "Listed earlier for the owner."
 
 
@@ -213,10 +238,14 @@ def _hide_names(text: str, pattern: re.Pattern[str] | None) -> str:
 
 
 def _without_owner_lists(
-    transcript: list[dict[str, Any]], upto: int, hidden: Sequence[str] = ()
+    transcript: list[dict[str, Any]],
+    upto: int,
+    hidden: Sequence[str] = (),
+    lists: frozenset[str] = _OWNER_LISTS,
 ) -> list[dict[str, Any]]:
-    """A copy of `transcript` in which the results of list_knowledge / list_connections calls
-    in its first `upto` messages read LISTED_FOR_OWNER, and `hidden` (the owner's knowledge and
+    """A copy of `transcript` in which the results of the `lists` calls (list_knowledge,
+    list_connections, list_agents, list_skills) in its first `upto` messages read
+    LISTED_FOR_OWNER, and `hidden` (the owner's knowledge and
     app names the plan doesn't use) read NOT_SHARED in earlier assistant text.
     The stored transcript is unchanged."""
     names = sorted({h for h in hidden if h.strip()}, key=len, reverse=True)
@@ -233,7 +262,7 @@ def _without_owner_lists(
         for m in transcript[:upto]
         if m.get("role") == "assistant" and isinstance(m.get("content"), list)
         for b in m["content"]
-        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in _OWNER_LISTS
+        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in lists
     }
     if not ids and pattern is None:
         return transcript
@@ -312,8 +341,10 @@ async def _run(
     collaborator: bool = False,
     actor_user_id: str | None = None,
     personal_token_id: str | None = None,
+    drafted_keys: list[str] | None = None,
 ) -> None:
-    """Unexpected exceptions propagate to `run_turn`, which handles them."""
+    """Unexpected exceptions propagate to `run_turn`, which handles them. The keys of the
+    members drafted in this turn go into `drafted_keys`."""
     project.messages = _mark_answer(list(project.messages), user_text)
     _say(project, user_message)
     earlier = len(project.transcript)  # messages from before this turn
@@ -335,6 +366,7 @@ async def _run(
     extras = _request_extras(app, model)
     replied = False
     hidden = await unshared_names(db, project) if collaborator else []
+    reach = await tokens.limited_reach(db, personal_token_id)
     try:
         async with builder_client(
             app,
@@ -358,6 +390,9 @@ async def _run(
                     messages=(
                         _without_owner_lists(project.transcript, earlier, hidden)
                         if collaborator
+                        # agents listed earlier may be out of the token's reach
+                        else _without_owner_lists(project.transcript, earlier, (), _AGENT_LISTS)
+                        if reach is not None
                         else project.transcript
                     ),
                     **extras,
@@ -387,7 +422,15 @@ async def _run(
                             project=project,
                             app=app,
                             collaborator=collaborator,
+                            reach=reach,
                         )
+                        if (
+                            b.name == "submit_member_plan"
+                            and not outcome.is_error
+                            and drafted_keys is not None
+                            and isinstance(b.input, dict)
+                        ):
+                            drafted_keys.append(str(b.input.get("key")))
                         results.append(_tool_result(b.id, outcome.result, outcome.is_error))
                         if outcome.messages:
                             _say(project, *outcome.messages)

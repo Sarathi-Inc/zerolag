@@ -26,10 +26,27 @@ function Field({ id, label, hint, children }: { id: string; label: string; hint?
   );
 }
 
-function CustomForm({ onAdded, onClose }: { onAdded: (c: Connection) => void; onClose: () => void }) {
-  const [kind, setKind] = useState<"http" | "mcp">("http");
-  const [label, setLabel] = useState("");
-  const [address, setAddress] = useState("");
+/** What an AI tool asked to add: its kind, name and address. Never a key: the person types it. */
+export interface CustomPrefill {
+  kind: "http" | "mcp";
+  label: string;
+  address: string;
+}
+
+export function CustomForm({
+  onAdded,
+  onClose,
+  prefill,
+}: {
+  onAdded: (c: Connection) => void;
+  onClose: () => void;
+  /** a connection request's ask: the type and name stay as asked, so the connection answers it */
+  prefill?: CustomPrefill | null;
+}) {
+  const [kind, setKind] = useState<"http" | "mcp">(prefill?.kind ?? "http");
+  const [label, setLabel] = useState(prefill?.label ?? "");
+  const [address, setAddress] = useState(prefill?.address ?? "");
+  const locked = !!prefill;
   const [authHeader, setAuthHeader] = useState("");
   const [authPrefix, setAuthPrefix] = useState("Bearer ");
   const [secret, setSecret] = useState("");
@@ -78,6 +95,7 @@ function CustomForm({ onAdded, onClose }: { onAdded: (c: Connection) => void; on
                 name="custom-kind"
                 value={value}
                 checked={kind === value}
+                disabled={locked && kind !== value}
                 onChange={() => setKind(value)}
                 className="accent-[var(--primary)]"
               />
@@ -87,8 +105,16 @@ function CustomForm({ onAdded, onClose }: { onAdded: (c: Connection) => void; on
           </label>
         ))}
       </fieldset>
-      <Field id="custom-label" label="Name">
-        <Input id="custom-label" value={label} maxLength={80} autoComplete="off" placeholder="For example, Billing" onChange={(e) => setLabel(e.target.value)} />
+      <Field id="custom-label" label="Name" hint={locked ? "Kept as asked, so this connection answers the request." : undefined}>
+        <Input
+          id="custom-label"
+          value={label}
+          maxLength={80}
+          autoComplete="off"
+          placeholder="For example, Billing"
+          readOnly={locked}
+          onChange={(e) => setLabel(e.target.value)}
+        />
       </Field>
       <Field id="custom-address" label={kind === "http" ? "API address" : "Server address"}>
         <Input
@@ -134,16 +160,18 @@ export function CustomDialog({
   open,
   onOpenChange,
   onAdded,
+  prefill,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAdded: (c: Connection) => void;
+  prefill?: CustomPrefill | null;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* Content unmounts when closed, so each opening starts with an empty form. */}
       <DialogContent className="sm:max-w-lg">
-        <CustomForm onAdded={onAdded} onClose={() => onOpenChange(false)} />
+        <CustomForm onAdded={onAdded} onClose={() => onOpenChange(false)} prefill={prefill} />
       </DialogContent>
     </Dialog>
   );

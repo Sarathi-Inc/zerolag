@@ -17,8 +17,10 @@ PERMISSIONS: tuple[str, ...] = (
     "deploy",
     "admin",
 )
-# What the Studio offers today; the rest are accepted by `normalise` for later plans.
-OFFERED: frozenset[str] = frozenset({"read", "read:sensitive", "build", "use", "delegate"})
+# What the Studio offers (every permission).
+OFFERED: frozenset[str] = frozenset(
+    {"read", "read:sensitive", "build", "use", "approve", "delegate", "deploy", "admin"}
+)
 
 # Each of these includes reading; `use` and `delegate` don't (a token for giving tasks can't
 # read every plan).

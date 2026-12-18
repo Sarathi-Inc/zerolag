@@ -1,7 +1,10 @@
 """The approval service: create (with dedupe and limits), owner lookup, the decision state
 machine, expiry and standing permissions.
 
-Only the owner decides; callers pass the owner id from the Studio session, never from a token.
+The owner decides; callers pass the owner id from the Studio session. The one other answer is a
+use token's with `approve`, for an AI employee task that token started (`token_decide`): the
+same decision, never edited or always allowed, for a card whose `fingerprint` it was shown, and
+never for paying, deleting, a browser step or an action this agent has never had approved.
 A decision locks the approval row (`SELECT … FOR UPDATE`) and only moves it out of `pending`,
 so a second decision is a no-op that returns the same state. Execution is the executor's job.
 Arguments and results are stored encrypted with Fernet (ZEROLAG_SECRET_KEY).
@@ -19,6 +22,7 @@ is deduplicated like app actions. Standing permissions never apply to browser co
 
 import base64
 import hashlib
+import hmac
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -76,6 +80,13 @@ MSG_BAD_RISK = "That action's risk level isn't recognised."
 MSG_NO_KEY = "Approvals need ZEROLAG_SECRET_KEY set."
 MSG_BROWSER_NO_EDIT = "Browser steps can't be edited — approve or reject them as they are."
 MSG_BROWSER_NO_STANDING = "Browser steps can't be always allowed; each one needs your approval."
+# A use token answering in its own app (`token_may_decide`, `token_decide`).
+MSG_IN_ZEROLAG = "This one is answered in Zerolag."
+MSG_NO_APPROVE = "This token needs the approve permission for that."
+MSG_CHANGED = "This action changed. Show it again before deciding."
+MSG_ALREADY = "This one was already answered."
+IN_ZEROLAG_RISKS = ("pay", "delete")
+DECIDED_VIA_MAX = 200  # the column's length
 MSG_KNOWLEDGE_NO_STANDING = (
     "Knowledge saves from outside Zerolag can't be always allowed; each one needs your approval."
 )
@@ -88,6 +99,7 @@ KNOWLEDGE_WRITE_ACTION = "KNOWLEDGE_WRITE"
 USE_LOGIN = "use_login"  # may this agent use a saved login (approving grants it)
 
 DECIDED = ("approved", "partly_approved", "rejected", "done")
+APPROVED = ("approved", "partly_approved", "done")
 
 SchemaLookup = Callable[[str, str], Awaitable[dict[str, Any] | None]]
 
@@ -201,16 +213,41 @@ async def is_outside_delegate(db: AsyncSession, token_id: str | None) -> bool:
     return purpose == OUTSIDE_DELEGATE
 
 
+async def _personal_token_of(db: AsyncSession, token_id: str | None) -> str | None:
+    """The personal token a job's model token serves (its task's), if any. Every model token a
+    job is issued, the reissued ones included, carries it."""
+    if token_id is None:
+        return None
+    return await db.scalar(select(ModelToken.personal_token_id).where(ModelToken.id == token_id))
+
+
+def _card_of_personal_token(personal_token_id: Any = None) -> Any:
+    """The card was asked on a model token serving a personal token's task (that one token's
+    when `personal_token_id` is given)."""
+    served = (
+        ModelToken.personal_token_id.is_not(None)
+        if personal_token_id is None
+        else ModelToken.personal_token_id == personal_token_id
+    )
+    return exists().where(ModelToken.id == Approval.token_id, served)
+
+
 async def _same_caller(db: AsyncSession, token_id: str | None) -> Any:
     """Which pending cards a new request may share. Every Delegate job has the Assistant's
     agent id, so a Delegate outside job's card is its token's alone: it shares only its own
-    token's cards, and no other request is merged onto one."""
+    token's cards, and no other request is merged onto one. A personal token's task's card is
+    that personal token's alone the same way (the caller narrows it to one agent): its app may
+    answer it (`token_decide`), so no routine's or other caller's ask may join it, and it joins
+    none. It is keyed on the model token rows, so a job whose model token was reissued still
+    finds its own card."""
     if await is_outside_delegate(db, token_id):
         return Approval.token_id == token_id
+    if (personal := await _personal_token_of(db, token_id)) is not None:
+        return _card_of_personal_token(personal)
     outside_card = exists().where(
         ModelToken.id == Approval.token_id, ModelToken.purpose == OUTSIDE_DELEGATE
     )
-    return ~outside_card
+    return ~outside_card & ~_card_of_personal_token()
 
 
 async def _handoff_of(db: AsyncSession, owner_id: str, token_id: str | None) -> str | None:
@@ -499,6 +536,162 @@ async def decide(
     approval.decided_at = now
     await db.flush()
     return approval
+
+
+# --- answered in the firm's own app -----------------------------------------------------------
+
+
+def fingerprint(approval: Approval) -> str:
+    """sha256 over the items' `(id, app, action, args_sha256)` in position order: what a use
+    token was shown, sent back with its decision."""
+    rows = [
+        [i.id, i.app, i.action, i.args_sha256]
+        for i in sorted(approval.items, key=lambda i: i.position)
+    ]
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
+async def started_only_by(db: AsyncSession, approval_id: str, token_id: str) -> bool:
+    """Whether every job that asked for this approval is an AI employee task this personal token
+    started (a card shared with a routine's or another caller's job stays in Zerolag)."""
+    from zerolag.assistant.models import AssistantStep
+    from zerolag.outside.models import EmployeeTask
+
+    asking = set(
+        (
+            await db.scalars(
+                select(AssistantStep.job_id).where(AssistantStep.approval_id == approval_id)
+            )
+        ).all()
+    )
+    if not asking:
+        return False
+    mine = await db.scalars(
+        select(EmployeeTask.job_id).where(
+            EmployeeTask.job_id.in_(asking),
+            EmployeeTask.token_id == token_id,
+            EmployeeTask.employee_id.is_not(None),
+        )
+    )
+    return set(mine.all()) == asking
+
+
+async def _approved_before(db: AsyncSession, approval: Approval, app: str, action: str) -> bool:
+    """Whether this agent has had this app action approved on another card."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    ApprovalItem.approval_id == Approval.id,
+                    Approval.owner_id == approval.owner_id,
+                    Approval.agent_id == approval.agent_id,
+                    Approval.id != approval.id,
+                    Approval.status.in_(APPROVED),
+                    ApprovalItem.app == app,
+                    ApprovalItem.action == action,
+                    ApprovalItem.selected.is_(True),
+                )
+            )
+        )
+    )
+
+
+async def _stays_in_zerolag(
+    db: AsyncSession, approval: Approval, settings: Settings | None
+) -> bool:
+    """Paying, deleting, a browser step, or an action this agent has never had approved."""
+    for item in approval.items:
+        if item.risk in IN_ZEROLAG_RISKS or is_browser(item):
+            return True
+        try:
+            args = item_args(item, settings)
+        except (ConnectionsError, ValueError):
+            return True
+        risk = call_risk(item.app, item.action, item.risk, args)  # type: ignore[arg-type]
+        if risk in IN_ZEROLAG_RISKS:
+            return True
+    for app, action in {(i.app, i.action) for i in approval.items}:
+        if not await _approved_before(db, approval, app, action):
+            return True
+    return False
+
+
+async def _token_reason(db: AsyncSession, approval: Approval, token: Any) -> str | None:
+    """The token's own refusals, read from its row now (a revoke or a lost permission counts at
+    once): not `approve`, or not a card of an AI employee task it started in its reach."""
+    from zerolag.outside import tokens
+    from zerolag.outside.models import PersonalToken
+    from zerolag.outside.permissions import has
+
+    fresh = await db.scalar(
+        select(PersonalToken)
+        .where(PersonalToken.id == token.id)
+        .execution_options(populate_existing=True)
+    )
+    if fresh is None or fresh.revoked_at is not None or fresh.expires_at <= _now():
+        return MSG_NO_APPROVE
+    if not has(fresh, "approve") or not has(fresh, "use"):
+        return MSG_NO_APPROVE
+    if approval.agent_id is None or not tokens.can_use(fresh, approval.owner_id, approval.agent_id):
+        return MSG_NOT_FOUND
+    if not await started_only_by(db, approval.id, fresh.id):
+        return MSG_NOT_FOUND
+    return None
+
+
+async def token_may_decide(
+    db: AsyncSession, approval: Approval, token: Any, settings: Settings | None = None
+) -> str | None:
+    """None when `token` (a personal token) may answer `approval` in its own app, else the
+    sentence why not: it lacks `approve` (or was revoked), the card isn't of an AI employee task
+    it started, or the card stays in Zerolag (`MSG_IN_ZEROLAG`)."""
+    reason = await _token_reason(db, approval, token)
+    if reason is not None:
+        return reason
+    if await _stays_in_zerolag(db, approval, settings):
+        return MSG_IN_ZEROLAG
+    return None
+
+
+async def token_decide(
+    db: AsyncSession,
+    token: Any,
+    approval_id: str,
+    *,
+    approve: bool,
+    given_fingerprint: str,
+    approver: str,
+    settings: Settings | None = None,
+) -> Approval:
+    """A use token's answer: the Studio's `decide` (no edits, no always allow, no payment), with
+    `decided_via` = "{token name} · {approver}". The row is locked first, so the first answer
+    wins: a card answered already is `MSG_ALREADY`; one whose items changed is `MSG_CHANGED`."""
+    await expire_due(db)
+    approval = await db.scalar(
+        select(Approval)
+        .where(Approval.id == approval_id, Approval.owner_id == token.owner_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if approval is None:
+        raise ApprovalError(MSG_NOT_FOUND)
+    await db.refresh(approval, ["items"])
+    reason = await _token_reason(db, approval, token)
+    if reason is not None:
+        raise ApprovalError(reason)
+    if approval.status == "expired":
+        raise ApprovalError(MSG_EXPIRED)
+    if approval.status != "pending":
+        raise ApprovalError(MSG_ALREADY)
+    if await _stays_in_zerolag(db, approval, settings):
+        raise ApprovalError(MSG_IN_ZEROLAG)
+    if not hmac.compare_digest(given_fingerprint.encode(), fingerprint(approval).encode()):
+        raise ApprovalError(MSG_CHANGED)
+    decided = await decide(db, approval.owner_id, approval.id, approve=approve, settings=settings)
+    # token names are at most 60 characters and approvers 120: within the column either way
+    decided.decided_via = f"{token.name} · {approver}"[:DECIDED_VIA_MAX]
+    await db.flush()
+    return decided
 
 
 async def expire_due(db: AsyncSession, now: datetime | None = None) -> list[str]:

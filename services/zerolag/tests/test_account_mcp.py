@@ -24,7 +24,7 @@ from test_employees import _employee, _plan
 from test_feedback_inbox import _add as _feedback
 from test_generate_build import _login, _project
 from test_memory_jobs import FINAL, _owner
-from test_outside_routes import BAD_KEY, NO_TASK, _assert_public_headers, _auth, _base
+from test_outside_routes import NO_TASK, _assert_public_headers, _auth, _base
 from test_outside_tasks import _task, _until, gate, running_app, settings
 from test_personal_tokens import _make as _make_token
 from test_public_api_activity import _connections, _spend, agent_runs
@@ -44,7 +44,8 @@ DELEGATE_TOOLS = ["ask_delegate", "reply"]
 READ_TOOLS = [
     "list_agents", "get_agent", "get_plan", "list_versions", "list_tests", "list_feedback",
     "get_improvement", "get_autonomy", "list_runs", "get_run", "list_tasks", "get_task_detail",
-    "list_approvals", "get_usage", "list_connections", "skills_list", "skill_get",
+    "list_approvals", "get_usage", "list_connections", "get_deployment", "skills_list",
+    "skill_get",
 ]  # fmt: skip
 TASK_TOOLS = ["get_task", "cancel_task"]  # `use` or `delegate`
 BUILD_TOOLS = [
@@ -59,6 +60,12 @@ BUILD_TOOLS = [
     "skill_save",
     "skill_import",
 ]
+DEPLOY_TOOLS = [
+    *["deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"],
+    "request_use_token",
+]
+ADMIN_TOOLS = ["request_connection", "set_autonomy"]
+APPROVE_TOOLS = ["decide_approval"]
 ANY_TOOLS = ["whoami", "list_requests", "get_request"]  # every live token
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]
 USE_TOOLS = [*EMPLOYEE_TOOLS, *ANY_TOOLS]  # `use` alone doesn't imply `read`
@@ -340,9 +347,12 @@ async def test_keys_and_tokens_dont_open_each_others_surfaces(running, client):
         r = await client.post("/mcp", json=LIST, headers=headers)
         assert (r.status_code, r.json()) == (401, {"detail": BAD_TOKEN}), bearer
         _assert_public_headers(r)
+    # On an employee's address only a use token that reaches it stands in for a key (plan 3,
+    # `test_use_token_addresses`); one that doesn't reach it is refused with the tokens' sentence.
+    _other, unreached = await _token(app, owner, ids=[], delegate=True)
     for path in ("/mcp", "/v1/tasks"):
-        r = await client.post(_base(employee) + path, json=LIST, headers=RPC | _auth(token_plain))
-        assert (r.status_code, r.json()) == (401, {"detail": BAD_KEY}), path
+        r = await client.post(_base(employee) + path, json=LIST, headers=RPC | _auth(unreached))
+        assert (r.status_code, r.json()) == (401, {"detail": BAD_TOKEN}), path
     # The token's own way in: the exact path, any method past the guard to the transport.
     r = await client.post("/mcp", json=LIST, headers=RPC | _auth(token_plain))
     assert r.status_code == 200, r.text
@@ -472,6 +482,7 @@ async def test_tool_and_route_agree(running, client, agent_runs):
             ("list_approvals", {}, "/v1/approvals"),
             ("get_usage", {}, "/v1/usage"),
             ("list_connections", {}, "/v1/connections"),
+            ("get_deployment", {"agent_id": pid}, f"/v1/agents/{pid}/deployment"),
             ("skills_list", {}, "/v1/skills"),
             ("skill_get", {"name": "my-skill"}, "/v1/skills/my-skill"),
         ]
@@ -501,7 +512,12 @@ async def test_tool_and_route_agree(running, client, agent_runs):
 def test_tool_permissions_cover_every_tool():
     from zerolag.outside import account_mcp
 
-    assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS) | set(BUILD_TOOLS)
+    assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS) | set(BUILD_TOOLS) | set(
+        DEPLOY_TOOLS
+    ) | set(ADMIN_TOOLS) | set(APPROVE_TOOLS)
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in APPROVE_TOOLS} == {"approve"}
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in ADMIN_TOOLS} == {"admin"}
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in DEPLOY_TOOLS} == {"deploy"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in BUILD_TOOLS} == {"build"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in READ_TOOLS} == {"read"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in EMPLOYEE_TOOLS[:2]} == {"use"}

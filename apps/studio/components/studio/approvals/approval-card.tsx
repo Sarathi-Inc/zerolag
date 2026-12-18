@@ -7,6 +7,7 @@ import { errorMessage } from "@/lib/api";
 import {
   askedWhile,
   chainLine,
+  decidedViaLine,
   DECLINE_REASON_HINT,
   DECLINE_REASON_LABEL,
   DECLINE_REASON_MAX,
@@ -176,6 +177,12 @@ export function ChainLine({ approval }: { approval: Pick<Approval, "chain"> }) {
   return line ? <p className="mt-0.5 text-xs break-words text-muted">{line}</p> : null;
 }
 
+/** Which app answered it ("Approved in Billing app · Priya"); nothing when answered here. */
+export function DecidedVia({ approval }: { approval: Pick<Approval, "status" | "decided_via"> }) {
+  const line = decidedViaLine(approval);
+  return line ? <p className="mt-0.5 text-xs break-words text-muted">{line}</p> : null;
+}
+
 /** One approval: what will happen (app, action, exact details) first, the agent's own words second. */
 export function ApprovalCard({
   id,
@@ -307,6 +314,7 @@ export function ApprovalCard({
           <ChainLine approval={approval} />
           {approval.source ? <p className="mt-0.5 text-xs text-muted">{approval.source}</p> : null}
           <RequestedBy approval={approval} />
+          <DecidedVia approval={approval} />
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted">
             <Clock className="size-3.5" aria-hidden="true" />
             {open ? expiresIn(approval.expires_at) : STATUS_WORDS[approval.status]}

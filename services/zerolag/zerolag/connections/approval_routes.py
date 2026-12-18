@@ -233,6 +233,8 @@ def _dto(
         "requestedByEmail": (requesters or {}).get(a.requested_by) if a.requested_by else None,
         # Names from the task's root to the agent asking, when a hand-off asked (else null).
         "chain": (chains or {}).get(a.handoff_id) if a.handoff_id else None,
+        # Who answered it in their own app ("{token name} · {approver}"; null: in Zerolag).
+        "decided_via": a.decided_via,
     }
 
 

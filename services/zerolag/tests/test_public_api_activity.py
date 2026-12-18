@@ -196,7 +196,8 @@ async def test_list_approvals(app, client):
     r = await client.get("/v1/approvals", headers=_auth(plain))
     assert r.status_code == 200, r.text
     (row,) = r.json()["approvals"]
-    assert set(row) == {"id", "agent", "title", "status", "at"}
+    assert set(row) == {"id", "agent", "title", "status", "at", "decided_via"}
+    assert row["decided_via"] is None  # answered in Zerolag (or not yet)
     async with app.state.sessionmaker() as s:
         title = (await s.get(Project, pid)).title
     assert row["id"] == mine.id and row["agent"] == {"id": pid, "name": title}

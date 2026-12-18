@@ -65,6 +65,7 @@ class FakeBuilds:
                 None,
                 "build_failed" if failed else "ready",
                 FAILED if failed else None,
+                actor=kw.get("actor", "owner"),
             )
         except asyncio.CancelledError:
             await asyncio.shield(
@@ -520,7 +521,7 @@ async def test_unexpected_step_error_names_the_member(app, fake, monkeypatch):
         app, oid, [_new("a"), _new("e")], {"a": _io("Writer"), "e": employee_prd(name="Researcher")}
     )
 
-    async def boom(app_, project_id):
+    async def boom(app_, project_id, actor):
         raise RuntimeError("database fell over")
 
     monkeypatch.setattr(team_build, "_activate_member", boom)

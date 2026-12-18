@@ -2,8 +2,10 @@
 personal token. With `use`: `list_employees`, `ask_employee`; with `delegate`: `ask_delegate`
 and `reply`; with either: `get_task` (a task this token started) and `cancel_task` (without
 `use`, only its Delegate tasks); with `read`: the `/v1`
-read calls under their `/v1` names (`list_agents` … `list_connections`), each answering exactly
-what the `/v1` call does (the same `_view`); and `whoami` (`/v1/me`) for any live token.
+read calls under their `/v1` names (`list_agents` … `get_deployment`), each answering exactly
+what the `/v1` call does (the same `_view`); with `build`, `deploy` and `admin`: those calls,
+the same way; with `approve`: `decide_approval`; and `whoami` (`/v1/me`) for any live
+token.
 Streamable HTTP, stateless, JSON answers, like an employee's own MCP surface
 (`outside/mcp.py`), on the same intake and task views.
 
@@ -43,9 +45,12 @@ from zerolag.outside.models import EmployeeTask, PersonalToken
 from zerolag.outside.permissions import has
 from zerolag.public_api import requests as token_requests
 from zerolag.public_api import routes_activity as v1_activity
+from zerolag.public_api import routes_admin as v1_admin
 from zerolag.public_api import routes_agents as v1_agents
+from zerolag.public_api import routes_approve as v1_approve
 from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_change as v1_change
+from zerolag.public_api import routes_deploy as v1_deploy
 from zerolag.public_api import routes_meta as v1_meta
 from zerolag.public_api import routes_requests as v1_requests
 from zerolag.public_api import routes_skills as v1_skills
@@ -53,6 +58,7 @@ from zerolag.public_api import routes_try as v1_try
 from zerolag.public_api.core import (
     ANY,
     FAILED,
+    STATE_DETAIL,
     STATE_PROJECT,
     Ctx,
     Requested,
@@ -84,6 +90,7 @@ READ_TOOLS = (
     "list_approvals",
     "get_usage",
     "list_connections",  # details only with read:sensitive, as on /v1
+    "get_deployment",
 )
 SKILL_READ_TOOLS = ("skills_list", "skill_get")
 SKILL_BUILD_TOOLS = ("skill_save", "skill_import")
@@ -117,6 +124,19 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
         ),
         "build",
     ),
+    **dict.fromkeys(
+        (
+            "deploy_agent",
+            "undeploy_agent",
+            "pause_employee",
+            "resume_employee",
+            "request_use_token",
+        ),
+        "deploy",
+    ),
+    "request_connection": "admin",
+    "set_autonomy": "admin",
+    "decide_approval": "approve",
     **dict.fromkeys(SKILL_READ_TOOLS, "read"),
     **dict.fromkeys(SKILL_BUILD_TOOLS, "build"),
     "whoami": ANY,
@@ -201,7 +221,12 @@ async def _audited[T](
         try:
             async with app.state.sessionmaker() as db:
                 await audit.record(
-                    db, token, call, *result, project_id=(seen or {}).get("project_id")
+                    db,
+                    token,
+                    call,
+                    *result,
+                    project_id=(seen or {}).get("project_id"),
+                    detail=(seen or {}).get("detail"),
                 )
                 await db.commit()
         except Exception as exc:  # noqa: BLE001  (a lost event must not undo the call)
@@ -229,7 +254,7 @@ async def _view(
                 )
             except Requested as asked:  # as /v1's 202: the request, committed with the event
                 setattr(request.state, STATE_PROJECT, asked.request.project_id)
-                answer = {"request": await token_requests.view(db, asked.request)}
+                answer = {"request": await token_requests.view(db, asked.request), **asked.extra}
                 seen["outcome"] = "requested"
             except HTTPException as exc:
                 sentence = exc.detail if isinstance(exc.detail, str) else FAILED
@@ -237,6 +262,8 @@ async def _view(
             finally:
                 if project_id := getattr(request.state, STATE_PROJECT, None):
                     seen["project_id"] = project_id
+                if detail := getattr(request.state, STATE_DETAIL, None):
+                    seen["detail"] = detail
             await db.commit()
         return jsonable_encoder(answer)  # as /v1 encodes it
 
@@ -386,6 +413,9 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
 
     _read_tools(server, app)
     _build_tools(server, app)
+    _deploy_tools(server, app)
+    _admin_tools(server, app)
+    _approve_tools(server, app)
     _skill_tools(server, app)
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
@@ -713,6 +743,134 @@ def _change_tools(server: MCPServer, app: FastAPI) -> None:
     )  # fmt: skip
     async def set_can_ask(agent_id: str, member_ids: list[str]) -> dict[str, Any]:
         return await _view(app, "set_can_ask", v1_change.set_can_ask_view, agent_id, member_ids)
+
+
+def _deploy_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` deploy calls (`get_deployment` needs `read`, the rest `deploy`). No answer
+    holds the agent's key."""
+
+    @server.tool(
+        description=(
+            "The agent's deployment: its status (none, deploying, running, failed, stopped), "
+            "its addresses (REST, MCP, A2A), when it went live, the version it serves and the "
+            "last error. " + AGENT_ID
+        )
+    )
+    async def get_deployment(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "get_deployment", v1_deploy.get_deployment_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Deploy the agent's current version (its key stays the same), in the background: "
+            "poll get_deployment. It may become a request the owner answers in Zerolag (poll "
+            "it with get_request). " + AGENT_ID
+        )
+    )
+    async def deploy_agent(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "deploy_agent", v1_deploy.deploy_agent_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Take a deployed agent offline. It may become a request the owner answers in "
+            "Zerolag. " + AGENT_ID
+        )
+    )
+    async def undeploy_agent(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "undeploy_agent", v1_deploy.undeploy_agent_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Pause an AI employee: new routine runs stop, running ones finish, and work it "
+            "does for other agents stops. " + AGENT_ID
+        )
+    )
+    async def pause_employee(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "pause_employee", v1_deploy.pause_employee_view, agent_id)
+
+    @server.tool(description="Resume a paused AI employee. " + AGENT_ID)
+    async def resume_employee(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "resume_employee", v1_deploy.resume_employee_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Ask for a use token for this one agent, for a backend integration named `name` "
+            "(such as \"Billing backend\"): always a request the owner answers in Zerolag. "
+            "`expires_in_days` is 30, 90 (default) or 365; `daily_cap_usd` at most this "
+            "token's own cap (default); `approve` also lets it answer the agent's approvals. "
+            "Once approved, get_request shows the token once and never again: write it "
+            "straight into the integration's secret store, never print or commit it. "
+            + AGENT_ID
+        )
+    )  # fmt: skip
+    async def request_use_token(
+        agent_id: str,
+        name: str,
+        expires_in_days: int | None = None,
+        daily_cap_usd: float | None = None,
+        approve: bool = False,
+    ) -> dict[str, Any]:
+        view = v1_deploy.request_use_token_view
+        args = (agent_id, name, expires_in_days, daily_cap_usd, approve)
+        return await _view(app, "request_use_token", view, *args)
+
+
+def _admin_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` admin calls. No tool takes a key: the owner enters keys in Zerolag."""
+    api = app  # `request_connection`'s `app` is the catalogue app's slug
+
+    @server.tool(
+        description=(
+            "Ask to connect an app for the agent: always a request the owner completes in "
+            "Zerolag by connecting it there (open the answer's `link`), so never ask for or "
+            "send a key. Give `app`, a catalogue app's slug (such as \"gmail\"), or for the "
+            "owner's own service `kind` (\"http\" for an API, \"mcp\" for an MCP server), "
+            "`label` and its public `address`. Poll it with get_request; once approved its "
+            "result names the connection. " + AGENT_ID
+        )
+    )  # fmt: skip
+    async def request_connection(
+        agent_id: str,
+        app: str | None = None,
+        kind: str | None = None,
+        label: str | None = None,
+        address: str | None = None,
+    ) -> dict[str, Any]:
+        given = {"app": app, "kind": kind, "label": label, "address": address}
+        body = {k: v for k, v in given.items() if v is not None}
+        view = v1_admin.request_connection_view
+        return await _view(api, "request_connection", view, agent_id, body)
+
+    @server.tool(
+        description=(
+            'Set how the agent improves itself: "earned" (it releases improvements by '
+            'itself once it has earned it), "suggest" (it only suggests them) or "off". '
+            "Earned may become a request the owner answers in Zerolag. " + AGENT_ID
+        )
+    )
+    async def set_autonomy(agent_id: str, mode: str) -> dict[str, Any]:
+        return await _view(app, "set_autonomy", v1_admin.set_autonomy_view, agent_id, mode)
+
+
+def _approve_tools(server: MCPServer, app: FastAPI) -> None:
+    """`/v1/approvals/{id}/decision` for a token with `approve`."""
+
+    @server.tool(
+        description=(
+            "Approve or decline the approval card a task this token started waits on (get_task "
+            "shows it as `approval`, with `answerable`). Send its `fingerprint` back unchanged "
+            "and name the person who decided as `approver`. The card runs as it was shown: "
+            "there are no edits and no always allow. Paying, deleting, browser steps and "
+            "actions never approved before are answered in Zerolag."
+        )
+    )
+    async def decide_approval(
+        approval_id: str, approve: bool, fingerprint: str, approver: str
+    ) -> dict[str, Any]:
+        body = {"approve": approve, "fingerprint": fingerprint, "approver": approver}
+        view = v1_approve.decide_approval_view
+        answer = await _view(app, "decide_approval", view, approval_id, body)
+        v1_approve.run_later(app, answer)  # its decision is committed by now
+        return answer
 
 
 def route(server: MCPServer) -> Route:

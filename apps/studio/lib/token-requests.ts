@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { refreshConnection } from "./connections";
 
 /** Typed client for /api/token-requests: confirmations your AI tools' tokens asked for. */
 
@@ -22,6 +23,37 @@ export interface TokenRequest {
   stale?: boolean;
   /** the fields a plan would change, when the call says (not in a decision's answer) */
   changes?: string[] | null;
+  /** a connection request's ask (`call` is CONNECTION_CALL): a catalogue app's slug, or the
+   *  owner's own app's kind, label and address. Words an AI tool sent: never a key. */
+  connection?: ConnectionAsk | null;
+  /** a use-token request's terms (`call` is request_use_token); `name` is the AI tool's text */
+  use_token?: UseTokenTerms | null;
+}
+
+export interface UseTokenTerms {
+  name: string | null;
+  daily_cap_usd: string | null;
+  expires_in_days: number | null;
+  approve: boolean;
+}
+
+export interface ConnectionAsk {
+  app?: string;
+  kind?: "http" | "mcp";
+  label?: string;
+  address?: string;
+}
+
+/** The one kind of request the owner completes with a connection they make. */
+export const CONNECTION_CALL = "request_connection";
+export const isConnectionRequest = (r: Pick<TokenRequest, "call">) => r.call === CONNECTION_CALL;
+export const connectionRequestHref = (id: string) => `/connections?request=${encodeURIComponent(id)}`;
+
+const REQUEST_ID = /^trq_[A-Za-z0-9_-]{1,100}$/;
+/** `?request=` from the address, only when it is a plain request id. */
+export function requestParam(params: { get(name: string): string | null }): string | null {
+  const id = params.get("request");
+  return id && REQUEST_ID.test(id) ? id : null;
 }
 
 const B = "/api/token-requests";
@@ -30,8 +62,58 @@ export const listTokenRequests = (status: "pending" | "open" | "all") =>
   api<{ requests: TokenRequest[] }>(`${B}?status=${status}`).then((r) => r.requests);
 /** Pending and approving ones (`status=pending` leaves out those being approved). */
 export const listOpenTokenRequests = () => listTokenRequests("open");
-export const decideTokenRequest = (id: string, approve: boolean) =>
-  api<TokenRequest>(`${B}/${encodeURIComponent(id)}/decision`, { method: "POST", body: { approve } });
+export const getTokenRequest = (id: string) => api<TokenRequest>(`${B}/${encodeURIComponent(id)}`);
+/** A connection request is approved only with the connection that completes it. */
+export const decideTokenRequest = (id: string, approve: boolean, connectionId?: string) =>
+  api<TokenRequest>(`${B}/${encodeURIComponent(id)}/decision`, {
+    method: "POST",
+    body: connectionId ? { approve, connection_id: connectionId } : { approve },
+  });
+
+/** Completes a connection request with a connection the owner just made, once the app says it
+ *  is ready; null while it isn't (nothing is sent). */
+export async function answerWithConnection(requestId: string, connectionId: string): Promise<TokenRequest | null> {
+  const c = await refreshConnection(connectionId);
+  if (c.status !== "active") return null;
+  return decideTokenRequest(requestId, true, connectionId);
+}
+
+// The app's sign-in leaves Zerolag and comes back to /connections?connected=…: which request
+// that sign-in was for, and the connection it made, wait in this tab's session storage.
+const CONNECT_KEY = "zl-connect-request";
+
+export function rememberConnect(requestId: string, connectionId: string): void {
+  try {
+    sessionStorage.setItem(CONNECT_KEY, JSON.stringify({ request: requestId, connection: connectionId }));
+  } catch {
+    // no storage: the person answers from the request again
+  }
+}
+/** The connection a sign-in started for this request made, if any. */
+export function pendingConnect(requestId: string): string | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(CONNECT_KEY) ?? "null") as { request?: unknown; connection?: unknown } | null;
+    return v && v.request === requestId && typeof v.connection === "string" ? v.connection : null;
+  } catch {
+    return null;
+  }
+}
+/** The request a sign-in was started for, to go back to it on return. */
+export function pendingConnectRequest(): string | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(CONNECT_KEY) ?? "null") as { request?: unknown } | null;
+    return v && typeof v.request === "string" && REQUEST_ID.test(v.request) ? v.request : null;
+  } catch {
+    return null;
+  }
+}
+export function forgetConnect(): void {
+  try {
+    sessionStorage.removeItem(CONNECT_KEY);
+  } catch {
+    // nothing to forget
+  }
+}
 
 export const isOpenRequest = (r: Pick<TokenRequest, "status">) => r.status === "pending" || r.status === "approving";
 

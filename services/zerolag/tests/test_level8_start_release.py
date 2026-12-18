@@ -108,6 +108,11 @@ async def test_route_start_and_shared_start_refuse_alike(app, monkeypatch):
     await c.aclose()
 
 
+async def test_release_refuses_an_unknown_releaser_even_without_asserts(app):
+    with pytest.raises(ValueError):
+        await release.release(app, "no-such-proposal", "someone", False)
+
+
 async def test_release_by_agent_records_actor_and_reason(app, monkeypatch):
     c, oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
     # the agent releases only at Automatic (read under the agent's lock)

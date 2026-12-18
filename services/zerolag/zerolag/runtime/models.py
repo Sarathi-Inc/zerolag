@@ -40,6 +40,9 @@ class AgentRuntime(Base):
     deployed_status: Mapped[str] = mapped_column(String, default="none")
     # Only the hash of the agent's own API key is kept.
     agent_key_hash: Mapped[str | None] = mapped_column(String, default=None)
+    # The same key, sealed (`assistant/runtime.seal`): the proxy hands it to the container in
+    # place of a use token. None before the first deploy since plan 3, and once undeployed.
+    agent_key_sealed: Mapped[str | None] = mapped_column(String, default=None)
     agent_token_id: Mapped[str | None] = mapped_column(
         ForeignKey("model_tokens.id", ondelete="SET NULL"), default=None
     )

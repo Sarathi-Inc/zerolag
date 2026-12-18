@@ -1,8 +1,8 @@
 """An AI employee's MCP surface at `/employees/<slug>/mcp` (streamable HTTP, stateless, JSON
 answers): `start_task`, `get_task`, `cancel_task`, on the same intake and task views as REST.
 
-One server serves every employee: `KeyGuard` in front of it finds the employee and key from
-the slug and the bearer key, and each tool reads that caller. Refusals inside a call are
+One server serves every employee: `KeyGuard` in front of it finds the employee and key (or use
+token) from the slug and the bearer, and each tool reads that caller. Refusals inside a call are
 `ToolError`s with REST's sentences. The session manager runs in the API's lifespan.
 """
 
@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from starlette.applications import Starlette
 from starlette.routing import Route
 
-from zerolag.outside import intake
+from zerolag.outside import intake, routes
 from zerolag.outside import tasks as ot
 from zerolag.outside.guard import KeyGuard, caller
 from zerolag.outside.keys import OutsideRefused
@@ -48,6 +48,28 @@ async def _guarded[T](call: Awaitable[T]) -> T:
         raise ToolError(UNEXPECTED) from None
 
 
+async def _audited[T](app: FastAPI, name: str, call: Awaitable[T]) -> T:
+    """`_guarded`, with a use token's call recorded in its audit log as `name` (its `/mcp`
+    name) before the tool answers."""
+    status = 500
+
+    async def run() -> T:
+        nonlocal status
+        try:
+            answer = await call
+        except OutsideRefused as exc:
+            status = exc.status
+            raise
+        status = 200
+        return answer
+
+    try:
+        return await _guarded(run())
+    finally:
+        who = caller()
+        await routes.audited(app, who.key, name, who.employee, status)
+
+
 def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
     """The server (its session manager must run in the app's lifespan) and its own app."""
     server = MCPServer(name=NAME, instructions=INSTRUCTIONS)
@@ -65,7 +87,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
             task = await intake.start(app, who.employee, who.key, body, None)
             return Started(task_id=task.id, status=task.status)
 
-        return await _guarded(start())
+        return await _audited(app, "ask_employee", start())
 
     @server.tool(description="A task's status, its approvals and, once it has ended, its result.")
     async def get_task(task_id: str) -> dict[str, Any]:
@@ -73,7 +95,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
             task = await intake.own_task(app, caller().key, task_id)
             return await ot.view(app, task)
 
-        return await _guarded(get())
+        return await _audited(app, "get_task", get())
 
     @server.tool(description="Stop a task. Asking again, or for an ended task, changes nothing.")
     async def cancel_task(task_id: str) -> dict[str, Any]:
@@ -81,7 +103,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
             task = await ot.cancel(app, await intake.own_task(app, caller().key, task_id))
             return await ot.view(app, task)
 
-        return await _guarded(cancel())
+        return await _audited(app, "cancel_task", cancel())
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(

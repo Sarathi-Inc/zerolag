@@ -720,7 +720,8 @@ employee; a token belongs to you.
   which continues on the same thread as a new task.
 - **Expiry and revoke:** an expired or revoked token is refused at once. Revoking cancels its
   tasks still waiting to start; tasks already running carry on.
-- **Limits:** 60 requests a minute and 20 new tasks an hour per token. Outside work has its own
+- **Limits:** 60 requests a minute and 20 new tasks an hour per token (a use token's calls to a
+  deployed agent have no minute limit: see Use tokens). Outside work has its own
   per-minute budget, separate from your own, so the two don't crowd each other out.
 - **Spend** counts toward the agents' share of your daily cap. Approval cards, Work and Delegate
   history say "From outside · <token name>".
@@ -729,7 +730,8 @@ employee; a token belongs to you.
 
 Personal tokens carry permissions chosen when you make them: `read` (agents, plans, versions,
 tests, feedback, improvements, autonomy, runs, tasks, approvals, usage, connections),
-`read:sensitive` (implies `read`), `build` (implies `read`; offered in the Studio when you make a token), `use` and `delegate` (neither implies `read`). A token reaches
+`read:sensitive`, `build`, `deploy` and `admin` (each implies `read`), `use`, `approve` (only with
+`use`) and `delegate` (none of these three implies `read`). A token reaches
 all your agents or chosen ones, has a daily spending cap (default $10, never above yours), always
 expires, can be revoked, and every call is in its audit log (kept 90 days), shown on the token page.
 
@@ -779,8 +781,11 @@ your own: its feedback is never an anchor or an owner's correction, and an agent
 asks you before releasing a change it shaped (its feedback, saved tests or a version it built). A
 request you approve runs as you.
 
-**Not yet.** The builder's list of your agents isn't limited to the token's reach, and members a
-team lead's plan drafts aren't added to the token's reach (both planned for the next plan).
+**Reach in the builder.** A token that reaches chosen agents only sees and uses those agents in its
+builder turns: the builder's list of your agents, a team's members and Can ask all stay within its
+reach. Members a team lead's plan drafts in the token's turns join its reach. A token's direct
+releases and reverts are recorded as the token's ("token"), never as yours, and an improvement
+built on a version the token made asks you before release, even at Automatic.
 
 **Confirmation requests.** The token reads its own with `GET /v1/requests` and `GET
 /v1/requests/{id}`. Only you, signed in, answer them, on the Approvals page under "From your AI
@@ -788,6 +793,117 @@ tools". A request that is out of date (the agent changed since it asked) ends st
 approve it: decline it and ask again. Requests expire after 7 days. Revoking a token declines its
 pending requests and stops its queued turns; a request or turn it was making as you revoked it is
 refused.
+
+### Deploying from a token
+
+A token with `deploy` puts agents live and takes them down. `GET /v1/agents/{id}/deployment`
+(needs only `read`) shows the status, the addresses (`rest`, `mcp`, `a2a_card`, `a2a`), when it went
+live, the version and any error. `POST /v1/agents/{id}/deploy` deploys the current version and
+`POST /v1/agents/{id}/undeploy` takes it offline; with "Confirm risky actions" on, both become
+requests you approve. A token's deploy never returns the agent's key, and a token's first deploy
+of a long-running agent doesn't return its webhook secret (make one in the Studio).
+AI employees are always on: `POST /v1/agents/{id}/pause` and `/resume` pause and resume one, at
+once. On `/mcp` these are `get_deployment`, `deploy_agent`, `undeploy_agent`, `pause_employee` and
+`resume_employee`.
+
+### Use tokens: your backend calls an agent
+
+Your own software calls an agent or an AI employee with a use token: a personal token with `use`
+(and `approve`, if your app answers approvals) for that one agent. A token with `deploy` asks for
+one, and it is always a request you approve, even with confirmations off:
+
+```bash
+ZEROLAG=http://localhost:8000
+curl -s -X POST $ZEROLAG/v1/agents/<id>/tokens/requests -H "Authorization: Bearer $BUILD_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"name": "billing backend", "expires_in_days": 90, "daily_cap_usd": 5, "approve": false}'
+# 202 with {"request": {"id": "trq_…", "status": "pending", …}}. After you approve it:
+curl -s $ZEROLAG/v1/requests/trq_… -H "Authorization: Bearer $BUILD_TOKEN"
+# "result": {"token": "zlp_…"} once, then {"token_shown": true}.
+```
+
+- `expires_in_days` is 30, 90 (the default) or 365. `daily_cap_usd` is from $0.50 up to the asking
+  token's own cap (its cap when left out). `approve` is `false` unless you ask.
+- Only the token that asked sees the new token, and only once. Your AI tool should put it straight
+  into your secret store: never print it, paste it in a chat or commit it. On `/mcp` the tool is
+  `request_use_token`, and `get_request` shows the token once.
+- Revoking the token that asked leaves the use token working; the token list shows "Requested by
+  {name}". Revoke the use token itself to stop it.
+
+A use token goes where the agent's key goes, as `Authorization: Bearer zlp_…`. Zerolag checks it
+and swaps in the agent's own key, so the agent never sees your token:
+
+```bash
+# A deployed agent (REST; MCP and A2A take the same header)
+curl -s http://localhost:8000/agents/<slug>/v1/runs -H "Authorization: Bearer $USE_TOKEN" \
+  -H 'content-type: application/json' -d '{"input": "Can I return an unused item?"}'
+
+# An AI employee task (REST; MCP and A2A too). Outside access must be on.
+curl -s http://localhost:8000/employees/<slug>/v1/tasks -H "Authorization: Bearer $USE_TOKEN" \
+  -H 'content-type: application/json' -d '{"input": "Summarise this week'"'"'s unread emails"}'
+```
+
+- An agent deployed before use tokens existed answers "Redeploy this agent once so tokens can
+  call it." Redeploy it once. Without `ZEROLAG_SECRET_KEY` set, tokens can't
+  call agents at all, and asking for a use token is refused ("Use tokens need Zerolag's secret
+  key to be set.").
+- A token for another agent, or without `use`, gets "That token isn't valid." A use token can't
+  build, deploy or read through `/v1`.
+- On an employee address a use token sees only its own tasks and can't set a `webhook_url`; poll
+  the task or follow its events.
+- **Spend and limits:** calls to a deployed agent behave like calls with the agent's own key: they
+  count against your daily cap (the owner's), not against the token's cap, and have no per-minute
+  limit (each is still in the token's log). Employee tasks count against the token's cap and
+  yours, and keep the token's limits (60 requests a minute, shared with its `/v1` and `/mcp`
+  calls), like any token's tasks.
+
+### Connecting apps and autonomy from a token
+
+A token with `admin` asks for a connection; you make it. `POST /v1/agents/{id}/connections/requests`
+takes only `{"app": "<slug>"}` for an app in Zerolag's catalogue, or `{"kind": "http" | "mcp",
+"label": "…", "address": "https://…"}` for your own app. Any key-like field, or an address carrying
+a key, is refused with "Keys are entered in Zerolag, never sent here." It is always a request, and
+the answer's `link` opens the Connections page, where you sign in to the app or type its key. The
+request then completes with that connection (`result.connection`: id, app, name). A connection
+never changes which apps an agent may use: that changes only through its plan, in a builder turn.
+
+Your own app's address must be public on every install, hosted or self-hosted: Zerolag refuses
+private, local and odd-port addresses, so it never reaches a private network. Give the app a public
+HTTPS endpoint.
+
+`PUT /v1/agents/{id}/autonomy` with `{"mode": "earned" | "suggest" | "off"}` sets how an agent
+improves. Suggest and off are direct; `earned` (letting it release by itself) is a request when
+"Confirm risky actions" is on. On `/mcp`: `request_connection` and `set_autonomy`.
+
+### Approvals in your app
+
+When a task your use token started waits for an approval, the task shows `approval`: `id`,
+`title`, `items` (app, action, risk, label and args; the text the agent wrote comes as
+`{"untrusted": true, "data": …}`), `fingerprint` and `answerable`. With `approve`, your app answers
+it:
+
+```bash
+curl -s -X POST $ZEROLAG/v1/approvals/<id>/decision -H "Authorization: Bearer $USE_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"approve": true, "fingerprint": "<from the task>", "approver": "Priya (finance)"}'
+```
+
+The same call works on the employee's address (`/employees/<slug>/v1/approvals/<id>/decision`) and
+as the `/mcp` tool `decide_approval`. An employee's own key can't answer.
+
+- The fingerprint is the card as your app showed it. If the action changed since, the answer is
+  409 "This action changed. Show it again before deciding."
+- Some approvals are always answered in Zerolag ("This one is answered in Zerolag."): paying,
+  deleting, the browser, an action this agent has never had approved before, and a card shared
+  with other work. `answerable` tells you which.
+- Only approve or decline: no edits and no "always allow". The first answer wins, from your app or
+  from Zerolag ("This one was already answered.").
+- An answer from your app shows on the Approvals page and Home as "Approved in {token} ·
+  {approver}" (or "Declined in …").
+- **Not built yet:** letting you move high-risk kinds of actions to the app for one agent, and a
+  notice to you when an approval is made in an app.
+
+A preview session you and a token share is charged to whoever started it.
 
 ## Memory
 

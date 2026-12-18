@@ -66,6 +66,8 @@ export interface FeedItem {
   notice_kind?: string | null;
   /** A release the agent made by itself that is still live: Undo goes back to this version. */
   undo_to?: number | null;
+  /** An approval answered in an app, not Zerolag: "{token} · {person}" (the app's words). */
+  decided_via?: string | null;
 }
 
 export interface Home {
@@ -201,8 +203,12 @@ export function teamLine(team: Home["team"], newResults = 0): string {
   return parts.length ? parts.join(" · ") : "No AI employees or deployed agents yet.";
 }
 
-export function feedText(item: Pick<FeedItem, "kind" | "agent_name" | "title">): string {
+export function feedText(item: Pick<FeedItem, "kind" | "agent_name" | "title" | "decided_via">): string {
   const name = item.agent_name || "An agent";
+  if (item.decided_via && (item.kind === "approval_approved" || item.kind === "approval_rejected")) {
+    const verb = item.kind === "approval_approved" ? "approved" : "declined";
+    return `${item.agent_name ? `${item.agent_name}'s request` : "A request"} was ${verb} in ${item.decided_via}.`;
+  }
   switch (item.kind) {
     case "job_done":
       return `${name} finished a job.`;

@@ -35,10 +35,13 @@ async def drafts_of(db: AsyncSession, lead_project_id: str) -> dict[str, Project
     return {p.team_key: p for p in rows if p.team_key is not None}
 
 
-async def usable_agents(db: AsyncSession, owner_id: str, lead_project_id: str) -> list[Member]:
+async def usable_agents(
+    db: AsyncSession, owner_id: str, lead_project_id: str, reach: set[str] | None = None
+) -> list[Member]:
     """The owner's agents a team can reuse: hand-off members (chat, io or employee; owned,
     visible), never the lead itself or a member drafted for any team (its own drafts are
-    named by key; another lead's members stay that lead's)."""
+    named by key; another lead's members stay that lead's). With `reach` (a personal token's
+    agents), only those; None is every agent."""
     drafted = set(
         await db.scalars(
             select(Project.id).where(
@@ -49,19 +52,28 @@ async def usable_agents(db: AsyncSession, owner_id: str, lead_project_id: str) -
     return [
         m
         for m in await members_for(db, owner_id, None)
-        if m.project_id != lead_project_id and m.project_id not in drafted
+        if m.project_id != lead_project_id
+        and m.project_id not in drafted
+        and (reach is None or m.project_id in reach)
     ]
 
 
 async def check_team(
-    db: AsyncSession, owner_id: str, lead_project_id: str, team: TeamPlan
+    db: AsyncSession,
+    owner_id: str,
+    lead_project_id: str,
+    team: TeamPlan,
+    reach: set[str] | None = None,
 ) -> str | None:
-    """Why the team can't be used as planned (a plain sentence), or None."""
-    usable = {m.project_id for m in await usable_agents(db, owner_id, lead_project_id)}
+    """Why the team can't be used as planned (a plain sentence), or None. With `reach` (a
+    personal token's agents), an agent out of it is not found."""
+    usable = {m.project_id for m in await usable_agents(db, owner_id, lead_project_id, reach)}
     for member in team.members:
         agent_id = member.agent_id
         if agent_id is None or agent_id in usable:
             continue
+        if reach is not None and agent_id not in reach:
+            return MEMBER_NOT_FOUND  # never says what an agent out of reach is
         visible = await db.scalar(
             select(Project.id).where(
                 Project.id == agent_id,

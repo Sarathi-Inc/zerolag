@@ -20,13 +20,28 @@ export const OFFERED_PERMISSIONS: { value: Permission; label: string; descriptio
     description:
       "Build — start agents, talk to their builder, approve plans, run tests and improvements. Risky and live changes wait for you.",
   },
-  { value: "use", label: "Use", description: "Use — give AI employees tasks." },
+  {
+    value: "use",
+    label: "Use",
+    description:
+      "Use — give AI employees tasks and call your deployed agents. Agent calls count against your daily cap, not the token's.",
+  },
+  {
+    value: "approve",
+    label: "Approve in your app",
+    description:
+      "Approve in your app — answer this AI employee's approvals from the app that started the task. Paying, deleting and new kinds of actions still come here.",
+  },
   {
     value: "delegate",
     label: "Delegate",
     description: "Delegate — ask Delegate. It can act across your account; actions still wait for your approval.",
   },
+  { value: "deploy", label: "Deploy", description: "Deploy — deploy, take offline, pause and resume. Deploying waits for you." },
+  { value: "admin", label: "Admin", description: "Admin — ask to connect apps and change autonomy. Connections always wait for you." },
 ];
+
+export const APPROVE_NEEDS_USE = "Approve in your app needs Use.";
 
 export interface PersonalToken {
   id: string;
@@ -41,6 +56,8 @@ export interface PersonalToken {
   created_at: string | null;
   expires_at: string | null;
   last_used_at: string | null;
+  /** a use token made on another token's request: that token's name */
+  requested_by?: string | null;
 }
 export interface PersonalTokenPage {
   tokens: PersonalToken[];
@@ -119,9 +136,10 @@ export function permissionWords(perms: string[]): string {
 /** "$10.00 a day" from the API's amount. */
 export const capWords = (usd: string) => `$${Number(usd).toFixed(2)} a day`;
 
-/** Read, Read details, Build and Use work on agents, so they need reach; Delegate alone does not. */
-export const needsReach = (perms: string[]) =>
-  perms.some((p) => p === "read" || p === "read:sensitive" || p === "build" || p === "use");
+/** Every permission but Delegate works on agents, so needs a reach; Delegate alone does not. */
+export const needsReach = (perms: string[]) => perms.some((p) => p !== "delegate");
+/** Approve in your app answers the approvals of tasks the token gave, so it comes with Use. */
+export const approveWithoutUse = (perms: string[]) => perms.includes("approve") && !perms.includes("use");
 export const RISKY_OFF_WARNING = "Deploying, risky plans and changes to live AI employees will happen without asking you.";
 
 export const isExpired = (iso: string | null, now: Date = new Date()) => !!iso && new Date(iso).getTime() <= now.getTime();
@@ -161,6 +179,7 @@ export function canCreate(f: {
   return (
     !!f.name.trim() &&
     f.permissions.length > 0 &&
+    !approveWithoutUse(f.permissions) &&
     (!needsReach(f.permissions) || f.all || f.chosen.length > 0) &&
     f.cap.trim() !== "" &&
     Number.isFinite(cap) &&

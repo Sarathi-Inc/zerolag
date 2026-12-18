@@ -39,9 +39,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from zerolag.assistant.runtime import seal
 from zerolag.autonomy import history
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
+from zerolag.connections.crypto import ConnectionsError
 from zerolag.generate import templates
 from zerolag.generate.models import Build
 from zerolag.knowledge import jobs, snapshot
@@ -248,6 +250,7 @@ class _Plan:
     token_id: str | None
     before: str  # the record's status before this deploy
     key_hash_before: str | None
+    key_sealed_before: str | None = field(repr=False)
     old_env: dict[str, str] = field(repr=False)  # the old container's secrets
     key: str = field(repr=False)
     new_key: bool
@@ -257,6 +260,15 @@ class _Plan:
     new_secret: bool = False
     actor: str = "owner"  # who moved the agent to this build (its deploy history)
     rollback: bool = False  # the agent's own rollback (never watched)
+
+
+def _sealed(key: str, settings: Any) -> str | None:
+    """The key sealed for the proxy; None when Zerolag has no ZEROLAG_SECRET_KEY (the agent
+    deploys as before; use tokens are refused with the proxy's secret-key sentence)."""
+    try:
+        return seal(key, settings)
+    except ConnectionsError:
+        return None
 
 
 async def _running_build(s: Any, project: Project | None) -> Build | None:
@@ -356,6 +368,7 @@ async def _prepare(
             token_id=runtime.agent_token_id,
             before=runtime.deployed_status,
             key_hash_before=key_hash,
+            key_sealed_before=runtime.agent_key_sealed,
             old_env=old,
             key=key,
             new_key=new_key,
@@ -367,8 +380,10 @@ async def _prepare(
             rollback=rollback,
         )
         runtime.deployed_status = "deploying"
-        # Stored now: the key is shown in this answer, before the agent has started.
+        # Stored now: the key is shown in this answer, before the agent has started. Sealed
+        # too, whether new or kept: a use token is answered with it (the proxy).
         runtime.agent_key_hash = hash_token(key)
+        runtime.agent_key_sealed = _sealed(key, app.state.settings)
         runtime.last_error = None
         await s.commit()
     return plan
@@ -524,6 +539,7 @@ async def _failed(
             elif started == "running" and plan.before == "running":
                 runtime.deployed_status = "running"  # the previous container still serves
                 runtime.agent_key_hash = plan.key_hash_before  # with its own key
+                runtime.agent_key_sealed = plan.key_sealed_before
             else:
                 runtime.deployed_status = "failed"
                 if plan.before not in ("none", "stopped"):
@@ -561,6 +577,7 @@ async def _undeploy(app: FastAPI, project_id: str) -> AgentRuntime | None:
         runtime.deployed_container = None
         runtime.agent_token_id = None
         runtime.agent_key_hash = None  # the key went with the container
+        runtime.agent_key_sealed = None
         runtime.last_error = None
         await s.commit()
         await s.refresh(runtime)

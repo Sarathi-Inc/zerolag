@@ -1,17 +1,54 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/delegate";
 import {
   REQUEST_STATUS_WORDS,
+  connectionRequestHref,
   createPoller,
   decideTokenRequest,
+  isConnectionRequest,
   isOpenRequest,
   listOpenTokenRequests,
   type TokenRequest,
+  type UseTokenTerms,
 } from "@/lib/token-requests";
 import { Button } from "@/components/ui/button";
+
+/** What a new use token would be allowed: its name (the AI tool's words, quoted), its daily
+ *  cap, its expiry and whether it may answer approvals. */
+function UseTokenTermsView({ terms }: { terms: UseTokenTerms }) {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+      {terms.name ? (
+        <>
+          <dt className="text-muted">Name</dt>
+          <dd className="text-text">
+            “{terms.name}” <span className="text-muted">(from the AI tool)</span>
+          </dd>
+        </>
+      ) : null}
+      {terms.daily_cap_usd ? (
+        <>
+          <dt className="text-muted">Daily cap</dt>
+          <dd className="text-text">${terms.daily_cap_usd} a day</dd>
+        </>
+      ) : null}
+      {terms.expires_in_days ? (
+        <>
+          <dt className="text-muted">Expires</dt>
+          <dd className="text-text">in {terms.expires_in_days} days</dd>
+        </>
+      ) : null}
+      <dt className="text-muted">Approvals</dt>
+      <dd className="text-text">
+        {terms.approve ? "Can answer its tasks' approvals" : "Can't answer approvals"}
+      </dd>
+    </dl>
+  );
+}
 
 /** The cards, presentation only: nothing at all when no request is open. */
 export function TokenRequestsView({
@@ -56,6 +93,7 @@ export function TokenRequestsView({
               {r.agent.name ?? "An agent"}
               {r.created_at ? ` · ${relativeTime(r.created_at, now)}` : ""}
             </p>
+            {r.use_token ? <UseTokenTermsView terms={r.use_token} /> : null}
             {r.changes?.length ? (
               <div className="text-[13px] text-text">
                 <p className="font-medium">What changes:</p>
@@ -68,7 +106,12 @@ export function TokenRequestsView({
             ) : null}
             {r.status === "pending" ? (
               <div className="flex gap-2">
-                {r.stale ? null : (
+                {r.stale ? null : isConnectionRequest(r) ? (
+                  // connecting happens on the Connections page, where the person adds any key
+                  <Button size="sm" asChild>
+                    <Link href={connectionRequestHref(r.id)}>Open in Connections</Link>
+                  </Button>
+                ) : (
                   <Button size="sm" disabled={busy.has(r.id)} onClick={() => onDecide(r.id, true)}>
                     Approve
                   </Button>

@@ -178,6 +178,8 @@ async def list_approvals_view(ctx: Ctx) -> dict[str, Any]:
                 "title": views.untrusted(a.summary),  # the agent wrote it
                 "status": a.status,
                 "at": approval_routes._iso(a.created_at),
+                # who answered it in a token's app (an app named the person), else null
+                "decided_via": views.untrusted(a.decided_via) if a.decided_via else None,
             }
             for a in rows
         ]

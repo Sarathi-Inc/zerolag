@@ -61,7 +61,8 @@ class EmployeeKey(Base):
 class PersonalToken(Base):
     """The owner's own token (`zlp_…`) for Zerolag's MCP server: shown once, stored hashed,
     always expiring. It holds `permissions` over the owner's own agents (all, or the chosen
-    `project_ids`), and may spend up to `daily_cap_usd` a day."""
+    `project_ids`), and may spend up to `daily_cap_usd` a day. A use token (`use`, one agent)
+    made for a backend names the token that asked for it (`requested_by_id`)."""
 
     __tablename__ = "personal_tokens"
     __table_args__ = (Index("ix_personal_tokens_owner_id", "owner_id"),)
@@ -79,11 +80,16 @@ class PersonalToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # a use token: the token that asked for it (revoking that one leaves this one live)
+    requested_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("personal_tokens.id", ondelete="SET NULL"), default=None
+    )
 
 
 class TokenEvent(Base):
     """One call a personal token made: which call, on which agent, how it ended. Never its
-    arguments or result. Kept 90 days (`outside/audit.py`)."""
+    arguments or result; `detail` only names who decided an approval answered in the token's
+    app ("Approved by asha@firm.com"). Kept 90 days (`outside/audit.py`)."""
 
     __tablename__ = "token_events"
     __table_args__ = (
@@ -100,6 +106,7 @@ class TokenEvent(Base):
     project_id: Mapped[str | None] = mapped_column(String, default=None)
     outcome: Mapped[TokenEventOutcome] = mapped_column(String)
     status: Mapped[int] = mapped_column(Integer)
+    detail: Mapped[str | None] = mapped_column(String(200), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

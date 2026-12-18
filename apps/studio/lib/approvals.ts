@@ -61,6 +61,8 @@ export interface Approval {
   /** a hand-off's chain of agent names, from the task's start to the agent that asked; null
    *  when no hand-off led here */
   chain?: string[] | null;
+  /** "{token} · {person}" when the firm's own app answered it, not Zerolag (the app's words) */
+  decided_via?: string | null;
 }
 
 export interface Decision {
@@ -332,6 +334,13 @@ export function itemResult(item: ApprovalItem): { ok: boolean; text: string } | 
   if (item.status === "error") return { ok: false, text: item.error || "This didn't work." };
   if (item.status === "skipped") return { ok: false, text: "Not approved." };
   return null;
+}
+
+/** "Approved in {app · person}" or "Declined in …" for an approval answered in an app; null
+ *  when it was answered here. */
+export function decidedViaLine(a: Pick<Approval, "status" | "decided_via">): string | null {
+  if (!a.decided_via) return null;
+  return `${a.status === "rejected" ? "Declined" : "Approved"} in ${a.decided_via}`;
 }
 
 export const STATUS_WORDS: Record<ApprovalStatus, string> = {

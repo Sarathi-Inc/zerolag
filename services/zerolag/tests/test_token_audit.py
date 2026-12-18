@@ -132,7 +132,8 @@ async def test_the_events_route_pages_newest_first_with_agent_names(app, owner):
     assert first["events"][0]["call"] == "call59"
     assert first["events"][0]["agent"] == "Sales helper"
     assert first["events"][1]["agent"] is None
-    assert set(first["events"][0]) == {"call", "agent", "outcome", "at"}
+    assert set(first["events"][0]) == {"call", "agent", "outcome", "detail", "at"}
+    assert first["events"][0]["detail"] is None
     assert first["next_cursor"]
     second = (
         await c.get(f"{URL}/{token.id}/events", params={"cursor": first["next_cursor"]})

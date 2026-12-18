@@ -11,6 +11,10 @@ every 60 seconds.
 A `task` agent's preview also gets a data volume (`zl-pdata-<slug or project id>`),
 so "Simulate a restart" can run the same agent again over the same tasks and checkpoints.
 
+A preview is one per agent and shared by whoever tries it (the owner in the Studio, a
+collaborator, the owner's personal token): its session is charged to whoever started it (its
+model token carries that token, or none), until it ends and the next message starts a new one.
+
 Assumes a single API process (sessions live in this process's memory); on startup every
 preview container is removed, since no session survives a restart.
 """

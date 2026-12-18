@@ -544,7 +544,13 @@ async def _store_plan(
 
 
 async def submit_prd(
-    data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
+    data: Any,
+    *,
+    db: AsyncSession,
+    project: Project,
+    app: Any,
+    collaborator: bool = False,
+    reach: set[str] | None = None,
 ) -> Outcome:
     employee = await is_employee(db, project.id)
     built = await is_built_agent(db, project)
@@ -577,7 +583,7 @@ async def submit_prd(
     ) is not None:
         return refused
     if prd.team is not None:
-        problem = await check_team(db, project.owner_id, project.id, prd.team)
+        problem = await check_team(db, project.owner_id, project.id, prd.team, reach)
         if problem is not None:
             return Outcome(problem, is_error=True, invalid=True)
     version = await _store_plan(db, project, prd, previous, app, collaborator)
@@ -749,13 +755,18 @@ async def list_connections(
 
 
 async def list_agents(
-    data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
+    data: Any,
+    *,
+    db: AsyncSession,
+    project: Project,
+    collaborator: bool = False,
+    reach: set[str] | None = None,
 ) -> Outcome:
     """The owner's agents a team can reuse, one per line. A collaborator sees only the ones
-    the latest plan's team already names."""
+    the latest plan's team already names; a personal token's turn only those in its `reach`."""
     if data not in (None, {}):
         return Outcome("list_agents takes no input.", is_error=True)
-    found = await usable_agents(db, project.owner_id, project.id)
+    found = await usable_agents(db, project.owner_id, project.id, reach)
     if collaborator:
         latest = await latest_version(db, project.id)
         named = _team_agents(latest.data if latest else None)
@@ -798,15 +809,19 @@ async def dispatch(
     project: Project,
     app: Any,
     collaborator: bool = False,
+    reach: set[str] | None = None,
 ) -> Outcome:
     """`collaborator`: the turn is a collaborator's (an agent shared with them), who can't
-    see or add the owner's other knowledge bases or apps."""
+    see or add the owner's other knowledge bases or apps. `reach`: the agents a personal
+    token's turn may see and put in a team (None: every agent, as in the Studio)."""
     if name == "ask_question":
         return ask_question(data)
     if name == "show_summary":
         return show_summary(data)
     if name == "submit_prd":
-        return await submit_prd(data, db=db, project=project, app=app, collaborator=collaborator)
+        return await submit_prd(
+            data, db=db, project=project, app=app, collaborator=collaborator, reach=reach
+        )
     if name == "decline_out_of_scope":
         return decline_out_of_scope(data, app=app)
     if name == "list_knowledge":
@@ -816,7 +831,9 @@ async def dispatch(
     if name == "list_connections":
         return await list_connections(data, db=db, project=project, collaborator=collaborator)
     if name == "list_agents":
-        return await list_agents(data, db=db, project=project, collaborator=collaborator)
+        return await list_agents(
+            data, db=db, project=project, collaborator=collaborator, reach=reach
+        )
     if name == "submit_member_plan":
         return await submit_member_plan(
             data, db=db, project=project, app=app, collaborator=collaborator

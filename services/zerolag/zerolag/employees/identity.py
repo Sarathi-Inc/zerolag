@@ -108,7 +108,7 @@ async def _sync_version(
     current version's learned rules. Re-activating the same plan version adds none."""
     current = await versions.current_version(db, employee.project_id)
     if current is None:
-        made = await versions.ensure_employee_version(db, employee)
+        made = await versions.ensure_employee_version(db, employee, actor=actor)
     elif previous != employee.prd_version:
         made = await versions.add_employee_version(
             db,

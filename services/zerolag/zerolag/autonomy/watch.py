@@ -216,13 +216,13 @@ async def open_for_event(db: AsyncSession, event: DeployEvent) -> ReleaseWatch |
         .limit(1)
     )
     # The owner's Revert onto it (even onto a version never live, such as one in shadow) is
-    # the owner's move: watched and reported, never undone.
+    # the owner's move: watched and reported, never undone. Their personal token's too.
     reverted_onto = await db.scalar(
         select(AgentChange.id)
         .where(
             AgentChange.project_id == event.project_id,
             AgentChange.kind == "revert",
-            AgentChange.actor == "owner",
+            AgentChange.actor.in_(("owner", "token")),
             AgentChange.version_number == event.version_number,
             AgentChange.created_at >= before.at,
             AgentChange.created_at <= event.at,

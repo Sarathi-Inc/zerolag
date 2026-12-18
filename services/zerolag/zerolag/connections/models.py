@@ -96,7 +96,8 @@ class AppCall(Base):
 
 
 class Approval(Base):
-    """A request for the owner to approve one or more app actions. Only the owner decides."""
+    """A request for the owner to approve one or more app actions. The owner decides, or a use
+    token with `approve` for a task it started (`token_decide`)."""
 
     __tablename__ = "approvals"
     __table_args__ = (
@@ -129,6 +130,8 @@ class Approval(Base):
     edited: Mapped[bool] = mapped_column(Boolean, default=False)
     # The person's reason for declining (Fernet), offered back as a memory to keep.
     reason_ciphertext: Mapped[str | None] = mapped_column(String, default=None)
+    # Who answered it outside Zerolag: "{token name} · {approver}" (None: the Studio).
+    decided_via: Mapped[str | None] = mapped_column(String(200), default=None)
 
     items: Mapped[list["ApprovalItem"]] = relationship(
         order_by="ApprovalItem.position",
