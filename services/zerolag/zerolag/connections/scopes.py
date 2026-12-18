@@ -81,17 +81,25 @@ def _free_mail() -> frozenset[str]:
 _ANGLE = re.compile(r"<([^<>]*)>")
 
 
+# Stands for a recipient in a shape Zerolag doesn't read: it never matches a rule, so the
+# call asks (failing open would skip a recipient the app may still deliver to).
+UNREADABLE = "\x00unreadable"
+
+
 def _pieces(value: Any) -> list[str]:
+    if value is None:
+        return []
     if isinstance(value, str):
-        return value.split(",")
+        return re.split(r"[,;]", value)
     if isinstance(value, list):
         out: list[str] = []
         for v in value:
             out.extend(_pieces(v))
         return out
     if isinstance(value, dict):  # e.g. {"email": "a@b.c"} in attendee lists
-        return _pieces(value.get("email") or value.get("address") or "")
-    return []
+        e = value.get("email") or value.get("address")
+        return _pieces(e) if isinstance(e, str) else [UNREADABLE]
+    return [UNREADABLE]
 
 
 def normalise(kind: RecipientKind, raw: str) -> str:
@@ -99,7 +107,8 @@ def normalise(kind: RecipientKind, raw: str) -> str:
     if kind == "email":
         m = _ANGLE.search(s)
         return (m.group(1) if m else s).strip().lower()
-    return s.lstrip("#").strip().lower()
+    c = s.lstrip("#").strip().lower()
+    return c if re.fullmatch(r"[a-z0-9._-]+", c) else (UNREADABLE if c else "")
 
 
 def recipient_list(kind: RecipientKind, values: list[Any]) -> list[str]:
@@ -122,9 +131,13 @@ def recipients(app: str, action: str, args: dict) -> tuple[RecipientKind, list[s
     return (kind, found) if found else None
 
 
+# One plain address: no spaces, control characters, quotes, brackets or separators that could
+# make an app read it as several.
+_EMAIL = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+")
+
+
 def _valid_email(addr: str) -> bool:
-    local, at, domain = addr.rpartition("@")
-    return bool(at and local and "." in domain and " " not in addr)
+    return _EMAIL.fullmatch(addr) is not None
 
 
 def domain_of(addr: str) -> str:

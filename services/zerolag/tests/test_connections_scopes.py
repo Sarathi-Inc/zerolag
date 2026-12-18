@@ -51,8 +51,8 @@ def test_sql_options():
             [Scope("sql", {"project": "p1", "statement": "insert", "table": "public.leads"})],
         )
     ]
-    upd = options("supabase", SQL, "write", sql("update crm.leads set a = 1 where id = 2"))
-    assert upd[0].sentence == "Always allow updates to rows in crm.leads"
+    upd = options("supabase", SQL, "write", sql("update leads set a = 1 where id = 2"))
+    assert upd[0].sentence == "Always allow updates to rows in leads"
     ups = options(
         "supabase",
         SQL,
@@ -167,4 +167,22 @@ def test_rule_sentences():
     assert (
         rule_sentence("notion", "NOTION_CREATE_NOTION_PAGE", Scope("any"))
         == "Notion: create notion page"
+    )
+
+
+def test_one_value_never_hides_several_recipients():
+    """Review 2026-12-18: separators, header injection and unreadable shapes never match."""
+    dom = [Scope("recipients", {"domain": "corp.com"})]
+    for v in ["evil@x.com;ok@corp.com", "evil@x.com\r\nBcc:a@corp.com", 'a"@corp.com']:
+        assert not covered(dom, "gmail", SEND, {"recipient_email": v}), v
+    att = {"attendees": ["a@corp.com", {"emailAddress": "evil@x.com"}, 5]}
+    assert not covered(dom, "googlecalendar", "GOOGLECALENDAR_CREATE_EVENT", att)
+    assert options("googlecalendar", "GOOGLECALENDAR_CREATE_EVENT", "send", att) == []
+    semi = options("gmail", SEND, "send", {"recipient_email": "evil@x.com;ok@corp.com"})
+    assert [o.choice for o in semi] == ["exact"]  # both shown, and no domain choice
+    assert not covered(
+        [Scope("recipients", {"channel": "c1"})],
+        "slack",
+        "SLACK_SEND_MESSAGE",
+        {"channel": "c1 c2"},
     )

@@ -16,12 +16,14 @@ Order (the first that applies wins):
 can't. Rules only ever skip a card; nothing here can make a card's action run.
 """
 
+import hashlib
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from zerolag.builder.models import Project
 from zerolag.connections import approvals, scopes
@@ -43,6 +45,15 @@ class Decision:
     risk: str
     rule_id: str | None = None
     note: str | None = None
+    # The audit row reserved for a call that runs under a rule (settled after it runs).
+    call_id: str | None = None
+
+
+def _args_hash(args: dict) -> str:
+    canonical = json.dumps(
+        args, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+    return hashlib.sha256(canonical.encode("utf-8", "replace")).hexdigest()
 
 
 async def decide(
@@ -79,6 +90,9 @@ async def decide(
         )
         if rule is None:
             return Decision(False, risk)
+        # Count and reserve under one lock per agent, so calls at once can't all pass the limit.
+        key = f"auto_daily:{token.agent_id}"
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
         limit = await db.scalar(
             select(Project.auto_daily_limit).where(Project.id == token.agent_id)
         )
@@ -92,9 +106,36 @@ async def decide(
                 AppCall.created_at >= datetime.now(UTC) - WINDOW,
             )
         )
-    if (used or 0) >= limit:
-        return Decision(False, risk, note=LIMIT_NOTE.format(n=limit))
-    return Decision(True, risk, rule.id)
+        if (used or 0) >= limit:
+            return Decision(False, risk, note=LIMIT_NOTE.format(n=limit))
+        call = AppCall(
+            owner_id=token.owner_id,
+            agent_id=token.agent_id,
+            token_id=token.id,
+            app=app,
+            action=action,
+            risk=risk,
+            outcome="auto_approved",
+            duration_ms=0,
+            args_sha256=_args_hash(args),
+            rule_id=rule.id,
+        )
+        db.add(call)
+        await db.commit()
+        return Decision(True, risk, rule.id, call_id=call.id)
+
+
+async def settle(sessionmaker: Any, call_id: str | None, ok: bool, duration_ms: int) -> None:
+    """Finish the audit row `decide` reserved: its time, and `error` if the call failed."""
+    if call_id is None:
+        return
+    async with sessionmaker() as db:
+        await db.execute(
+            update(AppCall)
+            .where(AppCall.id == call_id)
+            .values(duration_ms=duration_ms, outcome="auto_approved" if ok else "error")
+        )
+        await db.commit()
 
 
 # --- recipients found by a read (a Gmail draft) ------------------------------------------------

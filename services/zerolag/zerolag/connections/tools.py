@@ -32,7 +32,7 @@ from zerolag.connections.composio import MSG_RECONNECT, ComposioError
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import AgentAppPermission, AppCall, Connection
 from zerolag.connections.provider import ActionInfo, ConnectionProvider
-from zerolag.connections.risk import classify, sql_actions
+from zerolag.connections.risk import call_risk, classify, sql_actions
 from zerolag.connections.service import (
     NEEDS_RECONNECT,
     connection_for,
@@ -721,7 +721,10 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
     if isinstance(gated, _Refusal):
         return await refuse(gated.sentence, gated.outcome, gated.risk)
     helper = _helper(token)
-    # 4b. run now, or ask: reads, and writes or sends a rule of this agent covers (gate.py)
+    # 5. the per-agent rate limit. Refused calls count too: an agent can't probe the gate free.
+    if await _admit(request, token) is None:
+        return await refuse(TOO_FAST, risk=gated.risk)
+    # 6. run now, or ask: reads, and writes or sends a rule of this agent covers (gate.py)
     decision = await gate.decide(
         sm,
         token,
@@ -733,9 +736,6 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
         lookup=_lookup_for(request, token, gated),
     )
     risk = decision.risk
-    # 5. the per-agent rate limit. Refused calls count too: an agent can't probe the gate free.
-    if await _admit(request, token) is None:
-        return await refuse(TOO_FAST, risk=risk)
     if not decision.run:
         # 6a. the owner decides in Studio; the agent waits (a collaborator's test: always)
         label = _label(gated.info)
@@ -749,15 +749,20 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
     ok, out = await execute(
         sm, token.owner_id, gated.conn, gated.provider, action, args, app=request.app
     )
+    took = int((time.monotonic() - started) * 1000)
+    if decision.call_id is not None:  # its audit row was reserved by the gate
+        await gate.settle(sm, decision.call_id, ok, took)
+        if not ok:
+            return _shape(False, risk, status="error", error=out)
+        return _shape(True, risk, result=out)
     if not ok:
         return await refuse(out, "error", risk)
     # 7. audit (the gateway records the ToolEvent)
-    outcome = "ok" if risk == "read" else "auto_approved"
-    await _audit(request, token, app_slug, action, risk, outcome, started, args, decision.rule_id)
+    await _audit(request, token, app_slug, action, risk, "ok", started, args)
     return _shape(True, risk, result=out)
 
 
-DRAFT_PAGES = 5
+DRAFT_PAGES = 3
 
 
 def _lookup_for(request: Request, token: ModelToken, gated: "_Gated") -> gate.Lookup:
@@ -845,9 +850,13 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
             lookup=_lookup_for(request, token, gated[i]),
         )
 
-    first = [await decide(i) for i in range(len(actions))]
-    risks = [d.risk for d in first]
-    reads = [i for i, d in enumerate(first) if d.run and d.risk == "read"]
+    # Reads are known from the risk alone; every other call is decided once, just before it
+    # would run (below), so a lookup or the daily limit is never spent twice.
+    risks = [
+        call_risk(a["app"], a["action"], gated[i].risk, a.get("args") or {})  # type: ignore[arg-type]
+        for i, a in enumerate(actions)
+    ]
+    reads = [] if helper else [i for i, r in enumerate(risks) if r == "read"]
     # 5. the rate limit: each read the batch will run counts (and is recorded) as an app call
     read_events = await _admit(request, token, reads=len(reads))
     if read_events is None:
@@ -861,24 +870,26 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
     asks: list[int] = []
     notes: dict[int, str | None] = {}
     waiting = False
-    for i, d in enumerate(first):
+    for i in range(len(actions)):
         if i in reads:
             continue
         a, g = actions[i], gated[i]
         args = a.get("args") or {}
-        if not waiting and d.run:
+        note: str | None = None
+        if not waiting and not helper:
             d = await decide(i)
+            note = d.note
             events = await _admit(request, token, reads=1) if d.run else None
+            if d.run and not events:  # rate-limited: it waits, and its reserved row is undone
+                await gate.settle(sm, d.call_id, False, 0)
             if d.run and events:
                 one = time.monotonic()
                 ok, out = await execute(
                     sm, token.owner_id, g.conn, g.provider, a["action"], args, app=request.app
                 )
-                await _settle_event(request, events[0], ok, int((time.monotonic() - one) * 1000))
-                outcome = "auto_approved" if ok else "error"
-                await _audit(
-                    request, token, a["app"], a["action"], d.risk, outcome, one, args, d.rule_id
-                )
+                took = int((time.monotonic() - one) * 1000)
+                await _settle_event(request, events[0], ok, took)
+                await gate.settle(sm, d.call_id, ok, took)
                 entry = {"label": _label(g.info, a.get("label", "")), "app": a["app"]}
                 entry["action"] = a["action"]
                 entry.update(
@@ -888,7 +899,7 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
                 continue
         waiting = True
         asks.append(i)
-        notes[i] = d.note
+        notes[i] = note
     approval_id: str | None = None
     if asks:
         items = [

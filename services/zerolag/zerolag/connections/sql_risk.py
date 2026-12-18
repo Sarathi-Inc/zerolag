@@ -67,8 +67,24 @@ _WRITE_WORDS = frozenset(
 _DENIED_NAMES = frozenset(
     ["auth", "vault", "pgsodium", "pg_authid", "pg_shadow", "pg_user_mappings", "pg_stat_activity"]
 )
-# Writes never reach these either (Supabase keeps file metadata in `storage`).
-_DENIED_WRITE_SCHEMAS = _DENIED_NAMES | {"storage", "information_schema", "pg_catalog"}
+# Never reached by a call that runs without asking: Supabase's own schemas hold keys (cron
+# commands, HTTP request headers) or run code (cron jobs, outgoing HTTP, hooks).
+_DENIED_WRITE_SCHEMAS = _DENIED_NAMES | {
+    "storage",
+    "information_schema",
+    "pg_catalog",
+    "cron",
+    "net",
+    "supabase_functions",
+    "supabase_migrations",
+    "realtime",
+    "_realtime",
+    "graphql",
+    "graphql_public",
+    "extensions",
+    "pgbouncer",
+    "pgmq",
+}
 
 # Words that may stand before "(" without being a function call.
 _PAREN_WORDS = frozenset(
@@ -384,9 +400,22 @@ def _walk(node: Any, top: bool = True) -> bool:
             return False  # OPERATOR(schema.op)
         if key == "RangeVar" and not _relation_ok(val):
             return False
+        if key == "returningList" and _qualified_ref(val):
+            return False  # `t.f` there can call f(t), a function off the pure list
         if not _walk(val, False):
             return False
     return True
+
+
+def _qualified_ref(node: Any) -> bool:
+    if isinstance(node, list):
+        return any(_qualified_ref(n) for n in node)
+    if not isinstance(node, dict):
+        return False
+    ref = node.get("ColumnRef")
+    if ref is not None and len(ref.get("fields", [])) > 1:
+        return True
+    return any(_qualified_ref(v) for v in node.values())
 
 
 def _relation_ok(rv: dict) -> bool:
@@ -403,9 +432,12 @@ def _table(rv: dict) -> str:
 
 
 def _const(node: dict) -> bool:
+    """A number or string constant: not a boolean (`active = true` names every active row)
+    and not NULL."""
     if "TypeCast" in node:
         return _const(node["TypeCast"].get("arg", {}))
-    return "A_Const" in node
+    c = node.get("A_Const")
+    return c is not None and not c.get("isnull") and "boolval" not in c
 
 
 def _pins(cond: dict) -> bool:
@@ -455,7 +487,9 @@ def _classify(text: object) -> SqlCall:
         return SqlCall("read") if ok else _destructive(UNCHECKED)
     if kind in ("InsertStmt", "UpdateStmt"):
         rv = body.get("relation", {})
-        if not _relation_ok(rv) or not _walk(stmts[0]["stmt"]):
+        # Rules only ever name tables in `public`: other schemas may be Supabase's own.
+        public = (rv.get("schemaname") or "public") == "public"
+        if not public or not _relation_ok(rv) or not _walk(stmts[0]["stmt"]):
             return _destructive(UNCHECKED)
         if kind == "InsertStmt":
             conflict = body.get("onConflictClause", {}).get("action")
