@@ -54,6 +54,8 @@ BUILD_TOOLS = [
     "approve_plan",
     *["add_test", "edit_test", "run_tests", "get_test_run", "give_feedback"],
     *["start_preview", "preview_run", "preview_chat"],
+    *["start_improvement", "keep_improvement", "discard_improvement", "revert_version"],
+    "set_can_ask",
 ]
 ANY_TOOLS = ["whoami", "list_requests", "get_request"]  # every live token
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]

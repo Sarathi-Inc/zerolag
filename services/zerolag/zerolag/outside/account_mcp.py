@@ -45,6 +45,7 @@ from zerolag.public_api import requests as token_requests
 from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_agents as v1_agents
 from zerolag.public_api import routes_build as v1_build
+from zerolag.public_api import routes_change as v1_change
 from zerolag.public_api import routes_meta as v1_meta
 from zerolag.public_api import routes_requests as v1_requests
 from zerolag.public_api import routes_try as v1_try
@@ -105,6 +106,11 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
             "start_preview",
             "preview_run",
             "preview_chat",
+            "start_improvement",
+            "keep_improvement",
+            "discard_improvement",
+            "revert_version",
+            "set_can_ask",
         ),
         "build",
     ),
@@ -557,6 +563,7 @@ def _build_tools(server: MCPServer, app: FastAPI) -> None:
         return await _view(app, "approve_plan", view, agent_id, model_tier)
 
     _try_tools(server, app)
+    _change_tools(server, app)
 
 
 def _try_tools(server: MCPServer, app: FastAPI) -> None:
@@ -640,6 +647,66 @@ def _try_tools(server: MCPServer, app: FastAPI) -> None:
     ) -> dict[str, Any]:
         view = v1_try.preview_chat_view
         return await _view(app, "preview_chat", view, agent_id, message, conversation_id)
+
+
+def _change_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` change calls: improvements, revert and Can ask (they need `build`)."""
+
+    @server.tool(
+        description=(
+            "Start improving the agent from its feedback, in the background. Returns the "
+            "improvement's id. " + AGENT_ID
+        )
+    )
+    async def start_improvement(agent_id: str) -> dict[str, Any]:
+        view = v1_change.start_improvement_view
+        return await _view(app, "start_improvement", view, agent_id)
+
+    @server.tool(
+        description=(
+            "Keep an improvement waiting for review: it becomes the agent's next version. For "
+            "an AI employee or a deployed agent it may become a request the owner answers in "
+            "Zerolag (poll it with get_request). `accept_warnings` accepts the release check's "
+            "warnings. " + AGENT_ID
+        )
+    )
+    async def keep_improvement(
+        agent_id: str, improvement_id: str, accept_warnings: bool = False
+    ) -> dict[str, Any]:
+        view = v1_change.keep_improvement_view
+        return await _view(app, "keep_improvement", view, agent_id, improvement_id, accept_warnings)
+
+    @server.tool(
+        description=(
+            "Discard an improvement waiting for review or one that failed, with an optional "
+            "`reason`. " + AGENT_ID
+        )
+    )
+    async def discard_improvement(
+        agent_id: str, improvement_id: str, reason: str | None = None
+    ) -> dict[str, Any]:
+        view = v1_change.discard_improvement_view
+        return await _view(app, "discard_improvement", view, agent_id, improvement_id, reason)
+
+    @server.tool(
+        description=(
+            "Make an earlier version the agent's current one. For an AI employee or a deployed "
+            "agent it may become a request the owner answers in Zerolag. " + AGENT_ID
+        )
+    )
+    async def revert_version(agent_id: str, version: int) -> dict[str, Any]:
+        view = v1_change.revert_version_view
+        return await _view(app, "revert_version", view, agent_id, version)
+
+    @server.tool(
+        description=(
+            "Replace the list of agents an AI employee may ask (`member_ids`, in order). For an "
+            "active AI employee it may become a request the owner answers in Zerolag. "
+            + AGENT_ID
+        )
+    )  # fmt: skip
+    async def set_can_ask(agent_id: str, member_ids: list[str]) -> dict[str, Any]:
+        return await _view(app, "set_can_ask", v1_change.set_can_ask_view, agent_id, member_ids)
 
 
 def route(server: MCPServer) -> Route:
