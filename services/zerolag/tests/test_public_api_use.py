@@ -23,8 +23,10 @@ from test_outside_routes import NO_TASK, _auth
 from test_outside_tasks import _task, _until, gate, running_app, settings
 from test_personal_tokens import _make as _make_token
 
-from zerolag.outside.models import PersonalToken
-from zerolag.public_api import core
+from zerolag.outside.intake import BAD_DATA, BAD_INPUT, UNKNOWN_FIELD
+from zerolag.outside.models import EmployeeTask, PersonalToken
+from zerolag.outside.tasks import BAD_REPLY
+from zerolag.public_api import core, routes_use
 
 NOT_FOUND = "That AI employee wasn't found."
 TWO_NAMED = "Two AI employees have that name. Use its slug."
@@ -129,10 +131,14 @@ async def test_ask_employee_then_get_and_cancel_on_v1(running, client):
     r = await client.post("/v1/employees/sales%20helper/tasks", json={"input": "Hi."}, headers=h)
     assert (r.status_code, r.json()) == (409, {"detail": TWO_NAMED})
     # A body the MCP tool couldn't send is refused.
-    for body in ({"input": "Hi.", "limits": {"max_steps": 1}}, {"input": ""}, ["Hi."]):
+    for body, status, sentence in (
+        ({"input": "Hi.", "limits": {"max_steps": 1}}, 400, UNKNOWN_FIELD),
+        ({"input": ""}, 422, BAD_INPUT),
+        ({"input": "Hi.", "data": [1]}, 422, BAD_DATA),
+        (["Hi."], 422, routes_use.BAD_TASK),
+    ):
         r = await client.post(f"/v1/employees/{sales.slug}/tasks", json=body, headers=h)
-        assert r.status_code in (400, 422), (body, r.text)
-        assert set(r.json()) == {"detail"}
+        assert (r.status_code, r.json()) == (status, {"detail": sentence}), body
 
 
 async def test_an_employee_out_of_reach_is_not_found(running, client):
@@ -221,12 +227,21 @@ async def test_ask_delegate_then_reply_on_v1(running, client):
     assert done["result"] == {"text": "Done.", "data": None}
     r = await client.post(f"/v1/tasks/{asked_id}/reply", json={"answer": "April."}, headers=h)
     assert (r.status_code, r.json()) == (409, {"detail": "That task isn't waiting for a reply."})
-    for body in ({}, {"answer": ""}, {"answer": "x", "more": 1}):
+    for body, status, sentence in (
+        ({}, 422, BAD_REPLY),
+        ({"answer": ""}, 422, BAD_REPLY),
+        ({"answer": "x", "more": 1}, 400, UNKNOWN_FIELD),
+        (["x"], 422, routes_use.BAD_REPLY),
+    ):
         r = await client.post(f"/v1/tasks/{again_id}/reply", json=body, headers=h)
-        assert r.status_code in (400, 409, 422) and set(r.json()) == {"detail"}, body
-    for body in ({}, {"input": "Hi.", "data": {}}):
+        assert (r.status_code, r.json()) == (status, {"detail": sentence}), body
+    for body, status, sentence in (
+        ({}, 422, BAD_INPUT),
+        ({"input": "Hi.", "data": {}}, 400, UNKNOWN_FIELD),
+        ("Hi.", 422, routes_use.BAD_DELEGATE),
+    ):
         r = await client.post("/v1/delegate", json=body, headers=h)
-        assert r.status_code in (400, 422) and set(r.json()) == {"detail"}, body
+        assert (r.status_code, r.json()) == (status, {"detail": sentence}), body
     events = [(e.call, e.outcome, e.status) for e in await _events(app, token.id)]
     assert events[0] == ("ask_delegate", "done", 202)
     assert ("reply", "done", 202) in events
@@ -278,3 +293,43 @@ async def test_without_use_an_employee_task_is_not_found(running, client):
     assert (await _task(app, task_id)).status != "cancelled"
     opened.set()
     await _until(app, task_id, "succeeded")
+
+
+async def _tasks(app, token_id: str) -> int:
+    from sqlalchemy import func, select
+
+    async with app.state.sessionmaker() as db:
+        return await db.scalar(
+            select(func.count()).select_from(EmployeeTask).where(EmployeeTask.token_id == token_id)
+        )
+
+
+async def _wait_for_reply(app, task_id: str) -> None:
+    """An ended employee task left asking a question, as `_sync` stores one."""
+    from zerolag.assistant import runtime as jobs
+
+    question = jobs.seal({"text": "Which month should I use?"}, app.state.settings)
+    await _set(app, EmployeeTask, task_id, question_json=question)
+
+
+async def test_without_use_a_reply_to_an_employee_task_is_not_found(running, client):
+    """`reply` needs only `delegate`: it must not reach an employee's task without `use`."""
+    app = running
+    owner, _ = await _owner(app)
+    await _employee(app, owner, _named("Sales helper"))
+    token, plain = await _token(app, owner, delegate=True)
+    Script(app, [FINAL])
+    started = await client.post(
+        "/v1/employees/Sales%20helper/tasks", json={"input": "Sort."}, headers=_auth(plain)
+    )
+    task_id = started.json()["task_id"]
+    await _poll(client, plain, task_id, "succeeded")
+    await _wait_for_reply(app, task_id)
+    await _set(app, PersonalToken, token.id, permissions=["delegate"])
+    r = await client.post(
+        f"/v1/tasks/{task_id}/reply", json={"answer": "March."}, headers=_auth(plain)
+    )
+    assert (r.status_code, r.json()) == (404, {"detail": NO_TASK})
+    assert await _tasks(app, token.id) == 1  # no task for the employee was made
+    events = [(e.call, e.outcome, e.status) for e in await _events(app, token.id)]
+    assert events[-1] == ("reply", "refused", 404)

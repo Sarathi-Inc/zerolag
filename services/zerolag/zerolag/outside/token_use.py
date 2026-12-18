@@ -128,5 +128,9 @@ async def ask_delegate(app: FastAPI, token: PersonalToken, input: Any) -> Starte
 
 
 async def reply(app: FastAPI, token: PersonalToken, task_id: str, answer: Any) -> Started:
+    """Answer the question a task this token started ended with. Without `use` only its
+    Delegate tasks: an employee's task is not found, as for `get_task` (`reply` needs only
+    `delegate`)."""
+    await _own_task(app, token, task_id)
     task = await ot.reply(app, token, task_id, answer)
     return Started(task_id=task.id, status=task.status)

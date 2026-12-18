@@ -33,7 +33,7 @@ from test_public_api_agents import _version
 from zerolag.employees.models import Employee
 from zerolag.outside import keys, tokens
 from zerolag.outside.intake import TOO_FAST_TOKEN
-from zerolag.outside.models import PersonalToken, TokenEvent
+from zerolag.outside.models import EmployeeTask, PersonalToken, TokenEvent
 
 BAD_TOKEN = "That token isn't valid."
 NOT_FOUND = "That AI employee wasn't found."
@@ -595,6 +595,42 @@ async def test_a_token_without_use_cant_see_its_employee_task(running):
     assert (await _task(app, task_id)).status != "cancelled"  # never reached
     opened.set()
     await _until(app, task_id, "succeeded")
+
+
+async def _wait_for_reply(app, task_id: str) -> None:
+    """An ended employee task left asking a question, as `_sync` stores one."""
+    from zerolag.assistant import runtime as jobs
+
+    question = jobs.seal({"text": "Which month should I use?"}, app.state.settings)
+    await _set(app, EmployeeTask, task_id, question_json=question)
+
+
+async def test_without_use_a_reply_to_an_employee_task_is_not_found(running):
+    """`reply` needs only `delegate`: it must not reach an employee's task without `use`."""
+    from sqlalchemy import func, select
+
+    app = running
+    owner, _ = await _owner(app)
+    await _employee(app, owner, _named("Sales helper"))
+    token, plain = await _token(app, owner, delegate=True)
+    Script(app, [FINAL])
+    async with session(app, plain) as mcp:
+        started = await mcp.call_tool(
+            "ask_employee", {"employee": "Sales helper", "input": "Sort the leads."}
+        )
+        assert not started.is_error, started.content
+        task_id = started.structured_content["task_id"]
+        await _until_view(mcp, task_id, "succeeded")
+    await _wait_for_reply(app, task_id)
+    await _set(app, PersonalToken, token.id, permissions=["delegate"])
+    async with session(app, plain) as mcp:
+        r = await mcp.call_tool("reply", {"task_id": task_id, "answer": "March."})
+        assert _error(r).endswith(": " + NO_TASK)
+    async with app.state.sessionmaker() as db:
+        made = await db.scalar(
+            select(func.count()).select_from(EmployeeTask).where(EmployeeTask.token_id == token.id)
+        )
+    assert made == 1  # no task for the employee was made
 
 
 async def test_a_disabled_owners_token_is_401_on_mcp(running, client):
