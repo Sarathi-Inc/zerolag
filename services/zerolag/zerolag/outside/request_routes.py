@@ -26,6 +26,8 @@ async def signed_in_only(request: Request) -> None:
         raise HTTPException(status_code=403, detail=SESSION_ONLY)
 
 
+OPEN = ("pending", "approving")
+
 router = APIRouter(
     prefix="/api/token-requests",
     tags=["outside"],
@@ -40,7 +42,7 @@ class Decision(BaseModel):
 
 @router.get("")
 async def list_requests(
-    db: Db, owner: Owner, status: Literal["pending", "all"] = "pending"
+    db: Db, owner: Owner, status: Literal["pending", "open", "all"] = "pending"
 ) -> dict[str, Any]:
     """Newest first: the pending ones, or the latest 100 of any status. Each shows its
     token's name, whether it is out of date, and the fields it changes (when its kind says)."""
@@ -48,6 +50,8 @@ async def list_requests(
     stmt = select(TokenRequest).where(TokenRequest.owner_id == owner.id)
     if status == "pending":
         stmt = stmt.where(TokenRequest.status == "pending")
+    elif status == "open":  # still waiting or being approved: what the Studio polls
+        stmt = stmt.where(TokenRequest.status.in_(("pending", "approving")))
     rows = list(
         await db.scalars(
             stmt.order_by(TokenRequest.created_at.desc(), TokenRequest.id.desc()).limit(LIMIT)
@@ -69,7 +73,8 @@ async def list_requests(
                 **requests.request_view(r, names.get(r.project_id)),
                 "token": tokens.get(r.token_id) if r.token_id else None,
                 "stale": r.status == "stale" or (pending and await requests.is_stale(db, r)),
-                "changes": await requests.changes(db, r),
+                # only requests still open get the checks: decided rows are history
+                "changes": await requests.changes(db, r) if r.status in OPEN else None,
             }
         )
     return {"requests": out}

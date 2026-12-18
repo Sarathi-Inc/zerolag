@@ -225,6 +225,12 @@ describe("outside Delegate threads", () => {
 });
 
 describe("build and risky confirmation", () => {
+  it("sends confirm_risky false once unchecked", async () => {
+    const { tokenBody } = await import("@/lib/personal-tokens");
+    const f = { name: " A ", permissions: ["build" as const], all: true, chosen: [], cap: "5", expiry: "30" as const, date: "" };
+    expect(tokenBody({ ...f, confirmRisky: false })).toMatchObject({ name: "A", confirm_risky: false, all_agents: true, daily_cap_usd: "5.00" });
+    expect(tokenBody({ ...f, confirmRisky: true }).confirm_risky).toBe(true);
+  });
   it("offers build and a confirmation checkbox that is on by default", () => {
     expect(OFFERED_PERMISSIONS.map((o) => o.value)).toContain("build");
     const out = renderToStaticMarkup(createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {} }));

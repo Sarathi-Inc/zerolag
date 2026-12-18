@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 vi.mock("sonner", () => ({ toast: () => {} }));
 
 import { TokenRequestsView } from "@/components/studio/approvals/token-requests";
-import { decideTokenRequest, listOpenTokenRequests, listTokenRequests, type TokenRequest } from "@/lib/token-requests";
+import { createPoller, decideTokenRequest, listOpenTokenRequests, listTokenRequests, pollDelay, type TokenRequest } from "@/lib/token-requests";
 import { Message } from "@/components/studio/message";
 
 const req = (over: Partial<TokenRequest> = {}): TokenRequest => ({
@@ -25,7 +25,10 @@ const req = (over: Partial<TokenRequest> = {}): TokenRequest => ({
   ...over,
 });
 const view = (requests: TokenRequest[]) =>
-  renderToStaticMarkup(createElement(TokenRequestsView, { requests, busy: null, onDecide: () => {} }));
+  renderToStaticMarkup(createElement(TokenRequestsView, { requests, busy: new Set<string>(), onDecide: () => {} }));
+
+const view2 = (requests: TokenRequest[], busy: ReadonlySet<string>) =>
+  renderToStaticMarkup(createElement(TokenRequestsView, { requests, busy, onDecide: () => {} }));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -68,13 +71,19 @@ describe("client", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({ approve: true });
   });
-  it("lists by status, and the open list keeps pending and approving", async () => {
-    const rows = [req(), req({ id: "r2", status: "approving" }), req({ id: "r3", status: "declined" })];
-    const fn = vi.fn(async () => new Response(JSON.stringify({ requests: rows }), { status: 200 }));
+  it("lists by status, and the open list asks for status=open", async () => {
+    const fn = vi.fn(async () => new Response(JSON.stringify({ requests: [req()] }), { status: 200 }));
     vi.stubGlobal("fetch", fn);
-    expect((await listTokenRequests("all")).length).toBe(3);
+    expect((await listTokenRequests("all")).length).toBe(1);
     expect((fn.mock.calls[0] as unknown as [string])[0]).toBe("/api/token-requests?status=all");
-    expect((await listOpenTokenRequests()).map((r) => r.id)).toEqual(["r1", "r2"]);
+    await listOpenTokenRequests();
+    expect((fn.mock.calls[1] as unknown as [string])[0]).toBe("/api/token-requests?status=open");
+  });
+  it("a card busy on its own: deciding B leaves A's busy state alone", () => {
+    const busy = new Set(["r2"]);
+    const h = view2([req(), req({ id: "r2" })], busy);
+    // only r2's two buttons are disabled
+    expect(h.match(/disabled=""/g)?.length).toBe(2);
   });
 });
 
@@ -83,5 +92,56 @@ describe("a message from outside", () => {
     const h = renderToStaticMarkup(createElement(Message, { role: "user", via: "From outside · Claude Code" } as React.ComponentProps<typeof Message>, "Hi"));
     expect(h).toContain("From outside · Claude Code");
     expect(h).not.toContain("From From");
+  });
+});
+
+describe("poll cadence", () => {
+  const rig = (over: { hidden?: () => boolean; load?: () => Promise<TokenRequest[]> } = {}) => {
+    const timers: { fn: () => void; ms: number }[] = [];
+    const lists: TokenRequest[][] = [];
+    const load = vi.fn(over.load ?? (async () => [req()]));
+    const p = createPoller({
+      load,
+      onList: (l) => lists.push(l),
+      isHidden: over.hidden ?? (() => false),
+      schedule: (fn, ms) => {
+        timers.push({ fn, ms });
+        return timers.length;
+      },
+      cancel: () => {},
+    });
+    return { p, timers, lists, load };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("is 3 s while something is open and 30 s when nothing is", () => {
+    expect(pollDelay(2)).toBe(3000);
+    expect(pollDelay(0)).toBe(30_000);
+  });
+  it("schedules the next ask only after the last finished, backing off when empty", async () => {
+    let n = 0;
+    const { p, timers } = rig({ load: async () => (n++ === 0 ? [req()] : []) });
+    p.start();
+    await settle();
+    expect(timers.map((t) => t.ms)).toEqual([3000]);
+    timers[0].fn();
+    await settle();
+    expect(timers.map((t) => t.ms)).toEqual([3000, 30_000]);
+  });
+  it("a hidden page doesn't ask", async () => {
+    const { p, load, timers } = rig({ hidden: () => true });
+    p.start();
+    await settle();
+    expect(load).not.toHaveBeenCalled();
+    expect(timers.length).toBe(1);
+  });
+  it("drops an answer that started before a decision finished", async () => {
+    let release: (l: TokenRequest[]) => void = () => {};
+    const { p, lists } = rig({ load: () => new Promise((r) => (release = r)) });
+    p.start();
+    p.bump();
+    release([req()]);
+    await settle();
+    expect(lists).toEqual([]);
   });
 });

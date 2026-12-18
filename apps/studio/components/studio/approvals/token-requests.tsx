@@ -1,18 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/delegate";
 import {
   REQUEST_STATUS_WORDS,
+  createPoller,
   decideTokenRequest,
   isOpenRequest,
   listOpenTokenRequests,
   type TokenRequest,
 } from "@/lib/token-requests";
 import { Button } from "@/components/ui/button";
-
-const POLL_MS = 3000;
 
 /** The cards, presentation only: nothing at all when no request is open. */
 export function TokenRequestsView({
@@ -22,7 +21,7 @@ export function TokenRequestsView({
   error,
 }: {
   requests: TokenRequest[];
-  busy: string | null;
+  busy: ReadonlySet<string>;
   onDecide: (id: string, approve: boolean) => void;
   error?: string | null;
 }) {
@@ -70,11 +69,11 @@ export function TokenRequestsView({
             {r.status === "pending" ? (
               <div className="flex gap-2">
                 {r.stale ? null : (
-                  <Button size="sm" disabled={busy === r.id} onClick={() => onDecide(r.id, true)}>
+                  <Button size="sm" disabled={busy.has(r.id)} onClick={() => onDecide(r.id, true)}>
                     Approve
                   </Button>
                 )}
-                <Button variant="secondary" size="sm" disabled={busy === r.id} onClick={() => onDecide(r.id, false)}>
+                <Button variant="secondary" size="sm" disabled={busy.has(r.id)} onClick={() => onDecide(r.id, false)}>
                   Decline
                 </Button>
               </div>
@@ -86,39 +85,55 @@ export function TokenRequestsView({
   );
 }
 
-/** Loads the open requests, keeps them fresh, and answers them. After a decision the card shows
- *  its result or error sentence until the next refresh drops it. */
+/** Loads the open requests, keeps them fresh (gently: see `createPoller`), and answers them.
+ *  After a decision the card shows its result or error sentence. */
 export function TokenRequests() {
   const [requests, setRequests] = useState<TokenRequest[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [decided, setDecided] = useState<TokenRequest[]>([]);
+  const poller = useRef<ReturnType<typeof createPoller> | null>(null);
+  const shown = useRef<TokenRequest[]>([]);
+  useEffect(() => {
+    shown.current = requests;
+  });
 
   useEffect(() => {
-    let live = true;
-    const load = () =>
-      listOpenTokenRequests().then(
-        (l) => live && setRequests(l),
-        () => {},
-      );
-    void load();
-    const t = setInterval(load, POLL_MS);
+    const p = createPoller({
+      load: listOpenTokenRequests,
+      onList: setRequests,
+      isHidden: () => document.hidden,
+    });
+    poller.current = p;
+    p.start();
+    const onVisible = () => p.wake();
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
-      live = false;
-      clearInterval(t);
+      p.stop();
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 
   const decide = (id: string, approve: boolean) => {
-    setBusy(id);
+    const card = shown.current.find((x) => x.id === id);
+    setBusy((b) => new Set(b).add(id));
     setError(null);
+    poller.current?.bump();
     decideTokenRequest(id, approve)
       .then((r) => {
+        poller.current?.bump();
         setRequests((l) => l.filter((x) => x.id !== id));
-        setDecided((d) => [r, ...d.filter((x) => x.id !== id)]);
+        // the answer leaves out the token and the agent's name: keep the card's
+        setDecided((d) => [{ ...r, token: card?.token ?? r.token, agent: card?.agent ?? r.agent }, ...d.filter((x) => x.id !== id)]);
       })
       .catch((e) => setError(errorMessage(e, "Couldn't send your answer — try again.")))
-      .finally(() => setBusy(null));
+      .finally(() =>
+        setBusy((b) => {
+          const n = new Set(b);
+          n.delete(id);
+          return n;
+        }),
+      );
   };
 
   return (
@@ -128,8 +143,8 @@ export function TokenRequests() {
         <ul aria-label="Just answered" className="flex flex-col gap-2">
           {decided.map((r) => (
             <li key={r.id} className="rounded-card border border-border bg-surface px-4 py-3 text-[13px]">
-              <span className="font-medium text-text">{r.token ?? "An AI tool"}</span> · {r.summary} ·{" "}
-              {REQUEST_STATUS_WORDS[r.status] ?? r.status}
+              <span className="font-medium text-text">{r.token ?? "An AI tool"}</span> · {r.summary}
+              {r.agent?.name ? ` · ${r.agent.name}` : ""} · {REQUEST_STATUS_WORDS[r.status] ?? r.status}
               {r.error ? <span className="block text-danger">{r.error}</span> : null}
             </li>
           ))}

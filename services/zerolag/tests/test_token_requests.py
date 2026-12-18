@@ -205,6 +205,28 @@ async def test_expires_after_seven_days(app, rec):
     await c.aclose()
 
 
+async def test_open_lists_pending_and_approving_and_decided_rows_skip_the_hooks(app, rec):
+    c, _oid, pid, token, _plain = await _world(app)
+    rec.changes = ["instructions"]
+    pending = await _request(app, token, pid)
+    approving = await _request(app, token, pid)
+    declined = await _request(app, token, pid)
+    async with app.state.sessionmaker() as db:
+        (await db.get(TokenRequest, approving)).status = "approving"
+        (await db.get(TokenRequest, declined)).status = "declined"
+        await db.commit()
+    rec.stale_seen.clear()
+    listed = (await c.get(f"{URL}?status=open")).json()["requests"]
+    assert {x["id"] for x in listed} == {pending, approving}
+    assert len(rec.stale_seen) == 1  # only the pending row is checked for staleness
+    rec.stale_seen.clear()
+    every = {x["id"]: x for x in (await c.get(f"{URL}?status=all")).json()["requests"]}
+    assert len(rec.stale_seen) == 1
+    assert every[declined]["changes"] is None and every[declined]["stale"] is False
+    assert every[pending]["changes"] == ["instructions"]
+    await c.aclose()
+
+
 async def test_expired_at_decision_time(app, rec):
     c, oid, pid, token, _plain = await _world(app)
     rid = await _request(app, token, pid, age=timedelta(days=8))

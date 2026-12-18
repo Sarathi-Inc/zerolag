@@ -21,7 +21,6 @@ import {
   curlExample,
   createPersonalToken,
   dateBounds,
-  expiryFields,
   expiryWords,
   listPersonalTokens,
   listTokenEvents,
@@ -30,6 +29,7 @@ import {
   reachWords,
   revokePersonalToken,
   sortTokens,
+  tokenBody,
   type Permission,
   type PersonalToken,
   type TokenEvent,
@@ -206,15 +206,7 @@ export function CreateTokenForm({ agents, busy, onCreate, ownerCap = null }: Cre
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready || busy) return;
-        onCreate({
-          name: name.trim(),
-          permissions,
-          all_agents: reach && all,
-          project_ids: reach && !all ? chosen : [],
-          daily_cap_usd: Number(cap).toFixed(2),
-          confirm_risky: confirmRisky,
-          ...expiryFields(expiry, date),
-        });
+        onCreate(tokenBody({ name, permissions, all, chosen, cap, expiry, date, confirmRisky }));
       }}
     >
       <Input

@@ -183,3 +183,26 @@ export function dateBounds(now: Date = new Date()): { min: string; max: string }
   const day = (n: number) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + n)).toISOString().slice(0, 10);
   return { min: day(1), max: day(364) };
 }
+
+/** The create form's fields as the API's body. */
+export function tokenBody(f: {
+  name: string;
+  permissions: Permission[];
+  all: boolean;
+  chosen: string[];
+  cap: string;
+  expiry: "30" | "90" | "date";
+  date: string;
+  confirmRisky: boolean;
+}): NewPersonalToken {
+  const reach = needsReach(f.permissions);
+  return {
+    name: f.name.trim(),
+    permissions: f.permissions,
+    all_agents: reach && f.all,
+    project_ids: reach && !f.all ? f.chosen : [],
+    daily_cap_usd: Number(f.cap).toFixed(2),
+    confirm_risky: f.confirmRisky,
+    ...expiryFields(f.expiry, f.date),
+  };
+}
