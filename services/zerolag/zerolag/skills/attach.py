@@ -1,0 +1,111 @@
+"""Setting an agent's skills from the Studio: a new plan version with the pinned skills, put
+live the way the owner approving a plan change does it (no builder model call).
+
+A built chat, io or task agent re-renders its stored slots as a new build beside the live
+version; an AI employee moves to the new plan version."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.builder.change import is_built_agent, waiting_change
+from zerolag.builder.loop import turn_running
+from zerolag.builder.models import PrdVersion, Project
+from zerolag.builder.prd import Prd, PrdView, SkillRef
+from zerolag.builder.tools import _skill_refusal, _store_plan, is_employee, latest_version
+from zerolag.employees.identity import activate
+from zerolag.generate import build as build_mod
+from zerolag.generate import templates
+from zerolag.versions.store import current_build
+
+BUSY = "Zerolag is working on this agent right now. Try again in a moment."
+NOT_BUILT = "Skills can be set once the agent is built. Approve its plan first."
+CHANGE_WAITING = "A change to this agent is waiting for approval. Approve or discard it first."
+TEAM_LEAD = "A team lead's skills are changed in its chat."
+NO_PACKAGE = "This agent has no stored build to update. Rebuild it first."
+
+
+class AttachError(Exception):
+    """The skills can't be set. `status` is the HTTP status; `str(exc)` a plain sentence."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+async def _stored_slots(db: AsyncSession, project_id: str) -> dict[str, str]:
+    build = await current_build(db, project_id) or await build_mod.latest_build(db, project_id)
+    if build is None:
+        raise AttachError(409, NO_PACKAGE)
+    files = await build_mod._stored_files(db, build.id, *templates.SLOT_PATHS)
+    if len(files) != len(templates.SLOT_PATHS):
+        raise AttachError(409, NO_PACKAGE)
+    return {p: files[p] for p in templates.SLOT_PATHS}
+
+
+async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: list[SkillRef]) -> int:
+    """Store a new plan version whose skills are `refs` and put it live. Returns the new plan
+    version. Raises `AttachError` with a plain sentence."""
+    if turn_running(project.id) or build_mod.build_running(project.id):
+        raise AttachError(409, BUSY)
+    employee = await is_employee(db, project.id)
+    built = await is_built_agent(db, project)
+    if not (built or (employee and project.status == "ready")):
+        raise AttachError(409, NOT_BUILT)
+    latest = await latest_version(db, project.id)
+    if latest is None:
+        raise AttachError(409, NOT_BUILT)
+    if await waiting_change(db, project.id) is not None:
+        raise AttachError(409, CHANGE_WAITING)
+    if latest.data.get("team") is not None:
+        raise AttachError(409, TEAM_LEAD)
+
+    view = PrdView.model_validate(latest.data)
+    try:
+        prd = Prd.model_validate(
+            {
+                **view.model_dump(by_alias=True, include=set(Prd.model_fields)),
+                "skills": [r.model_dump() for r in refs],
+            }
+        )
+    except ValueError:
+        raise AttachError(422, "You can attach at most 20 skills to an agent, once each.") from None
+    refused = await _skill_refusal(db, project, prd, latest.data)
+    if refused is not None:
+        raise AttachError(422, refused.result)
+    slots = None if employee else await _stored_slots(db, project.id)
+    version = await _store_plan(db, project, prd, latest, app, False)
+    await db.flush()
+    row = await latest_version(db, project.id)
+    assert row is not None and row.version == version
+    row.approved_at = datetime.now(UTC)
+
+    if employee:
+        await _activate(app, db, project, row)
+    else:
+        try:  # sets the build, commits, then builds in the background (the live version stays)
+            await build_mod.start_build(
+                app, db, project, version, slots, actor="owner", keep_status=True
+            )
+        except build_mod.BuildConflict as exc:
+            await db.rollback()
+            raise AttachError(409, str(exc)) from None
+    return version
+
+
+async def _activate(app: Any, db: AsyncSession, project: Project, row: PrdVersion) -> None:
+    from zerolag.versions.store import current_version
+
+    before = await current_version(db, project.id)
+    await activate(db, project, row.version, actor="owner")
+    after = await current_version(db, project.id)
+    project.status = "ready"
+    await db.commit()
+    if before is not None and after is not None and after.id != before.id:
+        await build_mod.close_proposals(app, project.id)
+    if after is not None and (before is None or after.id != before.id):
+        from zerolag.autonomy import pools  # pools run agents, which import this module
+
+        pools.after_plan_version(app, project.id, project.owner_id)

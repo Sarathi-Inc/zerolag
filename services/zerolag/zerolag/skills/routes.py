@@ -15,9 +15,11 @@ from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant.routes import session_only
 from zerolag.builder.models import PrdVersion, Project
+from zerolag.builder.prd import SkillRef
 from zerolag.http import require_json
 from zerolag.outside.models import PersonalToken
-from zerolag.skills import library, manage
+from zerolag.sharing.access import AgentAccess, owner_only_access
+from zerolag.skills import attach, library, manage
 from zerolag.skills.format import ParsedSkill, SkillError
 from zerolag.skills.manage import (
     NO_FILE,
@@ -398,3 +400,27 @@ async def delete_skill(name: str, db: Db, owner: Owner) -> dict[str, bool]:
         raise _refuse(exc, 409) from None
     await db.commit()
     return {"ok": True}
+
+
+agent_router = APIRouter(
+    prefix="/api/agents/{project_id}", tags=["skills"], dependencies=[Depends(session_only)]
+)
+
+
+@agent_router.put("/skills", dependencies=[Json])
+async def set_agent_skills(
+    refs: list[SkillRef],
+    request: Request,
+    access: Annotated[AgentAccess, Depends(owner_only_access)],
+) -> dict[str, int]:
+    """Set the agent's skills (name and pinned version each): a new plan version, put live
+    the way approving a plan change does. The owner only."""
+    db = access.scope.db
+    await db.refresh(access.project, with_for_update=True)
+    try:
+        version = await attach.set_skills(request.app, db, access.project, refs)
+    except attach.AttachError as exc:
+        await db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+    await db.commit()
+    return {"version": version}

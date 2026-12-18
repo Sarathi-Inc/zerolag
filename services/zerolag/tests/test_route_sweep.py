@@ -499,6 +499,8 @@ MULTIPART = {
 
 def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
+    if path.endswith("/skills") and method == "PUT":
+        return {"json": []}
     if path.startswith("/api/skills/"):
         if path.endswith("/copy"):
             return {"json": {"new_name": "mine"}}
@@ -696,6 +698,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/memory/{memory_id}/approve"): _create_memory,
     ("POST", "/api/memory/{memory_id}/reject"): _create_memory,
     ("POST", "/api/notices/{notice_id}/read"): _create_notice,
+    ("PUT", "/api/agents/{project_id}/skills"): _create_project,
     ("GET", "/api/skills/{name}"): _create_skill,
     ("GET", "/api/skills/{name}/versions/{version}"): _create_skill,
     ("PUT", "/api/skills/{name}"): _create_skill,

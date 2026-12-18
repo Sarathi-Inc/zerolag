@@ -68,6 +68,7 @@ from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
 from zerolag.sharing.routes import router as sharing_router
 from zerolag.skills import library as skills_library
+from zerolag.skills.routes import agent_router as skills_agent_router
 from zerolag.skills.routes import router as skills_router
 from zerolag.teams.build import recover_team_builds
 from zerolag.teams.routes import router as teams_router
@@ -318,6 +319,7 @@ def create_app(
     app.include_router(token_requests_router)
     app.include_router(memory_router)
     app.include_router(skills_router)
+    app.include_router(skills_agent_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
