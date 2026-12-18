@@ -7,6 +7,7 @@ from zerolag.public_api import (  # noqa: F401  (register their calls)
     routes_build,
     routes_meta,
     routes_requests,
+    routes_try,
 )
 from zerolag.public_api.core import catch_all_router, on_invalid, router
 

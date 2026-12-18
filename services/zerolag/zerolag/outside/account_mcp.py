@@ -47,6 +47,7 @@ from zerolag.public_api import routes_agents as v1_agents
 from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_meta as v1_meta
 from zerolag.public_api import routes_requests as v1_requests
+from zerolag.public_api import routes_try as v1_try
 from zerolag.public_api.core import (
     ANY,
     FAILED,
@@ -94,6 +95,19 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "send_builder_message": "build",
     "get_turn": "build",
     "approve_plan": "build",
+    **dict.fromkeys(
+        (
+            "add_test",
+            "edit_test",
+            "run_tests",
+            "get_test_run",
+            "give_feedback",
+            "start_preview",
+            "preview_run",
+            "preview_chat",
+        ),
+        "build",
+    ),
     "whoami": ANY,
     "list_requests": ANY,
     "get_request": ANY,
@@ -541,6 +555,91 @@ def _build_tools(server: MCPServer, app: FastAPI) -> None:
     async def approve_plan(agent_id: str, model_tier: str | None = None) -> dict[str, Any]:
         view = v1_build.approve_plan_view
         return await _view(app, "approve_plan", view, agent_id, model_tier)
+
+    _try_tools(server, app)
+
+
+def _try_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` try calls: saved tests, feedback and the test session (they need `build`)."""
+
+    @server.tool(
+        description=(
+            "Add a saved test to a chat, io or AI employee agent. `case` is a JSON object: "
+            "`input`, `checks` (kind contains, not_contains, max_words or judge) and `example`. "
+            "Returns the test's id. " + AGENT_ID
+        )
+    )
+    async def add_test(agent_id: str, case: dict[str, Any]) -> dict[str, Any]:
+        return await _view(app, "add_test", v1_try.add_test_view, agent_id, case)
+
+    @server.tool(description="Replace a saved test's case. Returns its id. " + AGENT_ID)
+    async def edit_test(agent_id: str, test_id: str, case: dict[str, Any]) -> dict[str, Any]:
+        return await _view(app, "edit_test", v1_try.edit_test_view, agent_id, test_id, case)
+
+    @server.tool(
+        description=(
+            "Run the agent's saved tests in the background. `version` defaults to the current "
+            "one. Returns the run's id to poll with get_test_run. " + AGENT_ID
+        )
+    )
+    async def run_tests(agent_id: str, version: int | None = None) -> dict[str, Any]:
+        return await _view(app, "run_tests", v1_try.run_tests_view, agent_id, version)
+
+    @server.tool(
+        description=(
+            "A test run: its status, how many cases passed and failed, and each case's output. "
+            + AGENT_ID + UNTRUSTED
+        )
+    )  # fmt: skip
+    async def get_test_run(agent_id: str, run_id: str) -> dict[str, Any]:
+        return await _view(app, "get_test_run", v1_try.get_test_run_view, agent_id, run_id)
+
+    @server.tool(
+        description=(
+            "Rate a run of the agent's: `rating` is up or down, with an optional `correction` "
+            "(what it should have said). `origin` is test or activity for an agent (default "
+            "test), chat or routine for an AI employee (default chat). " + AGENT_ID
+        )
+    )
+    async def give_feedback(
+        agent_id: str,
+        run_id: str,
+        rating: str,
+        correction: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
+        view = v1_try.give_feedback_view
+        return await _view(app, "give_feedback", view, agent_id, run_id, rating, correction, origin)
+
+    @server.tool(
+        description=(
+            "Start the agent's test session (a built agent only). Returns its status and when "
+            "it expires. " + AGENT_ID
+        )
+    )
+    async def start_preview(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "start_preview", v1_try.start_preview_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Run an io agent once in its test session with `input` text. " + AGENT_ID + UNTRUSTED
+        )
+    )
+    async def preview_run(agent_id: str, input: str) -> dict[str, Any]:
+        return await _view(app, "preview_run", v1_try.preview_run_view, agent_id, input)
+
+    @server.tool(
+        description=(
+            "Send a chat agent a message in its test session. Without `conversation_id` a new "
+            "conversation starts; the answer carries its id to continue with. "
+            + AGENT_ID + UNTRUSTED
+        )
+    )  # fmt: skip
+    async def preview_chat(
+        agent_id: str, message: str, conversation_id: str | None = None
+    ) -> dict[str, Any]:
+        view = v1_try.preview_chat_view
+        return await _view(app, "preview_chat", view, agent_id, message, conversation_id)
 
 
 def route(server: MCPServer) -> Route:
