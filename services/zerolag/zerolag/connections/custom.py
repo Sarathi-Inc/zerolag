@@ -65,6 +65,21 @@ def custom_app_slug(label: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "app"
 
 
+def check_address(url: str) -> None:
+    """Raises CustomError unless `url` could be public: no key in it, a web scheme, a usual
+    port, and no private literal or local name (the name itself is resolved on each call)."""
+    try:
+        if httpx.URL(url).userinfo:
+            raise CustomError(MSG_USERINFO)
+        _check_url(url)
+    except httpx.InvalidURL:
+        raise CustomError("That isn't a valid web address.") from None
+    except NotPublic:
+        raise CustomError(NOT_PUBLIC) from None
+    except FetchFailed as exc:
+        raise CustomError(str(exc)) from None
+
+
 def build_connection(
     owner_id: str,
     kind: str,
@@ -80,16 +95,7 @@ def build_connection(
     url = config.get("base_url" if kind == "http" else "url")
     if not isinstance(url, str):
         raise CustomError(MSG_BAD_CONFIG)
-    try:
-        if httpx.URL(url).userinfo:
-            raise CustomError(MSG_USERINFO)
-        _check_url(url)
-    except httpx.InvalidURL:
-        raise CustomError("That isn't a valid web address.") from None
-    except NotPublic:
-        raise CustomError(NOT_PUBLIC) from None
-    except FetchFailed as exc:
-        raise CustomError(str(exc)) from None
+    check_address(url)
     if kind == "http":
         header = config.get("auth_header", "Authorization")
         prefix = config.get("auth_prefix", "Bearer ")

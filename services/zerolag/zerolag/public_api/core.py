@@ -62,11 +62,12 @@ CALLS: dict[tuple[str, str], Call] = {}
 class Requested(Exception):
     """Raised by a handler whose call became a confirmation request (`requests.create` on the
     call's own session): `_run` commits it with the event (outcome `requested`) and answers
-    202 `{"request": …}`."""
+    202 `{"request": …}`, with `extra`'s fields beside it (such as a `link`)."""
 
-    def __init__(self, request: TokenRequest) -> None:
+    def __init__(self, request: TokenRequest, extra: dict[str, Any] | None = None) -> None:
         super().__init__(request.id)
         self.request = request
+        self.extra = dict(extra or {})
 
 
 @dataclass(frozen=True)
@@ -161,7 +162,7 @@ async def _run(
             from zerolag.public_api import requests  # import cycle
 
             setattr(request.state, STATE_PROJECT, asked.request.project_id)
-            body = {"request": await requests.view(db, asked.request)}
+            body = {"request": await requests.view(db, asked.request), **asked.extra}
             answer = JSONResponse(
                 jsonable_encoder(body), status_code=202, headers=routes._headers()
             )

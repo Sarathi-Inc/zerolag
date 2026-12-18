@@ -5,7 +5,7 @@ refused, so a token can never answer a request. Another owner's request is "not 
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
@@ -38,6 +38,8 @@ Owner = Annotated[User, Depends(current_user)]
 
 class Decision(BaseModel):
     approve: bool
+    # a connection request: the owner's connection that completes it
+    connection_id: str | None = Field(default=None, max_length=100)
 
 
 @router.get("")
@@ -85,7 +87,8 @@ async def decide(
     request_id: str, body: Decision, request: Request, db: Db, owner: Owner
 ) -> dict[str, Any]:
     try:
-        r = await requests.decide(request.app, owner, request_id, body.approve)
+        answer = {} if body.connection_id is None else {"connection_id": body.connection_id}
+        r = await requests.decide(request.app, owner, request_id, body.approve, answer)
     except OutsideRefused as e:
         raise HTTPException(status_code=e.status, detail=e.sentence) from None
     return await requests.view(db, r)

@@ -3,8 +3,8 @@ personal token. With `use`: `list_employees`, `ask_employee`; with `delegate`: `
 and `reply`; with either: `get_task` (a task this token started) and `cancel_task` (without
 `use`, only its Delegate tasks); with `read`: the `/v1`
 read calls under their `/v1` names (`list_agents` … `get_deployment`), each answering exactly
-what the `/v1` call does (the same `_view`); with `build` and `deploy`: those calls, the same
-way; and `whoami` (`/v1/me`) for any live token.
+what the `/v1` call does (the same `_view`); with `build`, `deploy` and `admin`: those calls,
+the same way; and `whoami` (`/v1/me`) for any live token.
 Streamable HTTP, stateless, JSON answers, like an employee's own MCP surface
 (`outside/mcp.py`), on the same intake and task views.
 
@@ -44,6 +44,7 @@ from zerolag.outside.models import EmployeeTask, PersonalToken
 from zerolag.outside.permissions import has
 from zerolag.public_api import requests as token_requests
 from zerolag.public_api import routes_activity as v1_activity
+from zerolag.public_api import routes_admin as v1_admin
 from zerolag.public_api import routes_agents as v1_agents
 from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_change as v1_change
@@ -127,6 +128,8 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
         ),
         "deploy",
     ),
+    "request_connection": "admin",
+    "set_autonomy": "admin",
     "whoami": ANY,
     "list_requests": ANY,
     "get_request": ANY,
@@ -237,7 +240,7 @@ async def _view(
                 )
             except Requested as asked:  # as /v1's 202: the request, committed with the event
                 setattr(request.state, STATE_PROJECT, asked.request.project_id)
-                answer = {"request": await token_requests.view(db, asked.request)}
+                answer = {"request": await token_requests.view(db, asked.request), **asked.extra}
                 seen["outcome"] = "requested"
             except HTTPException as exc:
                 sentence = exc.detail if isinstance(exc.detail, str) else FAILED
@@ -395,6 +398,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
     _read_tools(server, app)
     _build_tools(server, app)
     _deploy_tools(server, app)
+    _admin_tools(server, app)
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(
@@ -790,6 +794,43 @@ def _deploy_tools(server: MCPServer, app: FastAPI) -> None:
         view = v1_deploy.request_use_token_view
         args = (agent_id, name, expires_in_days, daily_cap_usd, approve)
         return await _view(app, "request_use_token", view, *args)
+
+
+def _admin_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` admin calls. No tool takes a key: the owner enters keys in Zerolag."""
+    api = app  # `request_connection`'s `app` is the catalogue app's slug
+
+    @server.tool(
+        description=(
+            "Ask to connect an app for the agent: always a request the owner completes in "
+            "Zerolag by connecting it there (open the answer's `link`), so never ask for or "
+            "send a key. Give `app`, a catalogue app's slug (such as \"gmail\"), or for the "
+            "owner's own service `kind` (\"http\" for an API, \"mcp\" for an MCP server), "
+            "`label` and its public `address`. Poll it with get_request; once approved its "
+            "result names the connection. " + AGENT_ID
+        )
+    )  # fmt: skip
+    async def request_connection(
+        agent_id: str,
+        app: str | None = None,
+        kind: str | None = None,
+        label: str | None = None,
+        address: str | None = None,
+    ) -> dict[str, Any]:
+        given = {"app": app, "kind": kind, "label": label, "address": address}
+        body = {k: v for k, v in given.items() if v is not None}
+        view = v1_admin.request_connection_view
+        return await _view(api, "request_connection", view, agent_id, body)
+
+    @server.tool(
+        description=(
+            'Set how the agent improves itself: "earned" (it releases improvements by '
+            'itself once it has earned it), "suggest" (it only suggests them) or "off". '
+            "Earned may become a request the owner answers in Zerolag. " + AGENT_ID
+        )
+    )
+    async def set_autonomy(agent_id: str, mode: str) -> dict[str, Any]:
+        return await _view(app, "set_autonomy", v1_admin.set_autonomy_view, agent_id, mode)
 
 
 def route(server: MCPServer) -> Route:

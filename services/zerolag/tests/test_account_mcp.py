@@ -61,6 +61,7 @@ DEPLOY_TOOLS = [
     *["deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"],
     "request_use_token",
 ]
+ADMIN_TOOLS = ["request_connection", "set_autonomy"]
 ANY_TOOLS = ["whoami", "list_requests", "get_request"]  # every live token
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]
 USE_TOOLS = [*EMPLOYEE_TOOLS, *ANY_TOOLS]  # `use` alone doesn't imply `read`
@@ -504,7 +505,8 @@ def test_tool_permissions_cover_every_tool():
 
     assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS) | set(BUILD_TOOLS) | set(
         DEPLOY_TOOLS
-    )
+    ) | set(ADMIN_TOOLS)
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in ADMIN_TOOLS} == {"admin"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in DEPLOY_TOOLS} == {"deploy"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in BUILD_TOOLS} == {"build"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in READ_TOOLS} == {"read"}

@@ -47,6 +47,7 @@ INTERRUPTED = "This request was interrupted. Ask again."
 EXPIRES_AFTER = timedelta(days=7)
 STUCK_AFTER = timedelta(minutes=15)
 SUMMARY_MAX = 200
+OWNER_ANSWER = "owner_answer"  # the payload key `decide` gives the owner's own choices under
 
 # (app, owner, project, pin, payload) -> result
 Executor = Callable[[FastAPI, User, Project, dict, dict], Awaitable[dict]]
@@ -247,8 +248,13 @@ async def changes(db: AsyncSession, r: TokenRequest) -> list[str] | None:
     return None if project is None else await hook(db, project, _pin(r), _payload(r))
 
 
-async def decide(app: FastAPI, owner: User, request_id: str, approve: bool) -> TokenRequest:
+async def decide(
+    app: FastAPI, owner: User, request_id: str, approve: bool, answer: dict | None = None
+) -> TokenRequest:
     """The owner's answer. Raises `OutsideRefused` (404) for a request that isn't the owner's.
+    `answer` holds what the owner chose beside yes (a connection request's `connection_id`):
+    the executor gets it in the payload as `OWNER_ANSWER`, always the owner's, never the
+    token's.
 
     A request no longer pending (`approving` included) is returned as is. Otherwise, under
     the row's lock: past 7 days it ends `expired`; a no ends `declined`; a yes on an agent
@@ -285,6 +291,9 @@ async def decide(app: FastAPI, owner: User, request_id: str, approve: bool) -> T
         if r.status != "approving":
             return r
         pin, payload, call = _pin(r), _payload(r), r.call
+        payload.pop(OWNER_ANSWER, None)  # only ever the owner's
+        if answer:
+            payload[OWNER_ANSWER] = dict(answer)
     status, result, error = await _execute(app, owner, project, call, pin, payload, r.id)
     async with app.state.sessionmaker() as db:
         await db.execute(

@@ -193,9 +193,22 @@ async def get_autonomy(access: OwnerAgent, request: Request) -> dict[str, Any]:
 async def put_autonomy(
     _user: CurrentUser, _json: Json, access: OwnerAgent, body: AutonomyBody, request: Request
 ) -> dict[str, Any]:
-    """Set the mode. Choosing Earned or Suggest while the agent has never had its tests
-    written starts writing them (when its run slot is free; otherwise the next trigger does).
-    Standing is never set here."""
+    """Set the mode (`set_autonomy`)."""
+    return await set_autonomy(request, access, body)
+
+
+def check_settable(plan: dict[str, Any]) -> None:
+    """Refuses a mode for an agent that can't improve itself (409, a sentence)."""
+    if plan.get("template") == "task":
+        raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
+    if not _available(plan):
+        raise HTTPException(status_code=409, detail=pools.NO_PLAN)
+
+
+async def set_autonomy(request: Request, access: AgentAccess, body: AutonomyBody) -> dict:
+    """Set the mode, as the Studio does (it commits). Choosing Earned or Suggest while the
+    agent has never had its tests written starts writing them (when its run slot is free;
+    otherwise the next trigger does). Standing is never set here. `/v1` calls it too."""
     scope = access.scope
     db = scope.db
     project, plan = await _project(access)
@@ -206,10 +219,7 @@ async def put_autonomy(
         view = await _view(request, scope, project, plan)
         await db.commit()
         return view
-    if plan.get("template") == "task":
-        raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
-    if not _available(plan):
-        raise HTTPException(status_code=409, detail=pools.NO_PLAN)
+    check_settable(plan)
     row = await ensure_row(db, project.id, project.owner_id)
     row.mode = body.mode
     if body.resume:
