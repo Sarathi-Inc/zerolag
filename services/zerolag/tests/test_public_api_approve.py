@@ -6,6 +6,7 @@ confirmation requests the owner answers in Zerolag."""
 
 import asyncio
 import copy
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -16,13 +17,20 @@ from test_memory_jobs import _owner
 from test_outside_routes import _assert_public_headers, _auth
 from test_outside_tasks import running_app, settings
 from test_personal_tokens import _make
+from test_team_build import _call
+from test_team_builder_tools import _new, _team
 
 from zerolag.builder.models import BuilderTurn, PrdVersion, Project
 from zerolag.builder.turns import BUSY
 from zerolag.employees.models import Employee
 from zerolag.generate import build as build_mod
+from zerolag.generate.build import BUILDING_MESSAGE
+from zerolag.generate.models import Build
 from zerolag.outside.models import TokenEvent, TokenRequest
+from zerolag.public_api.requests import OUT_OF_DATE
 from zerolag.public_api.risk import risky_additions
+from zerolag.teams.build import PART_OF_TEAM
+from zerolag.teams.drafts import drafts_of
 
 DECIDE = "/api/token-requests/{}/decision"
 
@@ -84,6 +92,16 @@ def test_all_actions_counts_as_risky():
     # already every action: nothing added, and narrowing adds nothing
     assert risky_additions(latest, latest) == []
     assert risky_additions(latest, narrow) == []
+
+
+def test_app_tools_are_risky():
+    assert risky_additions(None, _plan(tools=["app_run", "apps_list"])) == ["uses connected apps"]
+    assert risky_additions(None, _plan(tools=["app_propose", "browser_task"])) == [
+        "uses connected apps",
+        "the browser",
+    ]
+    assert risky_additions(_plan(tools=["app_run"]), _plan(tools=["app_run"])) == []
+    assert risky_additions(None, _plan(tools=["apps_list", "app_actions"])) == []
 
 
 def test_a_browser_tool_is_risky():
@@ -286,3 +304,135 @@ async def test_approve_plan_over_mcp(running, client):
     async with app.state.sessionmaker() as db:
         row = await db.get(TokenRequest, req["id"])
     assert row.payload_json == {"model_tier": "standard"}
+
+
+async def _add_version(app, pid: str, oid: str, version: int, approved: bool = False, **over):
+    async with app.state.sessionmaker() as db:
+        data = {**copy.deepcopy(PRD), "version": version, **over}
+        db.add(
+            PrdVersion(
+                project_id=pid,
+                owner_id=oid,
+                version=version,
+                data=data,
+                approved_at=datetime.now(UTC) if approved else None,
+            )
+        )
+        await db.commit()
+
+
+async def test_risk_is_measured_from_the_last_approved_version(app, client):
+    _c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    async with app.state.sessionmaker() as db:
+        v1 = await db.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        v1.approved_at = datetime.now(UTC)
+        db.add(Build(project_id=pid, owner_id=oid, prd_version=1, status="ready"))
+        await db.commit()
+    await _add_version(app, pid, oid, 2, tools=["browser_task"])
+    await _add_version(app, pid, oid, 3, tools=["browser_task"])  # keeps it, still unapproved
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_url(pid), headers=_auth(plain))
+    assert r.status_code == 202, r.text
+    assert r.json()["request"]["summary"] == (
+        "Approve plan version 3 of Refund helper: adds the browser"
+    )
+
+
+async def test_a_built_agents_change_adding_the_browser_is_a_request(app, client):
+    c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    async with app.state.sessionmaker() as db:
+        v1 = await db.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        v1.approved_at = datetime.now(UTC)
+        db.add(Build(project_id=pid, owner_id=oid, prd_version=1, status="ready"))
+        await db.commit()
+    await _add_version(app, pid, oid, 2, tools=["browser_task"], changed=["tools"])
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_url(pid), headers=_auth(plain))
+    assert r.status_code == 202, r.text
+    rid = r.json()["request"]["id"]
+    r = await c.post(DECIDE.format(rid), json={"approve": True})
+    assert r.json()["status"] == "approved", r.text
+    assert r.json()["result"] == {"status": "ready"}  # it builds beside the live version
+    async with app.state.sessionmaker() as db:
+        v2 = await db.scalar(
+            select(PrdVersion).where(PrdVersion.project_id == pid, PrdVersion.version == 2)
+        )
+    assert v2.approved_at is not None
+
+
+async def test_a_running_build_is_refused_up_front(app, client):
+    _c, _oid, pid, plain = await _world(app, tools=["browser_task"])
+    async with app.state.sessionmaker() as db:
+        (await db.get(Project, pid)).status = "building"
+        await db.commit()
+    r = await client.post(_url(pid), headers=_auth(plain))
+    assert r.status_code == 409 and r.json() == {"detail": BUILDING_MESSAGE}
+    async with app.state.sessionmaker() as db:
+        assert await db.scalar(select(TokenRequest)) is None
+
+
+def _member(name: str, actions: list[str]) -> dict:
+    employee = {**EMPLOYEE, "apps": [{"app": "gmail", "actions": actions}]}
+    return employee_prd(name=name, employee=employee)
+
+
+async def _team_lead(app, oid: str, member_actions: list[str]) -> str:
+    async with app.state.sessionmaker() as db:
+        lead = Project(owner_id=oid, title="Lead", prompt="A team", status="conversing")
+        db.add(lead)
+        await db.commit()
+        plan = _member("Inbox triage", member_actions)
+        await _call(app, db, lead, "submit_member_plan", {"key": "t", "plan": plan})
+        await _call(app, db, lead, "submit_prd", employee_prd(name="Lead", team=_team(_new("t"))))
+        return lead.id
+
+
+async def _draft(app, lead_id: str) -> Project:
+    async with app.state.sessionmaker() as db:
+        return (await drafts_of(db, lead_id))["t"]
+
+
+async def test_a_drafted_member_is_refused_up_front(app, client):
+    _c, oid = await _login(app)
+    lead_id = await _team_lead(app, oid, ["GMAIL_FETCH_EMAILS"])
+    draft = await _draft(app, lead_id)
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_url(draft.id), headers=_auth(plain))
+    assert r.status_code == 409 and r.json() == {"detail": PART_OF_TEAM}
+
+
+async def test_a_team_request_names_its_members_risks(app, client):
+    _c, oid = await _login(app)
+    lead_id = await _team_lead(app, oid, ["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"])
+    draft = await _draft(app, lead_id)
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_url(lead_id), headers=_auth(plain))
+    assert r.status_code == 202, r.text
+    assert r.json()["request"]["summary"] == (
+        "Put plan version 1 of Lead live, with its team: Inbox triage adds sends with Gmail"
+    )
+    async with app.state.sessionmaker() as db:
+        row = await db.get(TokenRequest, r.json()["request"]["id"])
+    assert row.pin_json == {"plan": 1, "members": {draft.id: 1}}
+
+
+async def test_a_redrafted_member_makes_the_team_request_stale(app, client):
+    c, oid = await _login(app)
+    lead_id = await _team_lead(app, oid, ["GMAIL_FETCH_EMAILS"])
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_url(lead_id), headers=_auth(plain))
+    assert r.status_code == 202, r.text
+    assert r.json()["request"]["summary"] == "Put plan version 1 of Lead live"
+    rid = r.json()["request"]["id"]
+    # the builder redrafts the member, now able to send (the lead's own plan is unchanged)
+    async with app.state.sessionmaker() as db:
+        lead = await db.get(Project, lead_id)
+        plan = _member("Inbox triage", ["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"])
+        await _call(app, db, lead, "submit_member_plan", {"key": "t", "plan": plan})
+    assert (await c.get("/api/token-requests")).json()["requests"][0]["stale"] is True
+    r = await c.post(DECIDE.format(rid), json={"approve": True})
+    assert r.json()["status"] == "stale" and r.json()["error"] == OUT_OF_DATE
+    async with app.state.sessionmaker() as db:
+        assert await db.scalar(select(Employee).where(Employee.project_id == lead_id)) is None

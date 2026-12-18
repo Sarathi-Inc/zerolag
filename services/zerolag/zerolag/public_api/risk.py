@@ -2,8 +2,8 @@
 
 `risky_additions` compares two stored plans (the last approved one, None for a new agent, and
 the latest) and names, in plain phrases, each app action added whose risk (by its name, as
-`connections.risk` reads it) isn't a read, each app widened to all its actions, and the browser
-when a browser tool is added."""
+`connections.risk` reads it) isn't a read, each app widened to all its actions, connected apps
+when `app_run` or `app_propose` is added, and the browser when a browser tool is added."""
 
 from typing import Any
 
@@ -12,6 +12,8 @@ from zerolag.builder.prd import BROWSER_TOOLS
 from zerolag.connections.risk import _from_name
 
 BROWSER = "the browser"
+APPS = "uses connected apps"
+APP_ACTING_TOOLS = ("app_run", "app_propose")  # a chat, io or task agent's way to act in apps
 _VERBS = {"write": "writes", "send": "sends", "delete": "deletes", "pay": "pays"}
 
 
@@ -57,7 +59,9 @@ def risky_additions(previous: dict[str, Any] | None, latest: dict[str, Any]) -> 
             risk = _from_name(action) or "write"  # an unknown name counts as a write
             if risk != "read":
                 add(f"{_VERBS[risk]} with {app_name(app)}")
-    had_tools = _tools(previous)
-    if any(t in BROWSER_TOOLS and t not in had_tools for t in _tools(latest)):
+    added = _tools(latest) - _tools(previous)
+    if added & set(APP_ACTING_TOOLS):
+        add(APPS)
+    if added & set(BROWSER_TOOLS):
         add(BROWSER)
     return phrases

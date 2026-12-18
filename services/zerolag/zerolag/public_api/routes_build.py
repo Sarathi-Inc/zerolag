@@ -16,10 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.builder import turns
+from zerolag.builder.change import latest_approved
 from zerolag.builder.models import BuilderTurn, PrdVersion, Project
 from zerolag.builder.routes import UNTITLED, ApproveBody, _title_of, approve_project
 from zerolag.builder.tools import is_employee, latest_version
 from zerolag.employees.plan import EMPLOYEE
+from zerolag.generate.build import build_running, busy_message
 from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.routes import _headers
@@ -28,6 +30,8 @@ from zerolag.public_api.core import STATE_PROJECT, Ctx, Requested, agent, call, 
 from zerolag.public_api.risk import risky_additions
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import AgentAccess
+from zerolag.teams.build import PART_OF_TEAM, built_through_team
+from zerolag.teams.drafts import drafts_of
 
 BAD_MESSAGE = "The message must be text of 1 to 8,000 characters."
 TURN_NOT_FOUND = "That turn wasn't found."
@@ -154,21 +158,57 @@ async def approve_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return await approve_plan_view(ctx, project_id, tier)
 
 
-async def _last_approved(db: AsyncSession, project_id: str) -> PrdVersion | None:
-    return await db.scalar(
-        select(PrdVersion)
-        .where(PrdVersion.project_id == project_id, PrdVersion.approved_at.is_not(None))
-        .order_by(PrdVersion.version.desc())
-        .limit(1)
-    )
+async def _members(db: AsyncSession, lead: Project, latest: PrdVersion) -> dict[str, int]:
+    """A team lead's drafted members (in its latest plan) and each one's latest plan version:
+    the team's approval approves those versions too."""
+    team = latest.data.get("team")
+    members = team.get("members") if isinstance(team, dict) else None
+    keys = [m.get("draftKey") for m in members or [] if isinstance(m, dict)]
+    drafts = await drafts_of(db, lead.id)
+    out: dict[str, int] = {}
+    for key in keys:
+        draft = drafts.get(key) if isinstance(key, str) else None
+        version = await latest_version(db, draft.id) if draft is not None else None
+        if draft is not None and version is not None:
+            out[draft.id] = version.version
+    return out
+
+
+async def _risks(db: AsyncSession, project_id: str, latest: PrdVersion) -> list[str]:
+    previous = await latest_approved(db, project_id)
+    return risky_additions(previous.data if previous else None, latest.data)
+
+
+async def _team_risks(db: AsyncSession, members: dict[str, int]) -> list[str]:
+    """ "<member> adds <phrases>" for each drafted member whose plan adds risky actions."""
+    out: list[str] = []
+    for draft_id in members:
+        draft = await db.get(Project, draft_id)
+        version = await latest_version(db, draft_id)
+        if draft is None or version is None:
+            continue
+        phrases = await _risks(db, draft_id, version)
+        if phrases:
+            name = version.data.get("name") or draft.title
+            out.append(f"{name} adds {', '.join(phrases)}")
+    return out
+
+
+async def _refuse_early(db: AsyncSession, project: Project) -> None:
+    """What the Studio's approval would refuse anyway, refused before any request is made."""
+    if await turns.token_turn_open(db, project.id):
+        raise OutsideRefused(409, turns.BUSY)  # a token turn could still make a new version
+    if build_running(project.id) or project.status == "building":
+        raise OutsideRefused(409, busy_message(project.id))
+    if project.team_lead_id is not None and not await built_through_team(db, project):
+        raise OutsideRefused(409, PART_OF_TEAM)  # a drafted member is approved with its team
 
 
 async def _approve(
     owner: User, access: AgentAccess, request: Request, tier: str | None
 ) -> dict[str, Any]:
     """The Studio's approval as the owner: the agent's status and its build's, if one began."""
-    if await turns.token_turn_open(access.scope.db, access.project.id):
-        raise OutsideRefused(409, turns.BUSY)  # a token turn could still make a new version
+    await _refuse_early(access.scope.db, access.project)
     view = await approve_project(owner, None, access, request, ApproveBody(modelTier=tier))
     build = view.get("build")
     return {"status": view["status"], "build": {"status": build["status"]} if build else None}
@@ -180,22 +220,26 @@ async def approve_plan_view(
     tier = _valid_tier(model_tier)
     access = await agent(ctx, project_id)
     project, db = access.project, ctx.db
-    if await turns.token_turn_open(db, project.id):
-        raise OutsideRefused(409, turns.BUSY)
+    await _refuse_early(db, project)
     latest = await latest_version(db, project.id)
     if ctx.token.confirm_risky and latest is not None and latest.approved_at is None:
         employee = latest.data.get("template") == EMPLOYEE or await is_employee(db, project.id)
-        previous = await _last_approved(db, project.id)
-        phrases = risky_additions(previous.data if previous else None, latest.data)
+        phrases = await _risks(db, project.id, latest)
         if employee or phrases:
             name = latest.data.get("name") or project.title
             n = latest.version
-            summary = (
-                f"Put plan version {n} of {name} live"
-                if employee
-                else f"Approve plan version {n} of {name}: adds {', '.join(phrases)}"
-            )
-            pin, payload = {"plan": n}, {"model_tier": tier}
+            members = await _members(db, project, latest)
+            if employee:
+                summary = f"Put plan version {n} of {name} live"
+                team = await _team_risks(db, members)
+                if team:
+                    summary += f", with its team: {'; '.join(team)}"
+            else:
+                summary = f"Approve plan version {n} of {name}: adds {', '.join(phrases)}"
+            pin: dict[str, Any] = {"plan": n}
+            if members:
+                pin["members"] = members
+            payload = {"model_tier": tier}
             raise Requested(
                 await requests.create(db, ctx.token, APPROVE_PLAN, project, summary, pin, payload)
             )
@@ -211,9 +255,12 @@ async def _plan_version(db: AsyncSession, project: Project, pin: dict) -> PrdVer
 
 
 async def _plan_stale(db: AsyncSession, project: Project, pin: dict, payload: dict) -> bool:
-    """The plan moved on: a newer version, or the pinned one was approved already."""
+    """The plan moved on: a newer version, the pinned one approved already, or (for a team
+    lead) a drafted member added, dropped or redrafted."""
     latest = await latest_version(db, project.id)
-    return latest is None or latest.version != pin.get("plan") or latest.approved_at is not None
+    if latest is None or latest.version != pin.get("plan") or latest.approved_at is not None:
+        return True
+    return await _members(db, project, latest) != (pin.get("members") or {})
 
 
 async def _plan_changes(
