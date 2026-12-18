@@ -79,6 +79,14 @@ async def _by_key(db: AsyncSession, token_id: str, idem: str) -> BuilderTurn | N
     )
 
 
+async def by_key_within_window(db: AsyncSession, token_id: str, idem: str) -> BuilderTurn | None:
+    """The token's turn of this idempotency key, if it is under 24 hours old."""
+    earlier = await _by_key(db, token_id, idem)
+    if earlier is not None and earlier.created_at > datetime.now(UTC) - IDEMPOTENCY_WINDOW:
+        return earlier
+    return None
+
+
 async def start(
     app: FastAPI,
     db: AsyncSession,

@@ -45,6 +45,12 @@ async def _until(client, h, url, *statuses):
     raise AssertionError("the turn never ended")
 
 
+async def _settled(client, plain, started):
+    """Wait for a started turn to end (a turn left running holds the database at teardown)."""
+    url = f"/v1/agents/{started['agent']['id']}/turns/{started['turn']['id']}"
+    await _until(client, _auth(plain), url, "done", "failed")
+
+
 async def test_start_agent_and_poll(app, client, upstream_mock):
     _c, oid = await _login(app)
     _t, plain = await _make(app, oid, permissions=["build"], all_agents=False)
@@ -92,6 +98,7 @@ async def test_a_long_title_and_retitle(app, client, upstream_mock):
     Script(upstream_mock, _msg([text("ok")], "end_turn"))
     r = await client.post("/v1/agents", json={"message": long}, headers=_auth(plain))
     assert r.status_code == 202
+    await _settled(client, plain, r.json())
     async with app.state.sessionmaker() as db:
         project = await db.get(Project, r.json()["agent"]["id"])
     assert project.title == "x" * 57 + "..." and project.prompt == long
@@ -103,6 +110,7 @@ async def test_all_agents_token_keeps_its_reach(app, client, upstream_mock):
     Script(upstream_mock, _msg([text("ok")], "end_turn"))
     r = await client.post("/v1/agents", json={"message": "A bot"}, headers=_auth(plain))
     assert r.status_code == 202
+    await _settled(client, plain, r.json())
     async with app.state.sessionmaker() as db:
         assert (await db.get(PersonalToken, t.id)).project_ids == []
 
@@ -244,7 +252,52 @@ async def test_build_tools_follow_the_permission_and_equal_v1(running, client, u
         assert http.json() == via_mcp
         r = await mcp.call_tool("send_builder_message", {"agent_id": pid, "message": "More"})
         assert not r.is_error and set(r.structured_content) == TURN_FIELDS
+        for _ in range(500):
+            last = await mcp.call_tool(
+                "get_turn", {"agent_id": pid, "turn_id": r.structured_content["id"]}
+            )
+            if last.structured_content["status"] in ("done", "failed"):
+                break
+            await asyncio.sleep(0.01)
         r = await mcp.call_tool("send_builder_message", {"agent_id": pid, "message": ""})
         assert _error(r).endswith(": " + BAD_MESSAGE["detail"])
         r = await mcp.call_tool("get_turn", {"agent_id": "prj_x", "turn_id": turn_id})
         assert _error(r).endswith(": " + NOT_FOUND["detail"])
+
+
+async def test_start_agent_idempotency_key(app, client, upstream_mock):
+    _c, oid = await _login(app)
+    _t, plain = await _make(app, oid, permissions=["build"], all_agents=False)
+    h = _auth(plain) | {"Idempotency-Key": "k1"}
+    Script(upstream_mock, _msg([text("ok")], "end_turn"))
+    first = await client.post("/v1/agents", json={"message": "A bot"}, headers=h)
+    again = await client.post("/v1/agents", json={"message": "A bot"}, headers=h)
+    assert first.status_code == again.status_code == 202, again.text
+    assert again.json()["agent"] == first.json()["agent"]
+    assert again.json()["turn"]["id"] == first.json()["turn"]["id"]
+    agent_id, turn_id = first.json()["agent"]["id"], first.json()["turn"]["id"]
+    await _until(client, _auth(plain), f"/v1/agents/{agent_id}/turns/{turn_id}", "done", "failed")
+    async with app.state.sessionmaker() as db:
+        assert len((await db.scalars(select(Project))).all()) == 1
+        token = await db.scalar(select(PersonalToken).where(PersonalToken.owner_id == oid))
+        assert token.project_ids == [first.json()["agent"]["id"]]
+
+
+async def test_start_agent_concurrent_duplicates_make_one_agent(app, client, upstream_mock):
+    _c, oid = await _login(app)
+    _t, plain = await _make(app, oid, permissions=["build"], all_agents=False)
+    h = _auth(plain) | {"Idempotency-Key": "same"}
+    Script(upstream_mock, _msg([text("ok")], "end_turn"))
+    rs = await asyncio.gather(
+        *[client.post("/v1/agents", json={"message": "A bot"}, headers=h) for _ in range(3)]
+    )
+    assert [r.status_code for r in rs] == [202, 202, 202], [r.text for r in rs]
+    assert len({r.json()["agent"]["id"] for r in rs}) == 1
+    assert len({r.json()["turn"]["id"] for r in rs}) == 1
+    agent_id, turn_id = rs[0].json()["agent"]["id"], rs[0].json()["turn"]["id"]
+    await _until(client, _auth(plain), f"/v1/agents/{agent_id}/turns/{turn_id}", "done", "failed")
+    async with app.state.sessionmaker() as db:
+        assert len((await db.scalars(select(Project))).all()) == 1
+        assert len((await db.scalars(select(BuilderTurn))).all()) == 1
+        token = await db.scalar(select(PersonalToken).where(PersonalToken.owner_id == oid))
+        assert len(token.project_ids) == 1

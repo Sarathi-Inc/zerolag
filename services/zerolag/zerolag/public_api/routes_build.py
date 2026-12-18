@@ -48,12 +48,16 @@ def _idempotency(request: Request) -> str | None:
 
 @call("POST", "/v1/agents", "start_agent", "build")
 async def start_agent(ctx: Ctx) -> Any:
-    return _accepted(await start_agent_view(ctx, await _message(ctx.request)))
+    message = await _message(ctx.request)
+    return _accepted(await start_agent_view(ctx, message, _idempotency(ctx.request)))
 
 
-async def start_agent_view(ctx: Ctx, message: str) -> dict[str, Any]:
+async def start_agent_view(ctx: Ctx, message: str, idem: str | None = None) -> dict[str, Any]:
     message = _valid(message)
-    # (No idempotency key here: a retry would start a second agent.)
+    if idem is not None:  # a retry gets its agent and turn back, and starts nothing
+        earlier = await turns.by_key_within_window(ctx.db, ctx.token.id, idem)
+        if earlier is not None:
+            return await _started(ctx, earlier)
     # The Studio's `create_project`: the message is the prompt, and its start the title.
     project = Project(
         owner_id=ctx.owner.id,
@@ -64,9 +68,18 @@ async def start_agent_view(ctx: Ctx, message: str) -> dict[str, Any]:
     ctx.db.add(project)
     await ctx.db.flush()
     await tokens.add_agent(ctx.db, ctx.token.id, project.id)
-    turn = await turns.start(ctx.request.app, ctx.db, project, message, ctx.token, None)
-    setattr(ctx.request.state, STATE_PROJECT, project.id)
-    return {"agent": {"id": project.id}, "turn": await turns.view(ctx.db, turn)}
+    # Two starts of one key at once: the loser's commit fails on the unique key, rolling back
+    # its project too, and `start` hands back the winner's turn.
+    turn = await turns.start(ctx.request.app, ctx.db, project, message, ctx.token, idem)
+    if turn.project_id != project.id:  # the other one won while this waited: drop this project
+        await ctx.db.rollback()
+        await ctx.db.refresh(turn)
+    return await _started(ctx, turn)
+
+
+async def _started(ctx: Ctx, turn: BuilderTurn) -> dict[str, Any]:
+    setattr(ctx.request.state, STATE_PROJECT, turn.project_id)
+    return {"agent": {"id": turn.project_id}, "turn": await turns.view(ctx.db, turn)}
 
 
 @call("POST", "/v1/agents/{project_id}/messages", "send_builder_message", "build")
