@@ -30,6 +30,7 @@ from zerolag.employees.plan import EMPLOYEE, EmployeePlan
 from zerolag.handoffs.members import Member
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder, name_key
+from zerolag.skills import library
 from zerolag.teams import MAX_TEAM_MEMBERS, NESTED_TEAM, TASK_MEMBER, TOO_MANY_DRAFTS
 from zerolag.teams.drafts import check_team, drafts_of, drop_unnamed_drafts, usable_agents
 
@@ -196,6 +197,15 @@ TOOLS: list[dict[str, Any]] = [
             "List the person's company knowledge bases and this agent's own documents: names "
             "and ready-document counts only, never document text. Call it before planning an "
             "agent that answers from documents, to name bases that exist."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "list_skills",
+        "description": (
+            "List the skills the person can attach to an agent: name, a one-line description, "
+            "where it came from and its latest version. Call it once before submitting a plan, "
+            "and attach only the skills whose description fits the job."
         ),
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -377,6 +387,13 @@ def _plan_knowledge(data: dict[str, Any] | None) -> list[str]:
     return [n for n in names or [] if isinstance(n, str)]
 
 
+def _plan_skills(data: dict[str, Any] | None) -> list[str]:
+    """A stored plan's attached skill names."""
+    refs = (data or {}).get("skills")
+    names = [r.get("name") for r in refs if isinstance(r, dict)] if isinstance(refs, list) else []
+    return [n for n in names if isinstance(n, str)]
+
+
 def _plan_apps(data: dict[str, Any] | None) -> set[str]:
     """A stored plan's apps: an employee's granted apps."""
     employee = (data or {}).get("employee")
@@ -399,6 +416,8 @@ def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
     owners = (*APP_TOOLS, *BROWSER_TOOLS)  # the owner's apps and browser sessions
     if any(t in owners and t not in had_tools for t in prd.tools):
         return True
+    if not {r.name for r in prd.skills} <= set(_plan_skills(previous)):
+        return True  # attaching a skill from the owner's library is the owner's call
     apps = {g.app.strip().lower() for g in prd.employee.apps} if prd.employee else set()
     return not apps <= _plan_apps(previous)
 
@@ -472,6 +491,31 @@ def _team_agents(data: dict[str, Any] | None) -> set[str]:
     }
 
 
+async def _skill_refusal(
+    db: AsyncSession, project: Project, prd: Prd, previous: dict[str, Any] | None = None
+) -> Outcome | None:
+    """Every attached skill must exist for the owner (their own or Zerolag's) at that version.
+    A ref without a version keeps the version the previous plan pinned for that name (pins are
+    sticky: the owner updates them explicitly); a new name is pinned to the latest."""
+    pinned = {
+        r["name"]: r["version"]
+        for r in (previous or {}).get("skills") or []
+        if isinstance(r, dict) and isinstance(r.get("version"), int)
+    }
+    for ref in prd.skills:
+        if ref.version is None:
+            ref.version = pinned.get(ref.name)
+        doc = await library.resolve(db, project.owner_id, ref.name, ref.version)
+        if doc is None:
+            if ref.version is not None and await library.get(db, project.owner_id, ref.name):
+                text = f'There\'s no version {ref.version} of the skill "{ref.name}".'
+            else:
+                text = f'There\'s no skill called "{ref.name}".'
+            return Outcome(text, is_error=True, invalid=True)
+        ref.version = doc.version
+    return None
+
+
 async def _store_plan(
     db: AsyncSession,
     project: Project,
@@ -528,6 +572,10 @@ async def submit_prd(
         )
         if refusal is not None:
             return Outcome(refusal, is_error=True)
+    if (
+        refused := await _skill_refusal(db, project, prd, previous.data if previous else None)
+    ) is not None:
+        return refused
     if prd.team is not None:
         problem = await check_team(db, project.owner_id, project.id, prd.team)
         if problem is not None:
@@ -593,6 +641,12 @@ async def submit_member_plan(
         refusal = collaborator_refusal(previous.data if previous else None, prd, child_employee)
         if refusal is not None:
             return Outcome(refusal, is_error=True)
+    if (
+        refused := await _skill_refusal(
+            db, child or project, prd, previous.data if previous else None
+        )
+    ) is not None:
+        return refused
     if child is None:
         child = Project(
             owner_id=project.owner_id,
@@ -647,6 +701,34 @@ async def unshared_names(db: AsyncSession, project: Project) -> list[str]:
     apps = await db.scalars(select(Connection.app).where(Connection.owner_id == project.owner_id))
     names += [a for a in apps if a.strip().lower() not in used_apps]
     return [n for n in dict.fromkeys(names) if n.strip()]
+
+
+async def list_skills(
+    data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
+) -> Outcome:
+    """The owner's skills and Zerolag's: name, description, source and latest version; never
+    the skill text. A collaborator sees only the skills the latest plan already attaches."""
+    if data not in (None, {}):
+        return Outcome("list_skills takes no input.", is_error=True)
+    only = None
+    if collaborator:
+        latest = await latest_version(db, project.id)
+        only = set(_plan_skills(latest.data if latest else None))
+    listed = []
+    for skill in await library.visible(db, project.owner_id):
+        if only is not None and skill.name not in only:
+            continue
+        doc = await library.resolve(db, project.owner_id, skill.name, None)
+        if doc is not None:
+            listed.append(
+                {
+                    "name": doc.name,
+                    "description": doc.description,
+                    "source": doc.source,
+                    "version": doc.version,
+                }
+            )
+    return Outcome(json.dumps(listed, ensure_ascii=False))
 
 
 async def list_connections(
@@ -729,6 +811,8 @@ async def dispatch(
         return decline_out_of_scope(data, app=app)
     if name == "list_knowledge":
         return await list_knowledge(data, db=db, project=project, collaborator=collaborator)
+    if name == "list_skills":
+        return await list_skills(data, db=db, project=project, collaborator=collaborator)
     if name == "list_connections":
         return await list_connections(data, db=db, project=project, collaborator=collaborator)
     if name == "list_agents":

@@ -44,6 +44,7 @@ TEAMS = (
     "Teams: a lead AI employee that hands parts of its work to your other agents and AI "
     "employees, reusing the ones you have and building the missing ones."
 )
+SKILLS = "Skills: Zerolag's, imported or your own, attached by the builder."
 
 # Must match docs/agent-builder-capability-levels.md (the source of truth for levels).
 NOT_YET = [
@@ -71,6 +72,7 @@ class Capabilities(BaseModel):
     learning: str
     self_evolving: str
     teams: str
+    skills: str
     models: list[str]
     not_yet: list[NotYet]
 
@@ -88,6 +90,7 @@ def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
         learning=LEARNING,
         self_evolving=SELF_EVOLVING,
         teams=TEAMS,
+        skills=SKILLS,
         models=[m.label for m in catalog.models if m.enabled and effective_route(catalog, m, keys)],
         not_yet=[NotYet(feature=f, level=lv) for f, lv in NOT_YET],
     )
@@ -107,6 +110,7 @@ def capability_text(c: Capabilities) -> str:
         f"- {c.learning}",
         f"- {c.self_evolving}",
         f"- {c.teams}",
+        f"- {c.skills}",
         f"- Models available: {', '.join(c.models)}",
         "",
         "Not yet:",

@@ -3,6 +3,7 @@ model-written slots. The model never writes code: everything but the slots comes
 template skeleton and the PRD."""
 
 import copy
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ import zerolag.tools  # noqa: F401  (importing registers every tool)
 from zerolag.builder.prd import PrdView
 from zerolag.employees.plan import never_employee
 from zerolag.models_catalog.catalog import Catalog
+from zerolag.skills.library import SkillDoc
 from zerolag.tools.registry import REGISTRY
 
 # services/zerolag/zerolag/generate/templates.py -> repo root (the image mirrors the layout).
@@ -82,6 +84,7 @@ def context(
     build_id: str = "local",
     catalog: Catalog | None = None,
     standalone: bool = False,
+    skills: Sequence[SkillDoc] = (),
 ) -> dict[str, Any]:
     """What the skeleton's templates are rendered with. `standalone`: the package as
     downloaded (see `standalone_files`), not as Zerolag builds and hosts it."""
@@ -94,6 +97,10 @@ def context(
         "output_schema": prd.output_schema,
         "tools": tool_specs(list(prd.tools)),
         "memory": prd.memory.model_dump(by_alias=True) if prd.memory else None,
+        # The skills the plan pins, as agent.yaml lists them; their text is in skills/.
+        "skills": [
+            {"name": s.name, "description": s.description, "version": s.version} for s in skills
+        ],
         # A downloaded knowledge agent searches its knowledge/ snapshot itself, so its package
         # also gets numpy and fastembed, the embedding model in its image, and a README
         # section. Hosted on Zerolag it searches through the gateway: none of that.
@@ -108,8 +115,11 @@ def render(
     build_id: str = "local",
     catalog: Catalog | None = None,
     standalone: bool = False,
+    skills: Sequence[SkillDoc] = (),
 ) -> dict[str, str]:
-    """Every file of the agent package, keyed by path. Slots are inserted verbatim."""
+    """Every file of the agent package, keyed by path. Slots are inserted verbatim. `skills`
+    are the plan's pinned skills, packed as `skills/<name>/SKILL.md` and their reference
+    files (the agent can't read Zerolag's library when it runs on its own)."""
     skeleton = TEMPLATES_DIR / never_employee(prd.template) / "skeleton"
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(skeleton),
@@ -117,7 +127,9 @@ def render(
         keep_trailing_newline=True,
         autoescape=False,
     )
-    context_ = context(prd, build_id=build_id, catalog=catalog, standalone=standalone)
+    context_ = context(
+        prd, build_id=build_id, catalog=catalog, standalone=standalone, skills=skills
+    )
     files: dict[str, str] = {}
     for shared, into in SHARED_DIRS.items():
         root = TEMPLATES_DIR / "_shared" / shared
@@ -137,6 +149,10 @@ def render(
     for path in SLOT_PATHS:
         if path in slots:
             files[path] = slots[path]
+    for doc in skills:
+        files[f"skills/{doc.name}/SKILL.md"] = doc.body
+        for rel, text in doc.files.items():
+            files[f"skills/{doc.name}/{rel}"] = text
     return files
 
 
@@ -150,6 +166,7 @@ def standalone_files(
     *,
     build_id: str = "local",
     catalog: Catalog | None = None,
+    skills: Sequence[SkillDoc] = (),
 ) -> dict[str, str]:
     """A built package as downloaded: for a knowledge agent, its Dockerfile, pyproject.toml
     and README.md rendered for standalone use (the search dependencies, the model baked into
@@ -157,5 +174,5 @@ def standalone_files(
     package, is returned as built."""
     if not uses_knowledge(prd.tools):
         return files
-    rendered = render(prd, {}, build_id=build_id, catalog=catalog, standalone=True)
+    rendered = render(prd, {}, build_id=build_id, catalog=catalog, standalone=True, skills=skills)
     return {**files, **{p: rendered[p] for p in STANDALONE_PATHS if p in files}}

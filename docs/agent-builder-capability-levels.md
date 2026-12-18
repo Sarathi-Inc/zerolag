@@ -27,7 +27,14 @@ For each level:
 | 9 | Multi-agent (hand-offs, teams of your own agents) | Built (2026-12-17) |
 | 10 | Organisations, departments and sharing | Planned (after Level 9) |
 
-Alongside the levels: **Build from your own AI tool** (added 2026-12-17, after Level 9, before
+Alongside the levels: **Skills** (built 2026-12-18, next to Level 9; owner decision): an account
+library of instruction-only skills (Zerolag's starter skills, imported from GitHub, or your own)
+that the builder attaches to agents and that AI employees, Delegate and chat, io and task agents
+load when a task matches. Skills never widen what an agent may do. Agents finding skills on the
+internet by themselves stays a later release (see Level 8). Not an agent capability level, so the
+builder's "not yet" list does not change.
+
+**Build from your own AI tool** (added 2026-12-17, after Level 9, before
 Level 10). Not an agent capability, so the builder's "not yet" list does not change.
 
 ---

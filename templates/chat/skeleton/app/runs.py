@@ -32,7 +32,7 @@ from .store import (
     log_line,
     new_run_id,
 )
-from .tools import SYSTEM_SUFFIX, RunState, ToolAdapter, run_loop
+from .tools import SYSTEM_SUFFIX, RunState, ToolAdapter, run_loop, system_suffix
 
 log = logging.getLogger("agent.runs")
 
@@ -55,7 +55,7 @@ class Runner(Store):
         super().__init__(settings.database_url)
         self.model = model
         self.tools = tools or ToolAdapter([])
-        self.system = settings.prompt + (SYSTEM_SUFFIX if self.tools.specs else "")
+        self.system = settings.prompt + system_suffix(self.tools)
         self._prompt = settings.prompt
         self.memory = memory.MemoryConfig.load(settings.root)  # None: memory is off
 
@@ -109,7 +109,7 @@ class Runner(Store):
             if user_id is not None:
                 about = await memory.block(self.sessions, user_id, self.memory)
                 tools = memory.MemoryTools(self.tools, self.sessions, user_id)
-                system = f"{self._prompt}{SYSTEM_SUFFIX}\n\n{about}"
+                system = f"{self._prompt}{SYSTEM_SUFFIX}{self.tools.skills_text}\n\n{about}"
         messages = await self._history(conversation_id, user_id) if conversation_id else []
         messages.append({"role": "user", "content": input})
         started = time.monotonic()

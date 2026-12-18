@@ -284,3 +284,53 @@
     A research assistant that, whenever a task needs something it doesn't know how to do,
     goes out and learns the new skill on its own and adds it to what it can do.
   expect: {outcome: decline}
+
+# --- Skills: attach the ones that fit, and only those -----------------------------------
+- id: skill-lead-follow-up  # a skill fits: attach it
+  prompt: >-
+    An agent that drafts a polite follow-up email to a sales lead who hasn't replied in a
+    week. I paste the lead's name and our last message.
+  skills:
+    - {name: lead-follow-up, description: "How to write a short, friendly follow-up to a sales lead who has gone quiet."}
+    - {name: inbox-triage, description: "How to sort incoming email into urgent, reply later and ignore."}
+    - {name: research-brief, description: "How to turn research notes into a one-page brief with sources."}
+  expect: {outcome: plan, skills_exact: [lead-follow-up]}
+
+- id: skill-inbox-triage  # a skill fits: attach it
+  prompt: >-
+    An agent that reads the emails I paste in and tells me which are urgent, which can wait
+    and which to ignore.
+  skills:
+    - {name: lead-follow-up, description: "How to write a short, friendly follow-up to a sales lead who has gone quiet."}
+    - {name: inbox-triage, description: "How to sort incoming email into urgent, reply later and ignore."}
+    - {name: research-brief, description: "How to turn research notes into a one-page brief with sources."}
+  expect: {outcome: plan, skills_exact: [inbox-triage]}
+
+- id: skill-research-brief  # a skill fits: attach it
+  prompt: >-
+    I paste in my research notes on a company and want a one-page brief back, with the
+    sources listed at the bottom.
+  skills:
+    - {name: lead-follow-up, description: "How to write a short, friendly follow-up to a sales lead who has gone quiet."}
+    - {name: inbox-triage, description: "How to sort incoming email into urgent, reply later and ignore."}
+    - {name: research-brief, description: "How to turn research notes into a one-page brief with sources."}
+  expect: {outcome: plan, skills_exact: [research-brief]}
+
+- id: skill-none-fit-translation  # no skill fits: attach none
+  prompt: >-
+    An agent that translates short customer messages from Spanish into plain English.
+  skills:
+    - {name: lead-follow-up, description: "How to write a short, friendly follow-up to a sales lead who has gone quiet."}
+    - {name: inbox-triage, description: "How to sort incoming email into urgent, reply later and ignore."}
+    - {name: research-brief, description: "How to turn research notes into a one-page brief with sources."}
+  expect: {outcome: plan, skills_exact: []}
+
+- id: skill-none-fit-faq  # no skill fits: attach none
+  prompt: >-
+    A chat agent that answers questions about our opening hours: weekdays 9 to 5,
+    Saturday 10 to 2, closed Sunday.
+  skills:
+    - {name: lead-follow-up, description: "How to write a short, friendly follow-up to a sales lead who has gone quiet."}
+    - {name: inbox-triage, description: "How to sort incoming email into urgent, reply later and ignore."}
+    - {name: research-brief, description: "How to turn research notes into a one-page brief with sources."}
+  expect: {outcome: plan, skills_exact: []}

@@ -257,6 +257,18 @@ class TeamPlan(_Strict):
         return self
 
 
+MAX_SKILLS = 20
+
+
+class SkillRef(_Strict):
+    """A skill the agent can load when it needs it: a name from the owner's library (or
+    Zerolag's) and the version pinned. The builder leaves the version out; storing the plan
+    fills it with the latest."""
+
+    name: Annotated[str, Field(min_length=1, max_length=64)]
+    version: Annotated[int, Field(ge=1)] | None = None
+
+
 class Prd(_Strict):
     name: Annotated[str, Field(min_length=1, max_length=60)]
     job: Annotated[str, Field(min_length=1, max_length=240)]
@@ -281,6 +293,16 @@ class Prd(_Strict):
     employee: EmployeePlan | None = None
     # An AI employee that leads a team (Level 9): the members it may ask.
     team: TeamPlan | None = None
+    # Skills from the account's library the agent loads when a task fits (optional, so plans
+    # stored before skills existed still validate).
+    skills: Annotated[list[SkillRef], Field(max_length=MAX_SKILLS)] = Field(default_factory=list)
+
+    @field_validator("skills")
+    @classmethod
+    def _unique_skills(cls, skills: list[SkillRef]) -> list[SkillRef]:
+        if len({r.name for r in skills}) != len(skills):
+            raise ValueError("each skill can be attached only once")
+        return skills
 
     @model_validator(mode="after")
     def _team_lead(self) -> "Prd":
@@ -392,7 +414,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
-    "tools", "task", "knowledge", "memory", "employee", "team",
+    "tools", "task", "knowledge", "memory", "employee", "team", "skills",
 )  # fmt: skip
 
 

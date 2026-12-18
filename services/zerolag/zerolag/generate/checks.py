@@ -3,6 +3,7 @@ model."""
 
 import ast
 import re
+from collections.abc import Sequence
 from typing import Any
 
 import yaml
@@ -12,6 +13,7 @@ from zerolag.builder.prd import PrdView
 from zerolag.employees.plan import never_employee
 from zerolag.generate import templates
 from zerolag.generate.cases import parse_cases
+from zerolag.skills.library import SkillDoc
 
 PLACEHOLDER = re.compile(
     r"\b(?:TODO|FIXME)\b|lorem\s+ipsum|\[\s*(?:placeholder|insert|your)[^\]]*\]"
@@ -95,9 +97,9 @@ def _cases(prd: PrdView, files: dict[str, str]) -> str:
     return ""
 
 
-def _builds(prd: PrdView, files: dict[str, str]) -> str:
+def _builds(prd: PrdView, files: dict[str, str], skills: Sequence[SkillDoc] = ()) -> str:
     try:
-        expected = templates.render(prd, {})
+        expected = templates.render(prd, {}, skills=skills)
     except Exception as e:  # noqa: BLE001 - any render failure is a failed check
         return f"The template didn't render: {e}"
     missing = sorted(p for p in expected if p not in files)
@@ -112,13 +114,17 @@ def _builds(prd: PrdView, files: dict[str, str]) -> str:
     return ""
 
 
-def static(prd: PrdView, files: dict[str, str]) -> list[CheckResult]:
+def static(
+    prd: PrdView, files: dict[str, str], skills: Sequence[SkillDoc] = ()
+) -> list[CheckResult]:
+    """`skills`: the plan's pinned skills, so the package is compared with a render that has
+    them."""
     never_employee(prd.template)  # raised here, not swallowed as a failed render below
     details = [
         _agent_yaml(prd, files),
         _prompt(files),
         _cases(prd, files),
-        _builds(prd, files),
+        _builds(prd, files, skills),
     ]
     return [
         CheckResult(name=n, passed=not d, detail=d)

@@ -48,6 +48,7 @@ from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_change as v1_change
 from zerolag.public_api import routes_meta as v1_meta
 from zerolag.public_api import routes_requests as v1_requests
+from zerolag.public_api import routes_skills as v1_skills
 from zerolag.public_api import routes_try as v1_try
 from zerolag.public_api.core import (
     ANY,
@@ -84,6 +85,8 @@ READ_TOOLS = (
     "get_usage",
     "list_connections",  # details only with read:sensitive, as on /v1
 )
+SKILL_READ_TOOLS = ("skills_list", "skill_get")
+SKILL_BUILD_TOOLS = ("skill_save", "skill_import")
 USE_OR_DELEGATE = ("use", "delegate")  # a task's own tools: an employee's or Delegate's
 TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "list_employees": "use",
@@ -114,6 +117,8 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
         ),
         "build",
     ),
+    **dict.fromkeys(SKILL_READ_TOOLS, "read"),
+    **dict.fromkeys(SKILL_BUILD_TOOLS, "build"),
     "whoami": ANY,
     "list_requests": ANY,
     "get_request": ANY,
@@ -381,6 +386,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
 
     _read_tools(server, app)
     _build_tools(server, app)
+    _skill_tools(server, app)
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(
@@ -713,3 +719,61 @@ def route(server: MCPServer) -> Route:
     """The guarded route at the exact path, every method: the guard first, then the
     transport (as an employee's MCP route)."""
     return Route(PATH, endpoint=KeyGuard(server.session_manager.handle_request, mode="token"))
+
+
+def _skill_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` skill calls: the account's skills (read, or build to save and import)."""
+
+    @server.tool(
+        description=(
+            "The account's skills (Zerolag's and your own): name, description, source "
+            "(zerolag, yours or imported) and latest version." + UNTRUSTED
+        )
+    )
+    async def skills_list() -> dict[str, Any]:
+        return await _view(app, "skills_list", v1_skills.list_skills_view)
+
+    @server.tool(
+        description=(
+            "One skill: its instructions, reference files, license and versions (an author "
+            "of token means a version from an AI tool, which Delegate uses only once the "
+            "owner accepts it)." + UNTRUSTED
+        )
+    )
+    async def skill_get(name: str) -> dict[str, Any]:
+        return await _view(app, "skill_get", v1_skills.get_skill_view, name)
+
+    @server.tool(
+        description=(
+            "Save a skill: a new one, or a new version when your account already has one of "
+            "that name (Zerolag's own can't be changed). `name` is lowercase words joined by "
+            "hyphens, `description` one or two sentences on when to use it, `body` the "
+            "instructions (up to 20,000 characters), `files` optional reference files (path "
+            "to text; .md, .txt, .csv, .json, .yaml, .yml only). It reaches no agent until "
+            "attached through a builder turn, and Delegate doesn't use it until the owner "
+            "allows it. A token can't delete a skill."
+        )
+    )
+    async def skill_save(
+        name: str,
+        description: str,
+        body: str,
+        files: dict[str, str] | None = None,
+        license: str | None = None,
+    ) -> dict[str, Any]:
+        given: dict[str, Any] = {"name": name, "description": description, "body": body}
+        if files is not None:
+            given["files"] = files
+        if license is not None:
+            given["license"] = license
+        return await _view(app, "skill_save", v1_skills.save_skill_view, given)
+
+    @server.tool(
+        description=(
+            "Import a skill from a public GitHub folder link that holds a SKILL.md. Importing "
+            "the same link again adds a new version; a name you already use for another "
+            "skill is refused. Nothing in it is run."
+        )
+    )
+    async def skill_import(url: str) -> dict[str, Any]:
+        return await _view(app, "skill_import", v1_skills.import_skill_view, url)

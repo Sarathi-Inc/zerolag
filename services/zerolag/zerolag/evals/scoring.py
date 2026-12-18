@@ -58,6 +58,10 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
         if expect.memory is not None and (prd.memory is not None) != expect.memory:
             want = "a memory section" if expect.memory else "no memory section"
             fails.append(f"expected {want}")
+        names = [r.name for r in prd.skills]
+        fails += [f"missing skill {n}" for n in expect.skills_include if n not in names]
+        if expect.skills_exact is not None and sorted(names) != sorted(expect.skills_exact):
+            fails.append(f"skills were {sorted(names)}, expected {sorted(expect.skills_exact)}")
         fails += _employee_fails(prd, expect)
         fails += _team_fails(prd, expect, outcome.agent_names)
     if outcome.turns > expect.max_turns:

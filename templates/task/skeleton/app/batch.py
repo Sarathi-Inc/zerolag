@@ -155,7 +155,10 @@ class Item(Scope):
         task = self.task
         turns = await current().store.exchanges(task.id, f"{self.base}turn", FULL_EXCHANGES)
         addendum, msgs = build_item_context(task.instruction, self.item.input, turns)
-        return f"{_prompt(task).rstrip()}\n\n{addendum}{SYSTEM_SUFFIX}", msgs
+        return (
+            f"{_prompt(task).rstrip()}\n\n{addendum}{SYSTEM_SUFFIX}{current().tools.skills_text}",
+            msgs,
+        )
 
     async def finished(self, result: Any) -> None:
         await _item_end(self.task.id, self.index, "succeeded", result=result)

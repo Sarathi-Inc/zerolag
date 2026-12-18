@@ -1161,10 +1161,10 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0058"]
+    assert script.get_heads() == ["0059"]
     revisions = list(reversed(list(script.walk_revisions())))
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 60)]
     for n, rev in enumerate(revisions, start=1):
-        assert rev.revision == f"{n:04d}"
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
     base = make_url(TEST_DB_URL)

@@ -12,6 +12,7 @@ import { pauseEmployee, resumeEmployee, routineWhen, type EmployeeSummary } from
 import { useEmployee, useIsCollaborator, useProject, useRefreshAgent } from "@/components/studio/agent-context";
 import { changeLabel } from "@/components/studio/employee/employee-header";
 import { CanAsk, collaboratorShown, showCanAsk } from "@/components/studio/employee/can-ask";
+import { AgentSkills } from "@/components/studio/skills/agent-skills";
 import { OutsideAccessSection } from "@/components/studio/employee/outside-access";
 import { Routines } from "@/components/studio/employee/routines";
 import { StatusChip } from "@/components/studio/status-chip";
@@ -159,6 +160,8 @@ export interface RoleViewProps {
   collaborator?: boolean;
   /** the Can ask block's list (loaded on its own) */
   canAsk?: ReactNode;
+  /** the Skills block's list (an AI employee that leads a team has none: its team plan owns it) */
+  skills?: ReactNode;
 }
 
 /** The Role tab: what the AI employee does, each thing once. "Always allowed" lives in Approvals. */
@@ -231,6 +234,11 @@ export function RoleView(p: RoleViewProps) {
       {p.canAsk ? (
         <Block id="role-can-ask-h" title="Can ask">
           {p.canAsk}
+        </Block>
+      ) : null}
+      {p.skills ? (
+        <Block id="role-skills-h" title="Skills" note="Steps it loads when a job calls for them. Changing them puts a new version live.">
+          {p.skills}
         </Block>
       ) : null}
       <Block
@@ -366,6 +374,17 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
       accounts={collaborator ? { configured: false, connections: [] } : accounts}
       rules={rules}
       collaborator={collaborator}
+      skills={
+        isLead ? null : (
+          <AgentSkills
+            agentId={projectId}
+            pins={project.draft.prd?.skills ?? []}
+            canEdit={!collaborator && !!plan}
+            employee
+            onChanged={refresh}
+          />
+        )
+      }
       canAsk={
         showCanAsk(collaborator, isLead) ? (
           // a collaborator reads only the names its team plan already shows

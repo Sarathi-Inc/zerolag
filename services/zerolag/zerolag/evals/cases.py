@@ -40,6 +40,9 @@ class Expect(_Strict):
     team: bool | None = None
     team_reuses: list[str] = []
     team_new_min: int | None = None
+    # Skills the plan must attach (by name), or, with skills_exact, exactly these ([] = none).
+    skills_include: list[str] = []
+    skills_exact: list[str] | None = None
     max_turns: int = 5
     max_cost_usd: Decimal = Decimal("0.15")
 
@@ -54,6 +57,13 @@ class SeedAgent(_Strict):
     deployed: bool = True
 
 
+class SeedSkill(_Strict):
+    """A skill the eval user already has in their library: what list_skills reports."""
+
+    name: Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")]
+    description: str
+
+
 class EvalCase(_Strict):
     id: Annotated[str, Field(pattern=r"^[a-z0-9-]+$")]
     prompt: str
@@ -62,6 +72,8 @@ class EvalCase(_Strict):
     connections: list[str] = []
     # Agents the eval user already has before the conversation starts.
     agents: list[SeedAgent] = []
+    # Skills the eval user has in their library before the conversation starts.
+    skills: list[SeedSkill] = []
     build: bool = False
     expect: Expect
 

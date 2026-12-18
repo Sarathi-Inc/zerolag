@@ -17,6 +17,7 @@ from .model import Model
 from .runs import Runner
 from .settings import Settings
 from .tools import ToolAdapter, standalone_context
+from .zltools import skills_local
 
 __all__ = ["Settings", "create_app"]
 
@@ -50,6 +51,8 @@ def create_app(
         api_key=settings.model_api_key,
         http=tools_http or http_client,
         local=local,
+        skills=skills_local.load(settings.root),
+        skills_root=settings.root,
     )
     runner = Runner(settings, model, tools)
 

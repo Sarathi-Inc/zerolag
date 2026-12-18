@@ -1092,7 +1092,7 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 # Assistant is shown as Delegate (builder evals 40/40).
 # Re-pinned by Level 9 plan 2 Task 3 (2026-12-17): the prompt gained the Teams section and
 # routing, and its decline examples no longer name a team of agents.
-MAIN_PROMPT_SHA = "7bb0b45151557c15847c9d969ab62ade5bb50480ac43e309050212aaf2d69c5b"
+MAIN_PROMPT_SHA = "ee66a6493f743477e034ae77799e49388eb387957818ce28dc19d706a33fa1ef"
 # Re-pinned 2026-12-13: Levels 8 and 9 swapped, so decline_out_of_scope's "Not yet" list changed.
 # The decline enum changed when Level 8 was marked built and Level 10 was added (2026-12-17).
 # Level 9 plan 2 Task 1 (2026-12-17): submit_prd's plan gained the lead's `team` section.
@@ -1102,7 +1102,9 @@ MAIN_PROMPT_SHA = "7bb0b45151557c15847c9d969ab62ade5bb50480ac43e309050212aaf2d69
 # outside Zerolag".
 # Level 9 plan 2 final review: submit_member_plan's `plan` is a plain object (described), not
 # the whole plan schema again.
-MAIN_TOOLS_SHA = "e2867e8ef7d17ebc3f5d7f2ff60cea85047122d5a976593e5b0e223231163041"
+# Skills plan Task 2 (2026-12-18): the builder prompt gained "## Skills"; submit_prd's plan gained
+# `skills`; list_skills is a new builder tool. Nothing else changed.
+MAIN_TOOLS_SHA = "92d568aa09b1271e5171cb895eab518c2e4b29f51e6d729d731fdf89d5127f30"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

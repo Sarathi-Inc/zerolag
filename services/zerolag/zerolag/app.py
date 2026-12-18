@@ -67,6 +67,9 @@ from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
 from zerolag.sharing.routes import router as sharing_router
+from zerolag.skills import library as skills_library
+from zerolag.skills.routes import agent_router as skills_agent_router
+from zerolag.skills.routes import router as skills_router
 from zerolag.teams.build import recover_team_builds
 from zerolag.teams.routes import router as teams_router
 from zerolag.tools import extract_pool
@@ -75,6 +78,8 @@ from zerolag.tools.routes import tool_http
 from zerolag.usage.routes import router as usage_router
 from zerolag.versions import rebuild_check
 from zerolag.versions.routes import router as versions_router
+
+STARTER_SKILLS_DIR = Path(__file__).resolve().parents[3] / "skills"
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +114,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await browser_runs.recover(app)  # interrupted browser jobs end; sessions close
     except Exception:
         log.exception("could not recover browser jobs")
+    try:
+        async with app.state.sessionmaker() as session:
+            await skills_library.sync_starters(session, STARTER_SKILLS_DIR)
+            await session.commit()
+    except Exception:
+        log.exception("could not sync the starter skills")
     try:
         async with app.state.sessionmaker() as session:
             await seed_invites(session, app.state.settings)
@@ -269,6 +280,7 @@ def create_app(
     # DNS resolver for public fetches (None: the system resolver). Tests replace both.
     app.state.tools_http = tool_http
     app.state.tools_resolver = None
+    app.state.skills_http = None  # None: public_fetch's pinned client; tests stub it
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -306,6 +318,8 @@ def create_app(
     app.include_router(personal_tokens_router)
     app.include_router(token_requests_router)
     app.include_router(memory_router)
+    app.include_router(skills_router)
+    app.include_router(skills_agent_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools

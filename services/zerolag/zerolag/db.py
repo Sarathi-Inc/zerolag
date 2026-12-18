@@ -33,6 +33,7 @@ def import_all_models() -> None:
     import zerolag.proxy.tokens
     import zerolag.runtime.models
     import zerolag.sharing.models
+    import zerolag.skills.models
     import zerolag.teams.models
     import zerolag.tools.models
     import zerolag.versions.models  # noqa: F401

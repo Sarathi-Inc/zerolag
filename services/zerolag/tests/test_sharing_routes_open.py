@@ -460,6 +460,8 @@ OWNER_ONLY = [
     ("PUT", "/api/knowledge/agents/{pid}/connections/{kb}", {"enabled": True}),
     ("PUT", "/api/knowledge/agents/{pid}/documents/doc_missing", {"enabled": False}),
     ("POST", "/api/knowledge/agents/{pid}/documents", FILES),
+    # the agent's skills (a new plan version put live)
+    ("PUT", "/api/agents/{pid}/skills", []),
     # a team lead's team build and Try again (Level 9)
     ("GET", "/api/projects/{pid}/team-build", None),
     ("POST", "/api/projects/{pid}/team-build/retry", {}),

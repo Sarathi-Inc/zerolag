@@ -16,6 +16,7 @@ import dataclasses
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import anthropic
@@ -61,6 +62,8 @@ from zerolag.proxy.tokens import (
     ModelToken,
     run_acting_for,
 )
+from zerolag.skills import library as skills_library
+from zerolag.skills.library import SkillDoc
 from zerolag.versions.models import AgentVersion
 from zerolag.versions.store import add_version, current_build, current_version, plan_summary
 
@@ -457,6 +460,7 @@ class _State:
     last_failure: str | None = None  # the message if the build ends on the last report
     documents: bool | None = None  # whether the agent has ready documents (checked once)
     learned_rules: str = ""  # the live version's learned rules, kept by a plan build
+    skills: list[SkillDoc] = field(default_factory=list)  # the plan's pins, resolved once
     # The collaborator who started the build: its spend counts toward the helper allowance.
     actor_user_id: str | None = None
     # The personal token that started the build: its model tokens carry it.
@@ -629,6 +633,7 @@ async def _finish(
                             state.files,
                             build_id=build_id,
                             catalog=app.state.catalog,
+                            skills=state.skills,
                         )
                         for p in templates.STANDALONE_PATHS:
                             if p in variants:
@@ -878,6 +883,19 @@ def _shown(value: Any) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
+async def _pinned_skills(app: FastAPI, state: _State) -> list[SkillDoc]:
+    """The skills the plan pins, at their pinned versions, as the package carries them (the
+    agent can't read Zerolag's library at run time). A pin that can't be read now (deleted
+    skill, no such version) is left out: the agent then has one skill fewer."""
+    docs: list[SkillDoc] = []
+    async with app.state.sessionmaker() as s:
+        for ref in state.prd.skills:
+            doc = await skills_library.resolve(s, state.owner_id, ref.name, ref.version)
+            if doc is not None:
+                docs.append(doc)
+    return docs
+
+
 async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     """Checks 1-6. Returns (passed, the failures as the model's tool_result)."""
     state.reports += 1
@@ -892,16 +910,21 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     state.set(CHECK, "in_progress")
     await _save(app, state)
 
+    if state.prd.skills and not state.skills:
+        state.skills = await _pinned_skills(app, state)
     # Rendering, the static checks and parsing are CPU-bound: run them off the event loop.
     files = await asyncio.to_thread(
-        templates.render,
-        state.prd,
-        state.slots,
-        build_id=state.build_id,
-        catalog=app.state.catalog,
+        partial(
+            templates.render,
+            state.prd,
+            state.slots,
+            build_id=state.build_id,
+            catalog=app.state.catalog,
+            skills=state.skills,
+        )
     )
     state.files = files
-    static = await asyncio.to_thread(checks.static, state.prd, files)
+    static = await asyncio.to_thread(checks.static, state.prd, files, state.skills)
     failed = [c for c in static if not c.passed]
     if failed:
         state.set(CHECK, "failed")
