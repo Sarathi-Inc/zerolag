@@ -175,3 +175,12 @@ async def authenticate_and_commit(app: Any, bearer: str | None) -> PersonalToken
         token = await authenticate(db, bearer, datetime.now(UTC))
         await db.commit()
         return token
+
+
+async def add_agent(db: AsyncSession, token_id: str, project_id: str) -> None:
+    """An agent the token started joins its reach (a token for all agents already has it)."""
+    token = await db.scalar(
+        select(PersonalToken).where(PersonalToken.id == token_id).with_for_update()
+    )
+    if token is not None and not token.all_agents and project_id not in token.project_ids:
+        token.project_ids = [*token.project_ids, project_id]  # reassign: plain JSON column

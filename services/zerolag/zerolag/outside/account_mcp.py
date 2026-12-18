@@ -43,6 +43,7 @@ from zerolag.outside.models import EmployeeTask, PersonalToken
 from zerolag.outside.permissions import has
 from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_agents as v1_agents
+from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_meta as v1_meta
 from zerolag.public_api.core import (
     ANY,
@@ -86,6 +87,9 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "cancel_task": USE_OR_DELEGATE,
     "ask_delegate": "delegate",
     "reply": "delegate",
+    "start_agent": "build",
+    "send_builder_message": "build",
+    "get_turn": "build",
     "whoami": ANY,
     **dict.fromkeys(READ_TOOLS, "read"),
 }
@@ -345,6 +349,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
         return await _audited(app, "reply", answered())
 
     _read_tools(server, app)
+    _build_tools(server, app)
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(
@@ -457,6 +462,43 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
     )
     async def list_connections() -> dict[str, Any]:
         return await _view(app, "list_connections", v1_activity.list_connections_view)
+
+
+MESSAGE = " `message` is plain text of 1 to 8,000 characters."
+
+
+def _build_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` build calls, under their `/v1` names (they need `build`)."""
+
+    @server.tool(
+        description=(
+            "Start a new agent from a message: what it should do. The builder works in the "
+            "background; returns the new agent's id and the turn to poll with get_turn." + MESSAGE
+        )
+    )
+    async def start_agent(message: str) -> dict[str, Any]:
+        view = v1_build.start_agent_view
+        return await _view(app, "start_agent", view, message)
+
+    @server.tool(
+        description=(
+            "Tell an agent's builder something (a request, an answer to its question, a change). "
+            "Returns the turn to poll with get_turn. " + AGENT_ID + MESSAGE
+        )
+    )
+    async def send_builder_message(agent_id: str, message: str) -> dict[str, Any]:
+        view = v1_build.send_builder_message_view
+        return await _view(app, "send_builder_message", view, agent_id, message)
+
+    @server.tool(
+        description=(
+            "A builder turn: its status (queued, running, done, failed), the builder's reply, "
+            "any question it asked, the plan version it made, and whether it declined. "
+            + AGENT_ID + UNTRUSTED
+        )
+    )  # fmt: skip
+    async def get_turn(agent_id: str, turn_id: str) -> dict[str, Any]:
+        return await _view(app, "get_turn", v1_build.get_turn_view, agent_id, turn_id)
 
 
 def route(server: MCPServer) -> Route:

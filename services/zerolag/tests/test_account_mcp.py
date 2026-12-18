@@ -47,6 +47,7 @@ READ_TOOLS = [
     "list_approvals", "get_usage", "list_connections",
 ]  # fmt: skip
 TASK_TOOLS = ["get_task", "cancel_task"]  # `use` or `delegate`
+BUILD_TOOLS = ["start_agent", "send_builder_message", "get_turn"]
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, "whoami", *READ_TOOLS]
 USE_TOOLS = [*EMPLOYEE_TOOLS, "whoami"]  # `use` alone doesn't imply `read`
 ASK = use("ask_person", {"question": "Which month should I use?"})
@@ -483,7 +484,8 @@ async def test_tool_and_route_agree(running, client, agent_runs):
 def test_tool_permissions_cover_every_tool():
     from zerolag.outside import account_mcp
 
-    assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS)
+    assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS) | set(BUILD_TOOLS)
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in BUILD_TOOLS} == {"build"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in READ_TOOLS} == {"read"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in EMPLOYEE_TOOLS[:2]} == {"use"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in TASK_TOOLS} == {("use", "delegate")}

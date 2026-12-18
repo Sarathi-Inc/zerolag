@@ -190,7 +190,13 @@ async def _run(app: FastAPI, turn_id: str, via: str, token_id: str) -> None:
             project = await db.get(Project, project_id)
             if project is None:
                 return  # the project (and so the turn) is gone
-            await run_turn(app, db, project, text, via=via, personal_token_id=token_id)
+            from zerolag.builder.routes import _retitle, _start_from  # import cycle
+
+            await run_turn(  # as the Studio's turn: an empty project starts from the message
+                app, db, project, text, _start_from(text), via=via, personal_token_id=token_id
+            )
+            await _retitle(db, project)
+            await db.commit()
             turn = await db.get(BuilderTurn, turn_id)
             if turn is not None:
                 error = _failure(_own_messages(project, turn))

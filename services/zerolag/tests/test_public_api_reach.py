@@ -19,7 +19,12 @@ from zerolag.builder.models import PrdVersion, Project
 from zerolag.connections.models import AgentAppPermission
 from zerolag.public_api import core
 
-FILL = {"project_id": None, "run": "run_1", "task": "tsk_1"}  # project_id: the lead
+FILL = {
+    "project_id": None,
+    "run": "run_1",
+    "task": "tsk_1",
+    "turn": "trn_1",
+}  # project_id: the lead
 
 
 async def _narrow_world(app) -> tuple[str, str, list[str], str]:
@@ -59,7 +64,11 @@ async def _narrow_world(app) -> tuple[str, str, list[str], str]:
 
 async def test_no_read_names_an_agent_out_of_reach(app, client, agent_runs):
     lead, plain, hidden, _oid = await _narrow_world(app)
-    paths = [path for (method, path) in core.CALLS if method == "GET"]
+    paths = [  # the read calls (a build call has its own tests)
+        path
+        for (method, path), c in core.CALLS.items()
+        if method == "GET" and c.permission in ("read", core.ANY)
+    ]
     assert paths, "no /v1 reads declared"
     seen = 0
     for path in paths:
