@@ -28,6 +28,7 @@ from zerolag.employees.identity import load_plan
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.plan import DEFAULT_RUN_USD, MAX_RUN_MINUTES, MAX_RUN_STEPS, RunLimits
 from zerolag.employees.prompt import system_prompt
+from zerolag.skills import tools as skill_tools
 from zerolag.versions.store import current_version
 
 KIND = "employee"
@@ -101,6 +102,7 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
         if employee is None:
             raise LookupError("no such employee")
         plan = await load_plan(db, employee.project_id, employee.prd_version)
+        refs = await skill_tools.pinned_refs(db, employee.project_id, employee.prd_version)
         version = await current_version(db, employee.project_id)
         rules = (version.rules or "") if version is not None else ""
         job = await db.get(AssistantJob, ctx.job_id)
@@ -134,6 +136,8 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     names = {t.name for t in tools}
     tools += [t for name, t in _EXTRA.items() if name not in names and name not in skip]
     tools, memory = await brain.with_memory(ctx, tools)
+    skills, skill_section = await skill_tools.for_agent(ctx, refs)
+    tools += skills
     # Level 9: one ask tool per agent on its Can ask list (none on a helper thread).
     from zerolag.handoffs.tools import ask_tools
 
@@ -144,6 +148,7 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
             plan,
             routine_name=routine_name,
             memory=memory,
+            skills=skill_section,
             rules=rules,
             outside=outside,
             helper=helper,

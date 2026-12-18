@@ -150,6 +150,7 @@ async def test_turn_asks_question_and_stops(app, upstream_mock):
         "list_knowledge",
         "list_connections",
         "list_agents",
+        "list_skills",
         "submit_member_plan",
         "decline_out_of_scope",
     }

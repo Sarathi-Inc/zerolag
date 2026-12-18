@@ -24,6 +24,7 @@ export const PALETTE_PAGES: readonly { label: string; href: string }[] = [
   { label: "Approvals", href: "/approvals" },
   { label: "AI employees", href: "/agents" },
   { label: "Knowledge", href: "/knowledge" },
+  { label: "Skills", href: "/skills" },
   { label: "Memory", href: "/memory" },
   { label: "Connections", href: "/connections" },
   { label: "Usage", href: "/usage" },

@@ -44,7 +44,8 @@ DELEGATE_TOOLS = ["ask_delegate", "reply"]
 READ_TOOLS = [
     "list_agents", "get_agent", "get_plan", "list_versions", "list_tests", "list_feedback",
     "get_improvement", "get_autonomy", "list_runs", "get_run", "list_tasks", "get_task_detail",
-    "list_approvals", "get_usage", "list_connections", "get_deployment",
+    "list_approvals", "get_usage", "list_connections", "get_deployment", "skills_list",
+    "skill_get",
 ]  # fmt: skip
 TASK_TOOLS = ["get_task", "cancel_task"]  # `use` or `delegate`
 BUILD_TOOLS = [
@@ -56,6 +57,8 @@ BUILD_TOOLS = [
     *["start_preview", "preview_run", "preview_chat"],
     *["start_improvement", "keep_improvement", "discard_improvement", "revert_version"],
     "set_can_ask",
+    "skill_save",
+    "skill_import",
 ]
 DEPLOY_TOOLS = [
     *["deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"],
@@ -452,6 +455,9 @@ async def test_tool_and_route_agree(running, client, agent_runs):
     await _approval(app, oid, pid)
     await _spend(app, oid, pid, "1.5")
     await _connections(app, oid, pid)
+    from test_skills_v1 import _owner_skill
+
+    await _owner_skill(app, oid, "my-skill")
     for permissions in (["read"], ["read:sensitive", "delegate"]):
         _row, plain = await _make_token(app, oid, permissions=permissions)
         calls = [
@@ -477,6 +483,8 @@ async def test_tool_and_route_agree(running, client, agent_runs):
             ("get_usage", {}, "/v1/usage"),
             ("list_connections", {}, "/v1/connections"),
             ("get_deployment", {"agent_id": pid}, f"/v1/agents/{pid}/deployment"),
+            ("skills_list", {}, "/v1/skills"),
+            ("skill_get", {"name": "my-skill"}, "/v1/skills/my-skill"),
         ]
         assert {name for name, _a, _p in calls} == {"whoami", *READ_TOOLS}
         async with session(app, plain) as mcp:

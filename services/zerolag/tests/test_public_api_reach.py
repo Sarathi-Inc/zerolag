@@ -25,6 +25,7 @@ FILL = {
     "task": "tsk_1",
     "turn": "trn_1",
     "request_id": "trq_1",
+    "name": "no-such-skill",
 }  # project_id: the lead
 
 
@@ -75,8 +76,8 @@ async def test_no_read_names_an_agent_out_of_reach(app, client, agent_runs):
         for pid in hidden:
             assert pid not in r.text, (url, pid)
         seen += r.status_code == 200
-    # at most "no improvement yet" style 404s, and the unknown turn's
-    assert seen >= len(paths) - 3
+    # at most "no improvement yet" style 404s, the unknown turn's and the unknown skill's
+    assert seen >= len(paths) - 4
     # and asked by name, an out-of-reach agent is the same 404 everywhere
     for path in paths:
         if "{project_id}" not in path:

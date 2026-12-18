@@ -24,6 +24,8 @@ export interface Capabilities {
   self_evolving?: string;
   /** what teams can do: a lead AI employee and its members (Level 9) */
   teams?: string;
+  /** what skills are and how agents use them */
+  skills?: string;
   models: string[];
   not_yet: NotYet[];
 }

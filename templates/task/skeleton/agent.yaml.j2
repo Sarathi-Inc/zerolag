@@ -30,3 +30,6 @@ task:
 build: {{ build | default("local") | tojson }}
 prices: {{ model_prices | default(none) | tojson }}
 plan_version: {{ prd.version }}
+{% if skills | default([]) %}# Skills packed in at build (pinned versions); their files are in skills/.
+skills: {{ skills | tojson }}
+{% endif -%}

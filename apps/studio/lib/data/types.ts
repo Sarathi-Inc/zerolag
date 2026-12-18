@@ -185,7 +185,7 @@ export interface TestReply {
 // --- Creation --------------------------------------------------------------
 export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
-  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge" | "memory" | "employee" | "team";
+  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge" | "memory" | "employee" | "team" | "skills";
 
 /** The built-in tools a plan can give its agent (Zerolag's tool registry names). */
 export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now" | "knowledge_search";
@@ -323,6 +323,8 @@ export interface Prd {
   employee?: EmployeePlan | null;
   /** an AI employee that leads a team (Level 9): its members and how they work together */
   team?: TeamPlan | null;
+  /** the skills it can load when it needs them, each pinned to a version (absent: none) */
+  skills?: { name: string; version: number }[];
   /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
   modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */

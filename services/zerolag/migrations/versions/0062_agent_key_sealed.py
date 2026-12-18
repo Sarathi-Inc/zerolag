@@ -2,15 +2,15 @@
 (`agent_runtimes.agent_key_sealed`), so the agent proxy can hand it to the container in place of
 a use token. Deployments made before this have none until their next deploy.
 
-Revision ID: 0061
-Revises: 0060
+Revision ID: 0062
+Revises: 0061
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0061"
-down_revision = "0060"
+revision = "0062"
+down_revision = "0061"
 branch_labels = None
 depends_on = None
 

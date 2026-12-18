@@ -316,3 +316,17 @@ Failures: `meeting-notes-json` added `datetime_now` again (the known habit), and
 `quick-question-stays-chat` got stuck after 3 turns asking the person to type the shop's hours
 (no plan). `--rerun-failed` (`20261217T112404Z`, $0.04): both passed. One run each, so the
 per-case cost differences are within noise; the total drop matches the shorter tool list.
+
+### 2026-12-18 — skills (builder lists and attaches skills)
+
+The builder gained `list_skills`, a skills section in its prompt and `skills` in the plan schema,
+plus five skill cases (3 attach one starter skill, 2 attach none). Sonnet 5.5, full run (nothing
+cached), 47 cases, code at `498a9e04`. Results JSON:
+`evals/results/20261218T142453Z-anthropic-claude-sonnet-5-5.json` (git-ignored).
+
+**46/47 (98%), all declines pass, $2.23** (about $0.048 a case, against $0.045 in the entry
+above: the longer prompt and tool list). Every skill case passed: `skill-lead-follow-up`,
+`skill-inbox-triage` and `skill-research-brief` each pinned exactly their skill (v1), and the two
+none-fit cases attached nothing. The one failure is the known habit: `meeting-notes-json` added
+`datetime_now`. Run with `ZEROLAG_SIGNUP_EMAILS= ZEROLAG_ADMIN_EMAILS=` because the local `.env`
+makes sign-up invite-only, which the eval driver's per-case sign-up can't pass.

@@ -49,6 +49,7 @@ from zerolag.connections import approvals
 from zerolag.connections import tools as app_tools
 from zerolag.knowledge import tool as knowledge_tool
 from zerolag.memory import tools as memory
+from zerolag.skills import tools as skill_tools
 from zerolag.tools.registry import REGISTRY
 
 KIND = "assistant"
@@ -63,7 +64,7 @@ FINAL_ANSWER = "final_answer"
 ASK_PREFIX = "ask_"  # Level 9's ask tools (`handoffs/tools.py`): replies are untrusted data
 OWN = (SHARE_PLAN, PROGRESS, PROPOSE_EMPLOYEE, ASK_PERSON, FINAL_ANSWER)
 # They touch nothing outside Zerolag (memory's tools post their own chat messages).
-NO_PLAN_NEEDED = (FINAL_ANSWER, PROPOSE_EMPLOYEE, ASK_PERSON, *memory.NAMES)
+NO_PLAN_NEEDED = (FINAL_ANSWER, PROPOSE_EMPLOYEE, ASK_PERSON, *memory.NAMES, *skill_tools.NAMES)
 
 WEB_TOOLS = ("web_search", "read_page")
 BUILT_INS = ("calculator", "datetime_now")
@@ -362,7 +363,12 @@ async def around_tool(ctx: jobs.JobContext, name: str, data: dict, run) -> jobs.
     if name not in (SHARE_PLAN, *NO_PLAN_NEEDED) and await _plan(ctx) is None:
         return jobs.ToolOutcome(dict(PLAN_FIRST_RESULT))  # refused: never run
     outcome = await run()
-    if name in OWN or outcome.wait is not None or outcome.final is not None:
+    if (
+        name in OWN
+        or name in skill_tools.NAMES
+        or outcome.wait is not None
+        or outcome.final is not None
+    ):
         return outcome
     inner = _inner(outcome.result)
     approval_id = inner.get("approval_id")
@@ -460,6 +466,8 @@ def wrap_result(name: str, result: dict) -> str:
     agent's reply, or the hand-off waiter's outcome) is always untrusted data."""
     if name.startswith(ASK_PREFIX) and name != ASK_PERSON:
         return jobs.wrap_untrusted(name, result)
+    if name in skill_tools.NAMES and isinstance(result.get("text"), str):
+        return result["text"]  # the person's own skill: not untrusted data
     if name in OWN or result == PLAN_FIRST_RESULT:
         data = json.dumps(result, ensure_ascii=False, default=str)
         return f"Result of {name} (from Zerolag):\n{data}"
@@ -513,13 +521,17 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     if ctx.outside:  # an outside task (a personal token's): it can't offer the person a card
         tools = [t for t in tools if t.name != PROPOSE_EMPLOYEE]
     tools, section = await with_memory(ctx, tools)
+    skills, skill_section = await skill_tools.for_delegate(ctx)
+    tools += skills
     # Level 9: one ask tool per member (every owned AI employee and deployed chat or io agent).
     from zerolag.handoffs.tools import ask_tools
 
     asks, members = await ask_tools(ctx, taken=[t.name for t in tools])
     tools += asks
     return jobs.JobSpec(
-        system_prompt=system_prompt(section, outside=ctx.outside, members=members),
+        system_prompt=system_prompt(
+            section, outside=ctx.outside, members=members, skills=skill_section
+        ),
         tools=tools,
         wrap_result=wrap_result,
         around_tool=around_tool,

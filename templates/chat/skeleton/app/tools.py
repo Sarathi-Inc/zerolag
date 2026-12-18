@@ -15,6 +15,11 @@ The adapter has two modes:
   processes, started on first use. `knowledge_search` searches the package's own
   `knowledge/` snapshot in this process (`zltools.knowledge_local`; `KNOWLEDGE_DIR` points
   elsewhere), with no reranker.
+
+An agent whose plan pins skills also offers `use_skill` and `skill_file`: they read the skills
+packed into the package (`zltools.skills_local`), in this process in both modes, never through
+Zerolag's gateway. They don't count toward `MAX_TOOL_CALLS`; a run may make `MAX_SKILL_CALLS`
+of them. Their text comes back as `<skill ...>` blocks, the person's own instructions.
 """
 
 import asyncio
@@ -22,6 +27,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -29,11 +35,13 @@ import httpx2
 
 from .model import Model, ModelError, Usage, text_of
 from .zltools import config as zlconfig
-from .zltools import extract_pool, registry, search
+from .zltools import extract_pool, registry, search, skills_local
 
 log = logging.getLogger("agent")
 
 MAX_TOOL_CALLS = 10  # per run
+MAX_SKILL_CALLS = skills_local.MAX_SKILL_CALLS  # use_skill / skill_file calls per run
+SKILL_NAMES = skills_local.NAMES
 RUN_DEADLINE_S = 120  # after this, no more tools: the model answers with what it has
 FINAL_TURN_S = 20  # the final answer's own time limit, once the deadline has passed
 MAX_TURNS = MAX_TOOL_CALLS + 1  # model calls per run
@@ -57,6 +65,14 @@ BROWSER_RULE = (
     "the same job twice, and report its outcome with browser_status (its run_id) when asked."
 )
 SYSTEM_SUFFIX = "\n\n## Tool results\n\n" + UNTRUSTED + " " + APPROVAL_RULE + " " + BROWSER_RULE
+
+
+def system_suffix(tools: Any) -> str:
+    """What follows the agent's prompt about its tools: the tool-results rules when it has
+    gateway tools, then its skills section (nothing for an agent without either)."""
+    return (SYSTEM_SUFFIX if tools.specs else "") + tools.skills_text
+
+
 UNREACHABLE = "The tool couldn't be reached."
 TOO_SLOW = "The tool took too long."
 FINAL_TOO_SLOW = "The model didn't answer in time."
@@ -100,6 +116,7 @@ class RunState:
     calls: list[dict[str, Any]] = field(default_factory=list)  # the trace, refusals included
     usage: Usage = field(default_factory=Usage)
     made: int = 0  # tool calls that actually ran
+    skill_calls: int = 0  # use_skill / skill_file calls (outside the tool-call limit)
 
 
 class ToolAdapter:
@@ -111,10 +128,15 @@ class ToolAdapter:
         api_key: str = "",
         http: httpx2.AsyncClient | None = None,
         local: registry.ToolContext | None = None,
+        skills: list[dict[str, Any]] | None = None,
+        skills_root: Path | None = None,
     ) -> None:
         """`local` is how standalone mode reaches the network (see `standalone_context`);
-        it is unused when `tools_url` is set."""
+        it is unused when `tools_url` is set. `skills` are the package's packed skills
+        (`skills_local.load(root)`), read from `skills_root`."""
         self.specs = specs
+        self._skills = list(skills or [])
+        self._skills_root = Path(skills_root) if skills_root is not None else Path(".")
         self._names = {s["name"] for s in specs}
         self._url = tools_url.rstrip("/") if tools_url else None
         self._api_key = api_key
@@ -127,12 +149,22 @@ class ToolAdapter:
         self._local = (local or standalone_context()) if self._url is None else None
 
     @property
+    def skill_specs(self) -> list[dict[str, Any]]:
+        """`use_skill` and `skill_file` when the agent has skills, else nothing."""
+        return skills_local.specs() if self._skills else []
+
+    @property
+    def skills_text(self) -> str:
+        """The prompt's skills section, with its leading blank line ("" without skills)."""
+        return "\n\n" + skills_local.section(self._skills) if self._skills else ""
+
+    @property
     def offered(self) -> list[dict[str, Any]]:
         """The tools in Anthropic format: name, description and input schema, verbatim."""
         return [
             {"name": s["name"], "description": s["description"], "input_schema": s["input_schema"]}
             for s in self.specs
-        ]
+        ] + self.skill_specs
 
     async def call(self, name: str, input: dict[str, Any], run_id: str) -> Any:
         """The tool's result, or `{"error": sentence}`."""
@@ -140,6 +172,8 @@ class ToolAdapter:
         return out.result if out.ok else {"error": out.error}
 
     async def invoke(self, name: str, input: Any, run_id: str) -> Outcome:
+        if name in SKILL_NAMES and self._skills:
+            return self._skill(name, input)
         if name not in self._names:
             return Outcome(
                 ok=False, error=f"There's no tool called {name[:MAX_NAME_SHOWN]}.", called=False
@@ -149,6 +183,16 @@ class ToolAdapter:
         if self._url is None:
             return await self._run_here(name, input)
         return await self._gateway(name, input, run_id)
+
+    def _skill(self, name: str, input: Any) -> Outcome:
+        """A skill call: answered here from the package's files, never counted as a tool call."""
+        if not isinstance(input, dict):
+            return Outcome(ok=False, error=NOT_AN_OBJECT, called=False)
+        if name == skills_local.USE_SKILL:
+            text = skills_local.use(self._skills_root, input.get("name"))
+        else:
+            text = skills_local.file(self._skills_root, input.get("name"), input.get("path"))
+        return Outcome(ok=True, result={"text": text}, called=False)
 
     async def _run_here(self, name: str, input: dict[str, Any]) -> Outcome:
         """Standalone mode: run the vendored tool in this process, checked as Zerolag's
@@ -307,8 +351,10 @@ async def run_loop(
     assert tools is not None
     deadline = time.monotonic() + RUN_DEADLINE_S
     messages = list(messages)
-    for turn in range(MAX_TURNS):
-        note = _final_note(state.made, deadline, turn)
+    # Skill calls are outside the tool-call limit, so they get turns of their own.
+    max_turns = MAX_TURNS + (MAX_SKILL_CALLS if _has_skills(offered) else 0)
+    for turn in range(max_turns):
+        note = _final_note(state.made, deadline, turn, max_turns)
         if note:
             return await _final(model, system, messages, offered, note, state)
         try:
@@ -353,13 +399,17 @@ async def _final(
     return text_of(blocks, stop)
 
 
-def _final_note(made: int, deadline: float, turn: int) -> str | None:
+def _has_skills(offered: list[dict[str, Any]]) -> bool:
+    return any(t["name"] in SKILL_NAMES for t in offered)
+
+
+def _final_note(made: int, deadline: float, turn: int, max_turns: int = MAX_TURNS) -> str | None:
     """Why this turn may not call tools, or None when it may."""
     if made >= MAX_TOOL_CALLS:
         return NOTE_CALLS
     if time.monotonic() >= deadline:
         return NOTE_TIME
-    if turn >= MAX_TURNS - 1:
+    if turn >= max_turns - 1:
         return NOTE_TURNS
     return None
 
@@ -374,7 +424,13 @@ async def _use(
     """Run one tool_use block (within the run's limits), trace it, and return its
     tool_result block. Refusals are traced too; only calls that ran count toward the limit."""
     started = time.monotonic()
-    if state.made >= MAX_TOOL_CALLS:
+    if block["name"] in SKILL_NAMES:  # outside the tool-call limit, with a count of their own
+        if state.skill_calls >= MAX_SKILL_CALLS:
+            out = Outcome(ok=True, result={"text": skills_local.TOO_MANY}, called=False)
+        else:
+            state.skill_calls += 1
+            out = await tools.invoke(block["name"], block["input"], run_id)
+    elif state.made >= MAX_TOOL_CALLS:
         out = Outcome(ok=False, error=CALLS_USED_UP, called=False)
     elif started >= deadline:
         out = Outcome(ok=False, error=OUT_OF_TIME, called=False)
@@ -388,12 +444,20 @@ async def _use(
         state.made += 1
     state.calls.append(_traced(block, out, int((time.monotonic() - started) * 1000)))
     content = json.dumps(out.result if out.ok else {"error": out.error}, ensure_ascii=False)
-    if len(content) > MAX_RESULT_CHARS:
-        content = content[:MAX_RESULT_CHARS] + TRUNCATED
+    if block["name"] not in SKILL_NAMES:  # a skill's is whole, and is the one with `<skill`
+        if len(content) > MAX_RESULT_CHARS:
+            content = content[:MAX_RESULT_CHARS] + TRUNCATED
+        content = neutralise(content)
     result: dict[str, Any] = {"type": "tool_result", "tool_use_id": block["id"], "content": content}
     if not out.ok:
         result["is_error"] = True
     return result
+
+
+def neutralise(content: str) -> str:
+    """A tool result's JSON with `<` escaped (a valid JSON escape), so data from the web, the
+    knowledge or an app can't pass for a `<skill>` block, which only a skill's own result is."""
+    return content.replace("<", "\\u003c")
 
 
 def approval_id(result: Any) -> str | None:

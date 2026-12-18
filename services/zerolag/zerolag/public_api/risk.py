@@ -36,6 +36,12 @@ def _tools(data: dict[str, Any] | None) -> set[str]:
     return {t for t in tools if isinstance(t, str)} if isinstance(tools, list) else set()
 
 
+def _skills(data: dict[str, Any] | None) -> list[str]:
+    refs = (data or {}).get("skills")
+    names = [r.get("name") for r in refs if isinstance(r, dict)] if isinstance(refs, list) else []
+    return [n for n in names if isinstance(n, str)]
+
+
 def risky_additions(previous: dict[str, Any] | None, latest: dict[str, Any]) -> list[str]:
     """Plain phrases for what `latest` adds over `previous` that isn't a read: "sends with
     Gmail", "all Slack actions", "the browser". Empty when it adds nothing risky."""
@@ -64,4 +70,8 @@ def risky_additions(previous: dict[str, Any] | None, latest: dict[str, Any]) -> 
         add(APPS)
     if added & set(BROWSER_TOOLS):
         add(BROWSER)
+    had_skills = set(_skills(previous))
+    for name in _skills(latest):
+        if name not in had_skills:
+            add(f'uses the skill "{name}"')
     return phrases

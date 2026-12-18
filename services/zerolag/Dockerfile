@@ -25,6 +25,7 @@ COPY services/ontology/zerolag_ontology services/ontology/zerolag_ontology
 COPY services/zerolag/migrations services/zerolag/migrations
 COPY services/zerolag/alembic.ini services/zerolag/alembic.ini
 COPY config config
+COPY skills skills
 COPY templates templates
 RUN uv sync --frozen --no-dev --package zerolag
 

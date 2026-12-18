@@ -632,6 +632,7 @@ function DraftView({
             ) : null}
             <Composer
               variant="inline"
+              skills
               inputRef={composerRef}
               className="mx-auto w-full max-w-[820px]"
               placeholder={placeholder}

@@ -41,7 +41,7 @@ Builds on plans 1 and 2 (merged). Branch from `main`; merge `main` into the bran
   the same card (first answer wins).
 - Permissions offered in the Studio after this plan: `read`, `read:sensitive`, `use`, `approve`,
   `delegate`, `build`, `deploy`, `admin`.
-- Migrations: next free numbers after `main`'s newest (0059 deploy_event_token in Task 1; then 0060–0062).
+- Migrations: next free numbers after `main`'s newest (`main`'s 0059 is skills; 0060 deploy_event_token in Task 1; then 0061–0063).
 - Changes to the builder's tools (Task 6) need the builder evals (`--no-cache` not required; compare
   with `services/zerolag/evals/BASELINE.md`).
 - `scripts/check` passes at the end of every task that touches code.
@@ -103,7 +103,7 @@ Builds on plans 1 and 2 (merged). Branch from `main`; merge `main` into the bran
 ### Task 2: Use tokens for backends
 
 **Files:**
-- Create: `services/zerolag/migrations/versions/0060_use_tokens.py`
+- Create: `services/zerolag/migrations/versions/0061_use_tokens.py`
 - Modify: `services/zerolag/zerolag/outside/models.py` (`PersonalToken.requested_by_id`)
 - Modify: `services/zerolag/zerolag/outside/tokens.py` (`create_use_token`)
 - Modify: `services/zerolag/zerolag/public_api/routes_deploy.py`
@@ -133,14 +133,14 @@ Builds on plans 1 and 2 (merged). Branch from `main`; merge `main` into the bran
   new token has exactly `["use"]` and the one agent; cap and expiry bounds; revoking the build token
   leaves the use token live; with confirmations off it is still a request.
 - [ ] **Step 2: Run to fail.** → FAIL.
-- [ ] **Step 3: Implement** (migration 0060 adds the column).
+- [ ] **Step 3: Implement** (migration 0061 adds the column).
 - [ ] **Step 4: Run** → PASS; `scripts/check py` → pass.
 - [ ] **Step 5: Commit** `feat(api): use tokens for backends, shown once after the owner approves`.
 
 ### Task 3: Use tokens on agent and employee addresses
 
 **Files:**
-- Create: `services/zerolag/migrations/versions/0061_agent_key_sealed.py`
+- Create: `services/zerolag/migrations/versions/0062_agent_key_sealed.py`
 - Modify: `services/zerolag/zerolag/runtime/models.py` (`AgentRuntime.agent_key_sealed`)
 - Modify: `services/zerolag/zerolag/runtime/deploy.py` (`_prepare` seals the key it makes or keeps)
 - Modify: `services/zerolag/zerolag/runtime/proxy.py` (accept a use token)
@@ -166,7 +166,7 @@ Builds on plans 1 and 2 (merged). Branch from `main`; merge `main` into the bran
   sentence; rotate keeps working; undeploy clears the sealed key; employee REST/MCP accept the token
   and the task carries `token_id`; employee with outside access off → 404; audit rows written.
 - [ ] **Step 2: Run to fail.** → FAIL.
-- [ ] **Step 3: Implement** (migration 0061).
+- [ ] **Step 3: Implement** (migration 0062).
 - [ ] **Step 4: Run** → PASS; `scripts/check py` → pass.
 - [ ] **Step 5: Commit** `feat(runtime): use tokens call agents and AI employees at their addresses`.
 
@@ -210,7 +210,7 @@ Builds on plans 1 and 2 (merged). Branch from `main`; merge `main` into the bran
 ### Task 5: Approvals in the integrated app
 
 **Files:**
-- Create: `services/zerolag/migrations/versions/0062_approval_decided_via.py`
+- Create: `services/zerolag/migrations/versions/0063_approval_decided_via.py`
 - Create: `services/zerolag/zerolag/public_api/routes_approve.py`
 - Modify: `services/zerolag/zerolag/connections/models.py` (`Approval.decided_via`)
 - Modify: `services/zerolag/zerolag/connections/approvals.py` (fingerprint; token decision rules)
@@ -245,7 +245,7 @@ Builds on plans 1 and 2 (merged). Branch from `main`; merge `main` into the bran
   another token's task → refused; no `approve` → 403; the Studio decision still works; first answer
   wins; `decided_via` recorded; a declined card counts as a decline in Level 8 signals as today.
 - [ ] **Step 2: Run to fail.** → FAIL.
-- [ ] **Step 3: Implement** (migration 0062).
+- [ ] **Step 3: Implement** (migration 0063).
 - [ ] **Step 4: Run** → PASS; `scripts/check py` → pass.
 - [ ] **Step 5: Commit** `feat(api): the firm's app answers its own AI employee's approvals`.
 

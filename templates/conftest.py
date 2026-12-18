@@ -89,6 +89,7 @@ def render(
     dest: Path,
     tools: list[dict[str, Any]] | None = None,
     extra: dict[str, Any] | None = None,
+    skills: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Render `templates/<template>/skeleton` into `dest`: `*.j2` files through Jinja
     (StrictUndefined, suffix dropped), everything else copied as is, then the slots.
@@ -112,6 +113,10 @@ def render(
     if tools is not None:
         context["tools"] = tools
     context["knowledge"] = any(t["name"] == "knowledge_search" for t in tools or [])
+    if skills:  # {name, description, version, body, files}: as Zerolag packs them
+        context["skills"] = [
+            {k: sk[k] for k in ("name", "description", "version")} for sk in skills
+        ]
     context.update(extra or {})  # e.g. `build`, `model_prices` (the task template)
     for shared, into in SHARED_DIRS.items():  # as Zerolag's renderer does
         shutil.copytree(
@@ -136,6 +141,13 @@ def render(
         out = dest / path
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(content)
+    for sk in skills or []:
+        base = dest / "skills" / sk["name"]
+        base.mkdir(parents=True, exist_ok=True)
+        (base / "SKILL.md").write_text(sk["body"])
+        for rel, content in sk.get("files", {}).items():
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (base / rel).write_text(content)
     return dest
 
 
@@ -389,6 +401,7 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
         gateway: FakeGateway | None = None,
         standalone: bool = False,
         local_tools: dict[str, Any] | None = None,
+        skills: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[Agent]:
         """`tools` renders the agent with those tool specs and points it at a fake gateway
         (`ZEROLAG_TOOLS_URL` set); without it the agent is a Level 1 agent. `standalone`
@@ -403,6 +416,7 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
             {"prompt.md": PROMPT, "tests/cases.yaml": CASES},
             tmp_path / f"pkg_{uuid.uuid4().hex[:6]}",
             tools=tools,
+            skills=skills,
         )
         main = import_main(package)
         fake = FakeModel(replies=list(replies or []))
