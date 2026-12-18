@@ -1,14 +1,14 @@
 """skills: an account's library of instruction-only skills, their versions, and per-owner
 Delegate preferences
 
-Revision ID: 0062
+Revision ID: 0059
 Revises: 0058
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0062"
+revision = "0059"
 down_revision = "0058"
 branch_labels = None
 depends_on = None
