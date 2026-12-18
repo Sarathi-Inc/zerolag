@@ -258,6 +258,18 @@ async def authenticate_and_commit(app: Any, bearer: str | None) -> PersonalToken
         return token
 
 
+async def limited_reach(db: AsyncSession, token_id: str | None) -> set[str] | None:
+    """The agents a personal token's work may see and use: None when there is no token (the
+    Studio's own work) or it reaches all agents, else its chosen agents (none for a token
+    that's gone)."""
+    if token_id is None:
+        return None
+    token = await db.get(PersonalToken, token_id)
+    if token is None:
+        return set()
+    return None if token.all_agents else set(token.project_ids or [])
+
+
 async def add_agent(db: AsyncSession, token_id: str, project_id: str) -> None:
     """An agent the token started joins its reach (a token for all agents already has it)."""
     token = await db.scalar(

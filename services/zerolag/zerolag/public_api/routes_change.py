@@ -6,7 +6,8 @@ With the token's `confirm_risky` on, keeping an improvement and reverting become
 requests when the agent is an AI employee (its new version is live at once) or deployed and
 running (it redeploys); a Can ask change does when the AI employee is active. The owner answers
 in Zerolag; approving runs the same logic as the owner ("owner" is the actor, as the Studio's
-own button), so a release or a redeploy starts in the background as it does there."""
+own button), so a release or a redeploy starts in the background as it does there. With it
+off, the token's keep and revert run at once and are recorded as "token"."""
 
 from typing import Any
 
@@ -33,7 +34,7 @@ from zerolag.public_api.body import created, json_body
 from zerolag.public_api.core import AGENT_NOT_FOUND, Ctx, Requested, agent, call, request_for
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import AgentAccess
+from zerolag.sharing.access import AgentAccess, actor_of
 from zerolag.versions import revert as reverting
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import AgentVersion
@@ -144,8 +145,9 @@ async def keep_improvement(ctx: Ctx, project_id: str, improvement: str) -> dict[
 async def _keep(
     owner: User, access: AgentAccess, request: Request, iid: str, accept: bool
 ) -> dict[str, Any]:
-    """The Studio's Approve as the owner: the agent's version now, and for an AI employee
-    what happens next (its shadow or canary), else None."""
+    """The Studio's Approve as the owner, recorded as "token" when `access` carries the token
+    (a direct keep): the agent's version now, and for an AI employee what happens next (its
+    shadow or canary), else None."""
     body = improve_routes.ApproveBody(acceptWarnings=accept)
     out = await improve_routes.approve_improvement(iid, owner, None, access, request, body)
     return {"version": out["current"], "notice": out.get("notice")}
@@ -283,12 +285,13 @@ async def _refuse_revert_early(db: AsyncSession, project: Project, number: int) 
 
 
 async def _revert(
-    app: FastAPI, project_id: str, number: int, expect: int | None = None
+    app: FastAPI, project_id: str, number: int, expect: int | None = None, actor: str = "owner"
 ) -> dict[str, Any]:
-    """The Studio's revert as the owner (it locks the agent in its own session, and starts a
-    deployed agent's redeploy in the background)."""
+    """The Studio's revert as `actor`: the owner (an approved request), or "token" when the
+    token reverts directly (it locks the agent in its own session, and starts a deployed
+    agent's redeploy in the background)."""
     try:
-        await reverting.revert_to(app, project_id, number, "owner", None, expect_current=expect)
+        await reverting.revert_to(app, project_id, number, actor, None, expect_current=expect)
     except reverting.Refused as e:
         if e.moved:
             raise OutsideRefused(409, requests.OUT_OF_DATE) from None
@@ -309,7 +312,7 @@ async def revert_version_view(ctx: Ctx, project_id: str, version: Any) -> dict[s
             await requests.create(db, ctx.token, REVERT, project, summary, pin, {"version": number})
         )
     await db.commit()  # revert_to locks the agent in its own transaction
-    return await _revert(ctx.request.app, project.id, number)
+    return await _revert(ctx.request.app, project.id, number, actor=actor_of(access))
 
 
 async def _revert_stale(db: AsyncSession, project: Project, pin: dict, payload: dict) -> bool:

@@ -8,6 +8,8 @@ An AI employee's next version is its base plan with the new rules: with the watc
 its shadow or canary (`autonomy.shadow.release`), without it its jobs use the new rules at
 once. A built agent's candidate becomes its next version, and a deployed agent is redeployed.
 `released_by` and the Changes line record who released it; the agent's own release says why.
+The owner's personal token releases as the owner's side (`released_by` "owner"), and its
+Changes line, deploy history and redeploy say "token".
 A refusal raises `improve.start.Refused`."""
 
 import logging
@@ -127,7 +129,7 @@ async def _approved(
     """The proposal is approved as version `number`; the items still proposed go live (they
     are the ones this version carries). Returns their ids (the caller commits)."""
     row.status, row.version_number, row.approved_at = "approved", number, _now()
-    row.released_by = actor
+    row.released_by = "agent" if actor == "agent" else "owner"  # a token is the owner's side
     if sentence != row.sentence:
         row.sentence = sentence
     ids = await store.mark_live(db, [str(i) for i in row.feedback_ids or []], number)
@@ -146,7 +148,7 @@ async def release(
     """Release the proposal (see the module). `sentence` replaces the proposal's own (the
     owner may edit it). Returns what happens next for an AI employee (its shadow or canary),
     else None. Raises `Refused`."""
-    assert actor in RELEASERS
+    assert actor in (*RELEASERS, "token")
     settings = app.state.settings
     by_itself = {"actor": actor, "reason": RELEASED_BY_ITSELF if actor == "agent" else None}
     async with app.state.sessionmaker() as db:

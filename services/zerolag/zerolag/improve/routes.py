@@ -461,7 +461,7 @@ async def approve_improvement(
         notice = await release_mod.release(
             app,
             iid,
-            "owner",
+            actor_of(access),  # "token" for the owner's personal token
             bool(body and body.accept_warnings),
             sentence=(body.sentence.strip() if body and body.sentence else None) or None,
         )

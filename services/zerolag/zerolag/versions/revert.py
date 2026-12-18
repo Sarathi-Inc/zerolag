@@ -5,6 +5,7 @@ Pin the version, close the stale improvements and mark the undone feedback rever
 in the Changes list (`actor` "agent" for a rollback, with its `reason`), record the move in the
 deploy history for an AI employee (its jobs read the pinned rules from now), then redeploy a
 deployed agent with `actor`. A failed redeploy leaves the version pinned, as an approval does.
+The owner's personal token (`actor` "token") reverts as the owner does, recorded as "token".
 
 The owner's Revert away from a current `improve` version whose rules watch is still open counts
 as undoing that release: the watch closes `undone` and the agent is demoted."""
@@ -29,6 +30,8 @@ from zerolag.versions import store
 from zerolag.versions.models import AgentVersion
 
 log = logging.getLogger(__name__)
+
+PEOPLE = ("owner", "token")  # a person's revert (the owner's own, or their personal token's)
 
 REVERTED_REASON = "The agent was reverted."
 OLDER_PLAN = "That version used an older plan. Change the plan in the builder instead."
@@ -126,7 +129,7 @@ async def revert_to(
         project.current_version_id = version.id
         summary = (
             f"Reverted to v{number}."
-            if actor == "owner"
+            if actor in PEOPLE
             else ROLLED_BACK.format(p=number, sentence=reason or "")
         )
         await store.record_change(
@@ -139,7 +142,7 @@ async def revert_to(
             actor=actor,
             reason=reason,
         )
-        if actor == "owner":
+        if actor in PEOPLE:
             await _undo_watch(db, app, project.id, current)
         if employee:  # its jobs read the pinned rules from now
             await history.record_live(
@@ -162,7 +165,9 @@ async def revert_to(
     if deployed:
         try:
             # "owner" is the default (the owner's redeploy is called as it always was)
-            moved_by = {} if actor == "owner" else {"actor": actor, "rollback": True}
+            moved_by: dict[str, Any] = {} if actor == "owner" else {"actor": actor}
+            if actor == "agent":
+                moved_by["rollback"] = True
             await deploy._start_deploy(app, project_id, False, build_id=build_id, **moved_by)
         except deploy._NotReady:
             raise Refused(409, deploy.NOT_READY_MESSAGE) from None

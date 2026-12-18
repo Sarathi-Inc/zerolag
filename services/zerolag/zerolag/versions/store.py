@@ -195,14 +195,17 @@ async def add_employee_version(
     return version
 
 
-async def ensure_employee_version(db: AsyncSession, employee: Employee) -> AgentVersion:
-    """The employee's current version; an employee made before employees had versions gets
-    version 1 now, on the plan version it runs, with no learned rules. The caller commits."""
+async def ensure_employee_version(
+    db: AsyncSession, employee: Employee, *, actor: str = "owner"
+) -> AgentVersion:
+    """The employee's current version; an employee made before employees had versions (or
+    activated just now, by `actor`) gets version 1 now, on the plan version it runs, with no
+    learned rules. The caller commits."""
     version = await current_version(db, employee.project_id)
     if version is not None:
         return version
     return await add_employee_version(
-        db, employee.project_id, employee.owner_id, employee.prd_version, "", "plan"
+        db, employee.project_id, employee.owner_id, employee.prd_version, "", "plan", actor=actor
     )
 
 
