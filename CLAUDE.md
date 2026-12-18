@@ -73,7 +73,7 @@ only the rules and the map.
 | `…/generate/` | Builds: fills a template's slots, runs checks and test cases. |
 | `…/runtime/` | Test previews, deploys, the public agent proxy (`/agents/<slug>/…`), Docker target. |
 | `…/proxy/` | Model gateway: tokens, metering, limits (daily cap, agents' share), OpenAI conversion. |
-| `…/public_api/` | `/v1` read API for personal tokens (`zlp_`): bearer token, default deny, permissions `read`, `read:sensitive`, `use`, `delegate` (`read:sensitive` implies `read`), reach, daily cap, audit log; user text returned as `{"untrusted": true, "data": …}`. `/mcp` uses the same token. |
+| `…/public_api/` | `/v1` read API for personal tokens (`zlp_`): bearer token, default deny, permissions `read`, `read:sensitive`, `build`, `use`, `delegate` (`read:sensitive` and `build` imply `read`), reach, daily cap, audit log; build calls run builder turns in the background, and risky ones become confirmation requests (`/v1/requests`) only the owner answers; user text returned as `{"untrusted": true, "data": …}`. `/mcp` uses the same token. |
 | `…/tools/` | Tool gateway (`POST /tools/{name}`) and the built-in tools. |
 | `…/models_catalog/` | Model catalog, tiers and routing. |
 | `…/usage/` | Usage and history APIs. |
