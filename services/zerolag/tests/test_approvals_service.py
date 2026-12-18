@@ -56,6 +56,14 @@ def _send(to="a@b.co", body="hi") -> ItemIn:
     return ItemIn("gmail", "GMAIL_SEND_EMAIL", "send", {"to": to, "body": body}, "Email " + to)
 
 
+def _mail(to="a@b.co") -> ItemIn:
+    """An email with Composio's own recipient field, so "always allow" can scope it."""
+    return ItemIn("gmail", "GMAIL_SEND_EMAIL", "send", {"recipient_email": to}, "Email " + to)
+
+
+SEND_ARGS = {"recipient_email": "a@b.co"}
+
+
 async def _create(sm, cfg, items, agent=AGENT, **kw) -> Approval:
     async with sm() as s:
         a = await svc.create(
@@ -378,39 +386,44 @@ async def test_standing_permission_only_for_write_and_send(sm, cfg):
         ItemIn("gmail", "GMAIL_SEND_EMAIL", "read", {"n": 3}),
     ]
     pay_id, delete_id, read_id = await _items(sm, cfg, risky)
-    (send_id,) = await _items(sm, cfg, [_send()])
+    (send_id,) = await _items(sm, cfg, [_mail()])
     async with sm() as s:
         for item_id in (pay_id, delete_id, read_id):
             with pytest.raises(ApprovalError, match="Only writes and sends"):
-                await svc.grant_standing(s, OWNER, item_id)
+                await svc.grant_standing(s, OWNER, item_id, cfg)
         # Another owner can't grant from this owner's item.
         with pytest.raises(ApprovalError, match="aren't part of this approval"):
-            await svc.grant_standing(s, OTHER, send_id)
-        await svc.grant_standing(s, OWNER, send_id)
-        await svc.grant_standing(s, OWNER, send_id)
+            await svc.grant_standing(s, OTHER, send_id, cfg)
+        await svc.grant_standing(s, OWNER, send_id, cfg)
+        await svc.grant_standing(s, OWNER, send_id, cfg)
         await s.commit()
     async with sm() as s:
         allowed = svc.allowed_by_standing
-        assert await allowed(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send")
+        assert await allowed(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send", SEND_ARGS)
         # A row can never cover pay or delete, even if one exists for that name.
         assert not await allowed(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "pay")
         assert not await allowed(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "delete")
-        assert not await allowed(s, OWNER, "agt_2", "gmail", "GMAIL_SEND_EMAIL", "send")
-        assert not await allowed(s, OTHER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send")
-        assert not await allowed(s, OWNER, None, "gmail", "GMAIL_SEND_EMAIL", "send")
-        assert await svc.revoke_standing(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL")
+        assert not await allowed(s, OWNER, "agt_2", "gmail", "GMAIL_SEND_EMAIL", "send", SEND_ARGS)
+        assert not await allowed(s, OTHER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send", SEND_ARGS)
+        assert not await allowed(s, OWNER, None, "gmail", "GMAIL_SEND_EMAIL", "send", SEND_ARGS)
+        (rule,) = await svc.rules_for(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL")
+        assert (rule.scope_kind, rule.scope) == ("recipients", {"exact": "a@b.co"})
+        assert not await allowed(
+            s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send", {"recipient_email": "z@b.co"}
+        )
+        assert await svc.revoke_rule(s, OWNER, AGENT, rule.id)
         await s.commit()
     async with sm() as s:
         assert not await svc.allowed_by_standing(
-            s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send"
+            s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send", SEND_ARGS
         )
 
 
 async def test_standing_permission_needs_an_agent(sm, cfg):
-    (item_id,) = await _items(sm, cfg, [_send()], agent=None)
+    (item_id,) = await _items(sm, cfg, [_mail()], agent=None)
     async with sm() as s:
         with pytest.raises(ApprovalError, match="Only an agent's actions"):
-            await svc.grant_standing(s, OWNER, item_id)
+            await svc.grant_standing(s, OWNER, item_id, cfg)
 
 
 async def test_knowledge_saves_cant_be_always_allowed(sm, cfg):
@@ -424,7 +437,7 @@ async def test_knowledge_saves_cant_be_always_allowed(sm, cfg):
     (item_id,) = await _items(sm, cfg, [knowledge])
     async with sm() as s:
         with pytest.raises(ApprovalError) as exc:
-            await svc.grant_standing(s, OWNER, item_id)
+            await svc.grant_standing(s, OWNER, item_id, cfg)
     assert str(exc.value) == (
         "Knowledge saves from outside Zerolag can't be always allowed; each one needs your "
         "approval."
@@ -436,10 +449,10 @@ async def test_knowledge_saves_cant_be_always_allowed(sm, cfg):
 
 
 async def test_forget_agent(sm, cfg):
-    (send_id,) = await _items(sm, cfg, [_send()])
-    other = await _create(sm, cfg, [_send("x@y.co")], agent="agt_2")
+    (send_id,) = await _items(sm, cfg, [_mail()])
+    other = await _create(sm, cfg, [_mail("x@y.co")], agent="agt_2")
     async with sm() as s:
-        await svc.grant_standing(s, OWNER, send_id)
+        await svc.grant_standing(s, OWNER, send_id, cfg)
         await s.commit()
     async with sm() as s:
         item = await s.get(ApprovalItem, send_id)
@@ -451,7 +464,52 @@ async def test_forget_agent(sm, cfg):
     assert (await _load(sm, other.id)).status == "pending"
     async with sm() as s:
         assert not await svc.allowed_by_standing(
-            s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send"
+            s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send", SEND_ARGS
+        )
+
+
+SQL = "SUPABASE_BETA_RUN_SQL_QUERY"
+
+
+def _sql(q: str) -> ItemIn:
+    return ItemIn("supabase", SQL, "write", {"ref": "p1", "query": q}, "Run SQL")
+
+
+async def test_sql_rules_come_from_the_stored_query(sm, cfg):
+    ins, bad = await _items(
+        sm, cfg, [_sql("insert into leads (a) values (1)"), _sql("delete from leads where id = 1")]
+    )
+    async with sm() as s:
+        ids = await svc.grant_rule(s, OWNER, ins, settings=cfg)
+        assert ids == await svc.grant_rule(s, OWNER, ins, settings=cfg)  # no duplicate
+        with pytest.raises(ApprovalError, match="Deletes rows."):
+            await svc.grant_rule(
+                s, OWNER, bad, settings=cfg
+            )  # e.g. edited into a delete before approving
+        await s.commit()
+    async with sm() as s:
+        (rule,) = await svc.rules_for(s, OWNER, AGENT, "supabase", SQL)
+        assert rule.scope_kind == "sql"
+        assert rule.scope == {"project": "p1", "statement": "insert", "table": "public.leads"}
+        ok = {"ref": "p1", "query": "insert into leads (b) values (2)"}
+        assert await svc.allowed_by_standing(s, OWNER, AGENT, "supabase", SQL, "write", ok)
+        other = {"ref": "p2", "query": "insert into leads (b) values (2)"}
+        assert not await svc.allowed_by_standing(s, OWNER, AGENT, "supabase", SQL, "write", other)
+
+
+async def test_rule_choices(sm, cfg):
+    acme, free = await _items(sm, cfg, [_mail("a@acme.com"), _mail("x@gmail.com")])
+    async with sm() as s:
+        await svc.grant_rule(s, OWNER, acme, "domain", cfg)
+        with pytest.raises(ApprovalError, match="Only writes and sends"):
+            await svc.grant_rule(s, OWNER, free, "domain", cfg)
+        await s.commit()
+    async with sm() as s:
+        (rule,) = await svc.rules_for(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL")
+        assert rule.scope == {"domain": "acme.com"}
+        args = {"recipient_email": "b@acme.com"}
+        assert await svc.allowed_by_standing(
+            s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send", args
         )
 
 

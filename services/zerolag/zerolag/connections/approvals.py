@@ -32,10 +32,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.config import Settings
-from zerolag.connections import crypto
+from zerolag.connections import crypto, scopes
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval, ApprovalItem, StandingPermission
 from zerolag.connections.provider import ConnectionProvider
+from zerolag.connections.risk import call_risk
+from zerolag.connections.scopes import Scope
+from zerolag.ids import new_id
 from zerolag.proxy.tokens import OUTSIDE_DELEGATE, ModelToken
 
 MAX_ITEMS = 50
@@ -101,6 +104,7 @@ class ItemIn:
     args: dict[str, Any] = field(default_factory=dict)
     label: str = ""
     screenshot: bytes | None = None  # JPEG preview (browser steps), stored encrypted
+    note: str | None = None  # why it's a card (e.g. the daily limit)
 
 
 def _now() -> datetime:
@@ -326,6 +330,7 @@ async def create(
             selected=True,
             edited=False,
             status="pending",
+            note=i.note,
         )
         for n, (i, h, plain) in enumerate(zip(items, hashes, plains, strict=True))
     ]
@@ -522,20 +527,92 @@ async def expire_due(db: AsyncSession, now: datetime | None = None) -> list[str]
     return ids
 
 
+def scope_key(scope: dict) -> str:
+    """The hash of a rule's scope, in the rules' unique key (`{}` for an `any` rule)."""
+    canon = json.dumps(scope, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode()).hexdigest()
+
+
+async def rules_for(
+    db: AsyncSession, owner_id: str, agent_id: str, app: str, action: str
+) -> list[StandingPermission]:
+    """This agent's "always allow" rules for one app action."""
+    return list(
+        (
+            await db.scalars(
+                select(StandingPermission).where(
+                    StandingPermission.owner_id == owner_id,
+                    StandingPermission.agent_id == agent_id,
+                    StandingPermission.app == app,
+                    StandingPermission.action == action,
+                )
+            )
+        ).all()
+    )
+
+
+def as_scope(rule: StandingPermission) -> Scope:
+    return Scope(rule.scope_kind, dict(rule.scope or {}))  # type: ignore[arg-type]
+
+
+async def matching_rule(
+    db: AsyncSession,
+    owner_id: str,
+    agent_id: str | None,
+    app: str,
+    action: str,
+    risk: str,
+    args: dict | None = None,
+    found: list[str] | None = None,
+) -> StandingPermission | None:
+    """The agent's rule that lets this write or send run without asking, if any. Never for
+    pay, delete or read, a dev token, browser steps or knowledge saves. A draft send uses its
+    email action's rules (`resolve_recipients.rules_of`), with `found` recipients."""
+    if risk not in STANDING_RISKS or agent_id is None or app in (BROWSER_APP, KNOWLEDGE_APP):
+        return None
+    resolver = scopes.resolver_for(action)
+    rules_action = resolver.get("rules_of", action) if resolver else action
+    for rule in await rules_for(db, owner_id, agent_id, app, rules_action):
+        if rule.scope_kind == "any" and rules_action != action:
+            continue  # a broad email rule never covers a draft whose recipients are unknown
+        if scopes.covered([as_scope(rule)], app, action, args or {}, found):
+            return rule
+    return None
+
+
 async def allowed_by_standing(
-    db: AsyncSession, owner_id: str, agent_id: str | None, app: str, action: str, risk: str
+    db: AsyncSession,
+    owner_id: str,
+    agent_id: str | None,
+    app: str,
+    action: str,
+    risk: str,
+    args: dict | None = None,
 ) -> bool:
-    """True only for a write or send the owner has always allowed for this agent."""
-    if risk not in STANDING_RISKS or agent_id is None or app == BROWSER_APP:
-        return False
-    row = await db.get(StandingPermission, (owner_id, agent_id, app, action))
-    return row is not None
+    """True when one of the agent's rules covers this write or send."""
+    return await matching_rule(db, owner_id, agent_id, app, action, risk, args) is not None
 
 
-async def grant_standing(db: AsyncSession, owner_id: str, item_id: str) -> None:
-    """Always allow the agent's action in this owner's approval item. The app, action, risk and
-    agent come from the stored item and its approval, never from the caller. Write and send
-    only; never pay, delete or read."""
+async def grant_standing(
+    db: AsyncSession, owner_id: str, item_id: str, settings: Settings | None = None
+) -> list[str]:
+    """`grant_rule` with the item's first offered option."""
+    return await grant_rule(db, owner_id, item_id, settings=settings)
+
+
+async def grant_rule(
+    db: AsyncSession,
+    owner_id: str,
+    item_id: str,
+    choice: str = "default",
+    settings: Settings | None = None,
+) -> list[str]:
+    """Always allow what the owner ticked on this approval item; the rules' ids.
+
+    The app, action, agent and arguments come from the stored item (after the owner's edits)
+    and its approval, never from the caller: the caller only picks which offered option
+    ("default", "exact" or "domain"). Writes and sends only, never pay, delete or read, and
+    only what `scopes.options` offers for the item's final arguments."""
     row = (
         await db.execute(
             select(ApprovalItem, Approval.agent_id)
@@ -549,35 +626,67 @@ async def grant_standing(db: AsyncSession, owner_id: str, item_id: str) -> None:
     if is_login_request(item):
         if agent_id is None:
             raise ApprovalError(MSG_NO_AGENT)
-        await grant_login(db, owner_id, agent_id, item)
-        return
+        await grant_login(db, owner_id, agent_id, item, settings)
+        return []
     if is_browser(item):
         raise ApprovalError(MSG_BROWSER_NO_STANDING)
     if item.app == KNOWLEDGE_APP:
         raise ApprovalError(MSG_KNOWLEDGE_NO_STANDING)
-    if item.risk not in STANDING_RISKS:
-        raise ApprovalError(MSG_NO_STANDING)
     if agent_id is None:
         raise ApprovalError(MSG_NO_AGENT)
-    await db.execute(
-        pg_insert(StandingPermission)
-        .values(
-            owner_id=owner_id,
-            agent_id=agent_id,
-            app=item.app,
-            action=item.action,
-            created_at=_now(),
+    try:
+        args = item_args(item, settings)
+    except (ConnectionsError, ValueError) as exc:
+        raise ApprovalError(MSG_NO_STANDING) from exc
+    risk = call_risk(item.app, item.action, item.risk, args)  # type: ignore[arg-type]
+    offered = scopes.options(item.app, item.action, risk, args)
+    if not offered:
+        raise ApprovalError(
+            scopes.blocked_reason(item.app, item.action, risk, args) or MSG_NO_STANDING
         )
-        .on_conflict_do_nothing()
-    )
+    picked = next((o for o in offered if o.choice == choice), None)
+    if picked is None:
+        if choice != "default":
+            raise ApprovalError(MSG_NO_STANDING)
+        picked = offered[0]
+    ids: list[str] = []
+    for sc in picked.scopes:
+        key = scope_key(sc.data)
+        await db.execute(
+            pg_insert(StandingPermission)
+            .values(
+                id=new_id("spr"),
+                owner_id=owner_id,
+                agent_id=agent_id,
+                app=item.app,
+                action=item.action,
+                scope_kind=sc.kind,
+                scope=sc.data,
+                scope_key=key,
+                created_at=_now(),
+            )
+            .on_conflict_do_nothing()
+        )
+        rid = await db.scalar(
+            select(StandingPermission.id).where(
+                StandingPermission.owner_id == owner_id,
+                StandingPermission.agent_id == agent_id,
+                StandingPermission.app == item.app,
+                StandingPermission.action == item.action,
+                StandingPermission.scope_kind == sc.kind,
+                StandingPermission.scope_key == key,
+            )
+        )
+        if rid:
+            ids.append(rid)
+    return ids
 
 
 async def has_login_permission(
     db: AsyncSession, owner_id: str, agent_id: str, permission: str
 ) -> bool:
     """True if the owner allowed this agent this saved login (`use_login:<profile id>`)."""
-    row = await db.get(StandingPermission, (owner_id, agent_id, BROWSER_APP, permission))
-    return row is not None
+    return bool(await rules_for(db, owner_id, agent_id, BROWSER_APP, permission))
 
 
 async def grant_login(
@@ -653,12 +762,36 @@ async def settle_login_requests(
 async def revoke_standing(
     db: AsyncSession, owner_id: str, agent_id: str, app: str, action: str
 ) -> bool:
-    row = await db.get(StandingPermission, (owner_id, agent_id, app, action))
-    if row is None:
-        return False
-    await db.delete(row)
+    """Remove the agent's broad (`any`) rule for one action (the older revoke path)."""
+    gone = (
+        await db.scalars(
+            delete(StandingPermission)
+            .where(
+                StandingPermission.owner_id == owner_id,
+                StandingPermission.agent_id == agent_id,
+                StandingPermission.app == app,
+                StandingPermission.action == action,
+                StandingPermission.scope_kind == "any",
+            )
+            .returning(StandingPermission.id)
+        )
+    ).all()
     await db.flush()
-    return True
+    return bool(gone)
+
+
+async def revoke_rule(db: AsyncSession, owner_id: str, agent_id: str, rule_id: str) -> bool:
+    gone = await db.scalar(
+        delete(StandingPermission)
+        .where(
+            StandingPermission.id == rule_id,
+            StandingPermission.owner_id == owner_id,
+            StandingPermission.agent_id == agent_id,
+        )
+        .returning(StandingPermission.id)
+    )
+    await db.flush()
+    return gone is not None
 
 
 async def forget_agent(db: AsyncSession, owner_id: str, agent_id: str) -> list[str]:

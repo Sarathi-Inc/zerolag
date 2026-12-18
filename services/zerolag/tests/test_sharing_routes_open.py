@@ -497,6 +497,9 @@ HELPER = [
 NOT_SHARED = [
     ("GET", "/api/agents/{pid}/permissions", None),
     ("DELETE", "/api/agents/{pid}/permissions/gmail/send", None),
+    ("DELETE", "/api/agents/{pid}/permissions/spr_x", None),
+    ("GET", "/api/agents/{pid}/auto-limit", None),
+    ("PUT", "/api/agents/{pid}/auto-limit", {"limit": 5}),
     *OUTSIDE,
 ]
 

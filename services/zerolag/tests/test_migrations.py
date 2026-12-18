@@ -1161,7 +1161,7 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0054"]
+    assert script.get_heads() == ["0055"]
     revisions = list(reversed(list(script.walk_revisions())))
     for n, rev in enumerate(revisions, start=1):
         assert rev.revision == f"{n:04d}"
@@ -1175,4 +1175,44 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
     cfg.attributes["url"] = migrate_url
     command.upgrade(cfg, "head")
     command.downgrade(cfg, "0042")
+    command.upgrade(cfg, "head")
+
+
+def test_scoped_rules_migration_keeps_old_rules_as_any() -> None:
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0054")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1','a@b.c','x', now())"
+        )
+    )
+    for action in ("GMAIL_SEND_EMAIL", "SUPABASE_BETA_RUN_SQL_QUERY"):
+        asyncio.run(
+            run(
+                "INSERT INTO standing_permissions (owner_id, agent_id, app, action, created_at) "
+                f"VALUES ('u1','agt','x','{action}', now())"
+            )
+        )
+    command.upgrade(cfg, "head")
+    rows = asyncio.run(
+        run("SELECT action, scope_kind, scope::text, id LIKE 'spr_%' FROM standing_permissions")
+    )
+    assert [tuple(r) for r in rows] == [("GMAIL_SEND_EMAIL", "any", "{}", True)]
+    command.downgrade(cfg, "0054")
     command.upgrade(cfg, "head")

@@ -77,6 +77,7 @@ class AppCall(Base):
             name="ck_app_calls_outcome",
         ),
         Index("ix_app_calls_owner_id_created_at", "owner_id", "created_at"),
+        Index("ix_app_calls_agent_id_outcome_created_at", "agent_id", "outcome", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("apc"))
@@ -89,6 +90,8 @@ class AppCall(Base):
     outcome: Mapped[str] = mapped_column(String)
     duration_ms: Mapped[int] = mapped_column(Integer)
     args_sha256: Mapped[str] = mapped_column(String)
+    # The "always allow" rule that let an auto_approved call run.
+    rule_id: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -170,17 +173,43 @@ class ApprovalItem(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # A browser step's preview: the JPEG, base64 then Fernet-encrypted. Served to the owner only.
     screenshot_ciphertext: Mapped[str | None] = mapped_column(Text, default=None)
+    # Why it's a card rather than running on its own, when that needs saying (a daily limit).
+    note: Mapped[str | None] = mapped_column(String, default=None)
+
+
+# The scope_key of an `any` rule: sha256 of "{}".
+ANY_SCOPE_KEY = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
 
 
 class StandingPermission(Base):
-    """The owner's "always allow" for one agent's write or send action in one app."""
+    """The owner's "always allow" for one agent's action in one app, with what it covers:
+    `any` call, one SQL statement kind on one table in one project (`sql`), or one recipient or
+    company domain (`recipients`). See connections/scopes.py."""
 
     __tablename__ = "standing_permissions"
-
-    owner_id: Mapped[str] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    __table_args__ = (
+        CheckConstraint(
+            "scope_kind IN ('any','sql','recipients')", name="ck_standing_permissions_scope_kind"
+        ),
+        UniqueConstraint(
+            "owner_id",
+            "agent_id",
+            "app",
+            "action",
+            "scope_kind",
+            "scope_key",
+            name="uq_standing_permissions_rule",
+        ),
+        Index("ix_standing_permissions_owner_agent", "owner_id", "agent_id"),
     )
-    agent_id: Mapped[str] = mapped_column(String, primary_key=True)
-    app: Mapped[str] = mapped_column(String, primary_key=True)
-    action: Mapped[str] = mapped_column(String, primary_key=True)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("spr"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    agent_id: Mapped[str] = mapped_column(String)
+    app: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String)
+    scope_kind: Mapped[str] = mapped_column(String, default="any", server_default="any")
+    scope: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # sha256 of the scope's canonical JSON, so the unique key can include it.
+    scope_key: Mapped[str] = mapped_column(String, default=ANY_SCOPE_KEY)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

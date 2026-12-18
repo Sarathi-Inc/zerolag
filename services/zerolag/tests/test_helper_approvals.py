@@ -32,6 +32,7 @@ from zerolag.config import Settings
 from zerolag.connections import approvals as svc
 from zerolag.connections import composite
 from zerolag.connections import tools as app_tools
+from zerolag.connections.approvals import rules_for
 from zerolag.connections.executor import run_approved
 from zerolag.connections.fake import FakeProvider
 from zerolag.connections.models import Approval, ApprovalItem, Connection, StandingPermission
@@ -223,7 +224,7 @@ async def test_a_helpers_batch_runs_no_reads_and_asks_for_everything(mapp, gmail
     ]
     r = await _call(mapp, s, helper, "app_propose", {"summary": "Weekly", "actions": actions})
     assert r["status"] == "approval_required" and r["message"] == OWNER_WAIT
-    assert r["counts"] == {"read_ran": 0, "waiting": 3} and r["reads"] == []
+    assert r["counts"] == {"read_ran": 0, "auto_ran": 0, "waiting": 3} and r["reads"] == []
     assert gmail.calls == []
     approval = await _row(mapp, Approval, r["approval_id"])
     assert approval.requested_by == s["hid"]
@@ -250,7 +251,7 @@ async def test_a_helpers_card_is_never_merged_with_the_owners(mapp, gmail):
 async def test_always_allow_on_a_helper_card_still_asks_next_time(mapp, gmail):
     s = await _setup(mapp)
     helper = await _token(mapp, s, s["hid"])
-    r = await _call(mapp, s, helper, "app_run", _run(SEND, to="a@b.co"))
+    r = await _call(mapp, s, helper, "app_run", _run(SEND, recipient_email="a@b.co"))
     (item,) = await _items(mapp, r["approval_id"])
     d = await s["owner"].post(
         f"/api/approvals/{r['approval_id']}/decision",
@@ -261,9 +262,9 @@ async def test_always_allow_on_a_helper_card_still_asks_next_time(mapp, gmail):
     await run_approved(mapp, r["approval_id"])
     assert [c[2] for c in gmail.calls] == [SEND]  # the approved send ran once
     async with mapp.state.sessionmaker() as db:
-        granted = await db.get(StandingPermission, (s["oid"], s["pid"], "gmail", SEND))
-    assert granted is not None
-    nxt = await _call(mapp, s, helper, "app_run", _run(SEND, to="z@b.co"))
+        granted = await rules_for(db, s["oid"], s["pid"], "gmail", SEND)
+    assert granted
+    nxt = await _call(mapp, s, helper, "app_run", _run(SEND, recipient_email="a@b.co"))
     assert nxt["status"] == "approval_required"
     assert [c[2] for c in gmail.calls] == [SEND]
 

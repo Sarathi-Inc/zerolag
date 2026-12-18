@@ -227,9 +227,12 @@ def _recipient_ok(kind: RecipientKind, who: str, scopes: list[Scope]) -> bool:
             continue
         if kind == "channel" and s.data.get("channel") == who:
             return True
-        if kind == "email" and _valid_email(who):
-            if s.data.get("exact") == who or s.data.get("domain") == domain_of(who):
-                return True
+        if (
+            kind == "email"
+            and _valid_email(who)
+            and (s.data.get("exact") == who or s.data.get("domain") == domain_of(who))
+        ):
+            return True
     return False
 
 

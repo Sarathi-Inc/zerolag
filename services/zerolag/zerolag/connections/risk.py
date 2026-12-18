@@ -104,6 +104,11 @@ def classify(app: str, action: ActionInfo, overrides_path: Path | None = None) -
     return min(found, key=_RANK.index) if found else "write"
 
 
+def sql_actions(overrides_path: Path | None = None) -> dict[str, str]:
+    """Each listed SQL action and the argument that holds its query."""
+    return _load_sql_actions(overrides_path or RISK_CONFIG)
+
+
 def sql_call(
     app: str, action: str, args: dict[str, Any], overrides_path: Path | None = None
 ) -> SqlCall | None:

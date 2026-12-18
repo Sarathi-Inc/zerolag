@@ -1,0 +1,162 @@
+"""One decision for every app call an agent makes: run it now, or ask the owner.
+
+Order (the first that applies wins):
+
+1. a collaborator's test: ask (every call, reads too);
+2. a read: run;
+3. Delegate over a personal token, a dev token (no agent), or a risk that rules never cover
+   (delete, pay): ask;
+4. a send whose recipients live elsewhere (a Gmail draft): find them with the configured read;
+   none found: ask;
+5. no rule of this agent covers the call (connections/scopes.py): ask;
+6. the agent's automatic calls in the last 24 hours reached its daily limit: ask, with a note;
+7. run, recording the rule.
+
+`app_run` and `app_propose` both use `decide`, so a batch can never do what a single call
+can't. Rules only ever skip a card; nothing here can make a card's action run.
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+
+from zerolag.builder.models import Project
+from zerolag.connections import approvals, scopes
+from zerolag.connections.models import AppCall
+from zerolag.connections.risk import Risk, call_risk
+from zerolag.proxy.tokens import OUTSIDE_DELEGATE, ModelToken
+
+DEFAULT_DAILY_LIMIT = 200
+LIMIT_NOTE = "Daily limit of {n} automatic actions reached."
+WINDOW = timedelta(hours=24)
+
+# Reads a resolver's configured action: (ok, result).
+Lookup = Callable[[dict, dict], Awaitable[list[str] | None]]
+
+
+@dataclass(frozen=True)
+class Decision:
+    run: bool
+    risk: str
+    rule_id: str | None = None
+    note: str | None = None
+
+
+async def decide(
+    sessionmaker: Any,
+    token: ModelToken,
+    app: str,
+    action: str,
+    base_risk: Risk,
+    args: dict,
+    *,
+    helper: bool,
+    lookup: Lookup | None = None,
+) -> Decision:
+    risk = call_risk(app, action, base_risk, args)
+    if helper:
+        return Decision(False, risk)
+    if risk == "read":
+        return Decision(True, risk)
+    if (
+        token.agent_id is None
+        or token.purpose == OUTSIDE_DELEGATE
+        or risk not in scopes.STANDING_RISKS
+    ):
+        return Decision(False, risk)
+    found: list[str] | None = None
+    resolver = scopes.resolver_for(action)
+    if resolver is not None:
+        found = await lookup(resolver, args) if lookup is not None else None
+        if not found:
+            return Decision(False, risk)
+    async with sessionmaker() as db:
+        rule = await approvals.matching_rule(
+            db, token.owner_id, token.agent_id, app, action, risk, args, found
+        )
+        if rule is None:
+            return Decision(False, risk)
+        limit = await db.scalar(
+            select(Project.auto_daily_limit).where(Project.id == token.agent_id)
+        )
+        limit = DEFAULT_DAILY_LIMIT if limit is None else limit
+        used = await db.scalar(
+            select(func.count())
+            .select_from(AppCall)
+            .where(
+                AppCall.agent_id == token.agent_id,
+                AppCall.outcome == "auto_approved",
+                AppCall.created_at >= datetime.now(UTC) - WINDOW,
+            )
+        )
+    if (used or 0) >= limit:
+        return Decision(False, risk, note=LIMIT_NOTE.format(n=limit))
+    return Decision(True, risk, rule.id)
+
+
+# --- recipients found by a read (a Gmail draft) ------------------------------------------------
+
+_HEADER_NAMES = frozenset(["to", "cc", "bcc"])
+
+
+def _strings(v: Any) -> list[str]:
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, list):
+        out: list[str] = []
+        for x in v:
+            out.extend(_strings(x))
+        return out
+    if isinstance(v, dict):
+        e = v.get("email") or v.get("address")
+        return [e] if isinstance(e, str) else []
+    return []
+
+
+def recipients_in(found: Any) -> list[str]:
+    """Every To, Cc and Bcc value anywhere in one draft (fields or Gmail headers), raw."""
+    out: list[str] = []
+    if isinstance(found, dict):
+        for k, v in found.items():
+            key = str(k).lower()
+            if key in _HEADER_NAMES or key in ("recipient", "recipients"):
+                out.extend(_strings(v))
+            elif key == "headers" and isinstance(v, list):
+                for h in v:
+                    if isinstance(h, dict) and str(h.get("name", "")).lower() in _HEADER_NAMES:
+                        out.extend(_strings(h.get("value")))
+            else:
+                out.extend(recipients_in(v))
+    elif isinstance(found, list):
+        for x in found:
+            out.extend(recipients_in(x))
+    return out
+
+
+def find_item(result: Any, item_id: str) -> dict | None:
+    """The object whose `id` is `item_id`, anywhere in a list result."""
+    if isinstance(result, dict):
+        if result.get("id") == item_id:
+            return result
+        for v in result.values():
+            if (hit := find_item(v, item_id)) is not None:
+                return hit
+    elif isinstance(result, list):
+        for x in result:
+            if (hit := find_item(x, item_id)) is not None:
+                return hit
+    return None
+
+
+def next_page(result: Any) -> str | None:
+    if isinstance(result, dict):
+        tok = result.get("next_page_token") or result.get("nextPageToken")
+        if isinstance(tok, str) and tok:
+            return tok
+        for v in result.values():
+            if isinstance(v, dict) and (tok := next_page(v)):
+                return tok
+    return None
