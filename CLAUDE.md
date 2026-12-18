@@ -35,6 +35,9 @@ only the rules and the map.
   Level 9 (built 2026-12-17): multi-agent (swapped with Level 8 on 2026-12-13) — hand-offs between
   the owner's own agents (Can ask lists), teams from the builder (a lead AI employee plus reused and
   new members), one trace per task, and a send-back is feedback for the member.
+  Skills (built 2026-12-18, next to Level 9): an account library of instruction-only skills (Zerolag's
+  starters, imported from GitHub, or the owner's own) attached by the builder; agents load them when a
+  task matches; personal tokens manage them. Agents finding skills on the internet stays a later release.
   Next is Level 10: organisations, departments and sharing (planned; design not written yet).
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from

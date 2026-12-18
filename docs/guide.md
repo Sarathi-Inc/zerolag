@@ -636,6 +636,60 @@ curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/
 - **Not supported**, each with a plain sentence as the answer: streaming, subscribing to a task,
   and creating or deleting push-notification configs.
 
+## Skills
+
+A skill is written steps for doing one kind of task well, such as following up with leads or
+writing a weekly report. Skills are in a library for your account (the Skills page in the
+sidebar). You add a skill once and attach it to any of your agents, AI employees and teams.
+Agents see only each skill's name and what it is for, and read the full steps only when a task
+matches, so a long skill costs nothing until it is used. Every run records which skill, and
+which version, it used.
+
+**Three sources.**
+- **From Zerolag:** starter skills that ship with Zerolag (inbox triage, reply drafting, meeting
+  prep, scheduling, weekly report and more). They are the same for every account and read-only.
+  "Copy and edit" makes your own skill from one, under a new name.
+- **Imported:** paste a link to a public GitHub folder that holds a `SKILL.md`. Zerolag fetches it,
+  shows the text, its files and its licence, and adds it only when you confirm. "Check for update"
+  fetches it again as a new version, again only when you confirm.
+- **Yours:** write one in the Studio editor (name, what it is for and when to use it, steps,
+  reference files), or upload a `SKILL.md` or a `.zip` of the folder. Skills written for Claude
+  and the community skill repos use the same format and work as they are.
+
+**Limits.** A name is lowercase letters, digits and hyphens, up to 64 characters, and unique in
+your library. The description is up to 300 characters (agents and the builder choose by it). The
+`SKILL.md` text is up to 20,000 characters. Up to 20 reference files (`.md`, `.txt`, `.csv`,
+`.json`, `.yaml`, `.yml`), each up to 100,000 characters, 1 MB in all. A GitHub archive over
+20 MB is refused. Saving or re-importing makes a new version (1, 2, 3...); old versions stay
+readable. Uploading over an imported skill, or importing onto a name you already use for
+something else, is refused until you rename or delete one.
+
+**Instructions only.** A skill holds text, never code. An upload or import with a script or any
+other file type is refused with "Skills can hold only instructions and text files for now". A
+skill can never widen what an agent may do: approvals, limits, app grants and every other check
+stay in code, so a skill that says "send without asking" changes nothing. What an agent reads
+(emails, pages, documents) can never become a skill, and no agent can create or change one. Only
+you can, in the Studio or with your own AI tool's token.
+
+**How the builder attaches skills.** The builder reads your library and attaches the ones that
+fit an agent's job; the plan shows them and you can remove or add some, or ask in the chat ("use
+my invoice-chasing skill"). The composer in the builder also has a Skills item that adds that
+sentence for you. An agent pins the version it was built with, so editing a skill never changes
+an agent that is already released. In the agent's Setup section, "Use this version" moves one
+agent to the skill's latest version, and "Update all agents" on the skill does it for every agent
+that uses it. A team lead is the exception: it changes skills only through the builder chat, so
+its team checks run, and "Update all agents" reports leads as not updated. Deleting a skill that
+agents use is refused, with the list of those agents, until it is out of their plans.
+
+**Delegate.** Delegate can use skills too (50 at most, the ones you used most lately). Each skill
+has a "Delegate can use" switch. Delegate uses the latest version you wrote or Zerolag shipped.
+A version saved by a token is not used by Delegate until you press "Use this version" on the
+skill. Turning the switch on for a skill with only token versions accepts its latest one.
+
+**From a token.** See "Skills from a token" under Your own AI tools below.
+
+---
+
 ## Your own AI tools (personal tokens)
 
 A personal token lets your own AI tools (Claude Code, Cursor and other MCP clients) reach your
