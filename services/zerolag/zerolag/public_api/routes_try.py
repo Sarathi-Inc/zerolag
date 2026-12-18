@@ -16,10 +16,12 @@ from zerolag.builder.models import Project
 from zerolag.feedback.routes import EMPLOYEE_ORIGINS, FeedbackBody
 from zerolag.feedback.routes import rate_run as studio_rate_run
 from zerolag.outside.keys import OutsideRefused
+from zerolag.proxy.tokens import acting_for
 from zerolag.public_api import views
 from zerolag.public_api.body import created, json_body
 from zerolag.public_api.core import Ctx, agent, call
 from zerolag.runtime import preview
+from zerolag.sharing.access import AgentAccess
 from zerolag.versions import cases as saved
 from zerolag.versions import routes as version_routes
 from zerolag.versions import store as versions_store
@@ -30,7 +32,7 @@ BAD_FEEDBACK = (
     "Feedback needs a `run_id`, a `rating` of up or down, and optionally a `correction` "
     "of at most 2,000 characters."
 )
-BAD_ORIGIN = "Feedback `from` must be {allowed} for this agent."
+BAD_ORIGIN = "Feedback `origin` must be {allowed} for this agent."
 BAD_INPUT = "The input must be text of 1 to 100,000 characters."
 BAD_CHAT = "The message must be text of 1 to 100,000 characters."
 BAD_CONVERSATION = "The conversation id isn't valid."
@@ -169,10 +171,11 @@ async def get_test_run_view(ctx: Ctx, project_id: str, run_id: str) -> dict[str,
 @call("POST", "/v1/agents/{project_id}/feedback", "give_feedback", "build")
 async def give_feedback(ctx: Ctx, project_id: str) -> Any:
     body = await json_body(ctx.request, BAD_FEEDBACK)
+    # `origin`, as on /mcp; `from` is still read when `origin` is absent (an earlier name)
+    origin = body.get("origin", body.get("from"))
     view = await give_feedback_view(
-        ctx, project_id, body.get("run_id"), body.get("rating"), body.get("correction"),
-        body.get("from"),
-    )  # fmt: skip
+        ctx, project_id, body.get("run_id"), body.get("rating"), body.get("correction"), origin
+    )
     return created(view, 201)
 
 
@@ -197,20 +200,27 @@ async def give_feedback_view(
         )
     except ValidationError:
         raise OutsideRefused(422, BAD_FEEDBACK) from None
-    item = await studio_rate_run(ctx.owner, None, access, body, ctx.request)  # type: ignore[arg-type]
+    with acting_for(access.personal_token_id):  # the sorting it starts counts on the token
+        item = await studio_rate_run(
+            ctx.owner,
+            None,  # type: ignore[arg-type]
+            access,
+            body,
+            ctx.request,
+        )
     return {"id": item["id"]}
 
 
 # --- the test session --------------------------------------------------------------------
 
 
-async def _session(ctx: Ctx, project_id: str) -> Project:
+async def _session(ctx: Ctx, project_id: str) -> AgentAccess:
     """The agent as the Studio's preview routes take it; the call's writes are committed first
     so no connection is held while the agent answers."""
     access = await agent(ctx, project_id)
     ctx.request.state.collaborator = False
     await ctx.db.commit()
-    return access.project
+    return access
 
 
 @call("POST", "/v1/agents/{project_id}/preview", "start_preview", "build")
@@ -219,8 +229,14 @@ async def start_preview(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def start_preview_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    project = await _session(ctx, project_id)
-    state = await preview.start_preview(ctx.request, None, project)  # type: ignore[arg-type]
+    access = await _session(ctx, project_id)
+    # a session the token starts carries it: the agent's model calls count toward its cap
+    with acting_for(access.personal_token_id):
+        state = await preview.start_preview(
+            ctx.request,
+            None,  # type: ignore[arg-type]
+            access.project,
+        )
     return {"status": state["status"], "expires_at": state["expiresAt"]}
 
 
@@ -235,7 +251,7 @@ async def preview_run_view(ctx: Ctx, project_id: str, text: Any) -> dict[str, An
         body = preview.RunBody(input=text)
     except ValidationError:
         raise OutsideRefused(422, BAD_INPUT) from None
-    project = await _session(ctx, project_id)
+    project = (await _session(ctx, project_id)).project
     run = _data(await preview.preview_run(ctx.request, None, project, body))  # type: ignore[arg-type]
     run_id = run.get("run_id") if isinstance(run, dict) else None
     if not _id_ok(run_id):  # the agent's own text: never passed on as an id
@@ -260,7 +276,7 @@ async def preview_chat_view(
         raise OutsideRefused(422, BAD_CHAT) from None
     if conversation_id is not None and not _id_ok(conversation_id):
         raise OutsideRefused(422, BAD_CONVERSATION)
-    project = await _session(ctx, project_id)
+    project = (await _session(ctx, project_id)).project
     if conversation_id is None:
         started = _data(await preview.preview_conversation(ctx.request, None, project))
         conversation_id = started.get("conversation_id") if isinstance(started, dict) else None

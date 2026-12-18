@@ -42,6 +42,7 @@ from zerolag.http import require_json
 from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.proxy.limits import for_collaborator, is_limit_refusal
+from zerolag.proxy.tokens import token_kw
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
@@ -463,6 +464,7 @@ async def approve_project(
                 actor=actor_of(access),
                 actor_user_id=actor_user_id_of(access),
                 keep_status=True,
+                **token_kw(access.personal_token_id),
             )
         except BuildConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -498,7 +500,9 @@ async def approve_project(
         # activates the lead, in the background.
         await _retitle(db, project)
         try:
-            await approve_team(request.app, db, project, latest)
+            await approve_team(
+                request.app, db, project, latest, **token_kw(access.personal_token_id)
+            )
         except TeamRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return await agent_view(access, request.app.state.settings, project)
@@ -535,6 +539,7 @@ async def approve_project(
             latest.version,
             actor=actor_of(access),
             actor_user_id=actor_user_id_of(access),
+            **token_kw(access.personal_token_id),
         )
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

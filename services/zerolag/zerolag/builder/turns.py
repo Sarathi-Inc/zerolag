@@ -37,6 +37,7 @@ from zerolag.builder.loop import (
 )
 from zerolag.builder.models import BuilderTurn, PrdVersion, Project
 from zerolag.builder.tools import DECLINE_HEADING
+from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.models import PersonalToken
 from zerolag.proxy.limits import is_limit_refusal
@@ -126,6 +127,10 @@ async def start(
     if oldest is not None:
         retry = max(1, int((oldest + timedelta(hours=1) - now).total_seconds()) + 1)
         await _refuse(db, project, token, OutsideRefused(429, TOO_MANY_TURNS, retry))
+    try:  # the lock `revoke` takes: a turn of a token revoked meanwhile is never queued
+        await tokens.still_live(db, token.id)
+    except OutsideRefused as refused:
+        await _refuse(db, project, token, refused)
     await db.refresh(project)
     plan_before = await db.scalar(
         select(func.max(PrdVersion.version)).where(PrdVersion.project_id == project.id)

@@ -33,6 +33,7 @@ from zerolag.improve import run as improve_run
 from zerolag.improve import start as start_mod
 from zerolag.improve.models import Improvement
 from zerolag.proxy.limits import for_collaborator, json_for_collaborator
+from zerolag.proxy.tokens import token_kw
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import (
     Agent,
@@ -307,7 +308,9 @@ async def start_improvement(
     await scope.db.commit()
     try:
         # A collaborator's improvement is theirs: like the owner's, it waits for the owner.
-        started = await start_mod.start(request.app, project.id, actor_of(access))
+        started = await start_mod.start(
+            request.app, project.id, actor_of(access), **token_kw(access.personal_token_id)
+        )
     except start_mod.Refused as e:
         detail = for_collaborator(e.sentence) if access.role == "collaborator" else e.sentence
         raise HTTPException(status_code=e.status, detail=detail) from None
@@ -431,7 +434,7 @@ async def retry_improvement(
     except BaseException:
         runs.release(project.id)
         raise
-    improve_run.start(app, row.id, project.id)
+    improve_run.start(app, row.id, project.id, **token_kw(access.personal_token_id))
     out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
     await db.commit()
     return out

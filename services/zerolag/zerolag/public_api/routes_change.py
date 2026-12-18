@@ -361,13 +361,26 @@ async def set_can_ask(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return await set_can_ask_view(ctx, project_id, body.get("member_ids"))
 
 
+def _within(out: dict[str, Any], reach: list[str] | None) -> dict[str, Any]:
+    """The answer as the token sees it: only the members in its reach (None: all agents)."""
+    if reach is None:
+        return out
+    return {**out, "members": [m for m in out["members"] if m["id"] in reach]}
+
+
 async def set_can_ask_view(ctx: Ctx, project_id: str, member_ids: Any) -> dict[str, Any]:
+    """The token sets the list as far as it reaches: members it doesn't reach stay listed,
+    and the answer names only those it reaches."""
     if not isinstance(member_ids, list) or not all(isinstance(i, str) for i in member_ids):
         raise OutsideRefused(422, BAD_MEMBERS)
     access = await agent(ctx, project_id)
     project, db, token, owner_id = access.project, ctx.db, ctx.token, ctx.owner.id
-    if not token.all_agents and any(i not in (token.project_ids or []) for i in member_ids):
-        raise OutsideRefused(404, AGENT_NOT_FOUND)
+    reach = None if token.all_agents else list(token.project_ids or [])
+    if reach is not None:
+        if any(i not in reach for i in member_ids):
+            raise OutsideRefused(404, AGENT_NOT_FOUND)
+        kept = [i for i in await _listed(db, owner_id, project.id) if i not in reach]
+        member_ids = [*member_ids, *kept]
     try:
         employee = await members.owned_employee_project(db, owner_id, project.id)
     except CanAskError as e:
@@ -383,9 +396,11 @@ async def set_can_ask_view(ctx: Ctx, project_id: str, member_ids: Any) -> dict[s
         name = await members.name_of(db, owner_id, project.id)
         pin = {"members": sorted(await _listed(db, owner_id, project.id))}
         summary = f"Change who {name} can ask"
-        payload = {"member_ids": list(member_ids)}
+        payload: dict[str, Any] = {"member_ids": list(member_ids)}
+        if reach is not None:  # the result names only the members the token reaches
+            payload["reach"] = reach
         raise Requested(await requests.create(db, token, CAN_ASK, project, summary, pin, payload))
-    return await _set_can_ask(ctx.request.app, db, owner_id, project.id, member_ids)
+    return _within(await _set_can_ask(ctx.request.app, db, owner_id, project.id, member_ids), reach)
 
 
 async def _can_ask_stale(db: AsyncSession, project: Project, pin: dict, payload: dict) -> bool:
@@ -402,7 +417,9 @@ async def _can_ask_as_owner(
         project = await db.get(Project, project.id)
         if project is None or await _can_ask_stale(db, project, pin, payload):
             raise OutsideRefused(409, requests.OUT_OF_DATE)
-        return await _set_can_ask(app, db, owner.id, project.id, ids)
+        reach = payload.get("reach")  # the result is the token's to read
+        shown = reach if isinstance(reach, list) else None
+        return _within(await _set_can_ask(app, db, owner.id, project.id, ids), shown)
 
 
 requests.register(KEEP, _keep_as_owner, _keep_stale, changes=_keep_changes)

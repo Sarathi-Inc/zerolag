@@ -32,6 +32,7 @@ from zerolag.generate import build as build_mod
 from zerolag.generate.models import Build
 from zerolag.handoffs.members import CanAskError, _member_of, members_for, name_of, set_can_ask
 from zerolag.handoffs.models import CanAsk
+from zerolag.proxy.tokens import run_acting_for, token_kw
 from zerolag.teams import MEMBER_NOT_FOUND, NEEDS_DEPLOY, TEAM_BUILD_FAILED, TEAM_READY
 from zerolag.teams.drafts import check_team, drafts_of
 from zerolag.teams.models import TeamBuild
@@ -102,9 +103,17 @@ async def _template(db: AsyncSession, project_id: str) -> str:
     return str(data.get("template") or "")
 
 
-async def approve_team(app: FastAPI, db: AsyncSession, lead: Project, latest: PrdVersion) -> None:
+async def approve_team(
+    app: FastAPI,
+    db: AsyncSession,
+    lead: Project,
+    latest: PrdVersion,
+    personal_token_id: str | None = None,
+) -> None:
     """Approve the lead's team plan (`latest`) and start its team build. The caller holds the
-    lead's row lock and has checked its state. Commits. Raises `TeamRefused`."""
+    lead's row lock and has checked its state. Commits. Raises `TeamRefused`.
+    `personal_token_id`: the personal token that approved it (its members' builds count
+    toward the token's cap)."""
     team = TeamPlan.model_validate(latest.data["team"])
     owner_id = lead.owner_id
     refusal = await check_team(db, owner_id, lead.id, team)
@@ -157,7 +166,7 @@ async def approve_team(app: FastAPI, db: AsyncSession, lead: Project, latest: Pr
     )
     db.add(row)
     await db.commit()  # the team build's own sessions must see the rows
-    spawn(app, lead.id, row.id)
+    spawn(app, lead.id, row.id, **token_kw(personal_token_id))
 
 
 async def end_dropped_team(db: AsyncSession, lead: Project, latest: PrdVersion) -> None:
@@ -246,11 +255,18 @@ def view(row: TeamBuild) -> dict[str, Any]:
     }
 
 
-def spawn(app: FastAPI, lead_project_id: str, team_build_id: str) -> None:
+def spawn(
+    app: FastAPI,
+    lead_project_id: str,
+    team_build_id: str,
+    personal_token_id: str | None = None,
+) -> None:
     """Run the team build in the background. It is one of the build tasks, so shutdown
-    (`stop_builds`) cancels it like any build."""
+    (`stop_builds`) cancels it like any build. `personal_token_id`: the personal token that
+    started it (its spend counts toward the token's cap)."""
     _running.add(lead_project_id)
-    task = asyncio.create_task(_run_tracked(app, lead_project_id, team_build_id))
+    work = _run_tracked(app, lead_project_id, team_build_id)
+    task = asyncio.create_task(run_acting_for(personal_token_id, work))
     build_mod._tasks.add(task)
     task.add_done_callback(build_mod._tasks.discard)
 

@@ -27,6 +27,7 @@ from zerolag.generate.rules import split_rules
 from zerolag.improve import run as improve_run
 from zerolag.improve.models import IMPROVEMENT_TRIGGERS, Improvement
 from zerolag.proxy.limits import limit_message
+from zerolag.proxy.tokens import token_kw
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions import store as versions_store
@@ -70,9 +71,12 @@ async def cap_reached(db: AsyncSession, settings: Any, owner_id: str, now: datet
     return await limit_message(db, await db.get(User, owner_id), settings, now)
 
 
-async def start(app: Any, project_id: str, trigger: str) -> Improvement:
+async def start(
+    app: Any, project_id: str, trigger: str, personal_token_id: str | None = None
+) -> Improvement:
     """Start an improvement of the agent in the background (see the module); returns its row,
-    committed and `running`. Raises `Refused`."""
+    committed and `running`. Raises `Refused`. `personal_token_id`: the personal token that
+    started it (its spend counts toward the token's cap)."""
     assert trigger in IMPROVEMENT_TRIGGERS
     async with app.state.sessionmaker() as db:
         project = await db.get(Project, project_id, with_for_update=True)
@@ -145,5 +149,5 @@ async def start(app: Any, project_id: str, trigger: str) -> Improvement:
         except BaseException:
             runs.release(project.id)
             raise
-    improve_run.start(app, row.id, project_id)
+    improve_run.start(app, row.id, project_id, **token_kw(personal_token_id))
     return row

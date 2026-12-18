@@ -90,8 +90,10 @@ def request_for(app: Any) -> Request:
 
 async def agent(ctx: Ctx, project_id: str) -> AgentAccess:
     """The owner's own agent `project_id`, if the token reaches it, as the owner's access.
-    Anything else (another person's agent, one shared with the owner, one out of reach, an
-    unknown id) is the same 404. Marks the call's audit event with the agent."""
+        Anything else (another person's agent, one shared with the owner, one out of reach, an
+        unknown id) is the same 404. Marks the call's audit event with the agent. The access
+    carries the token: what it does is recorded as "token" and its spend counts toward the
+    token's cap."""
     project = await ctx.db.scalar(
         select(Project).where(
             Project.id == project_id,
@@ -104,7 +106,8 @@ async def agent(ctx: Ctx, project_id: str) -> AgentAccess:
         raise OutsideRefused(404, AGENT_NOT_FOUND)
     setattr(ctx.request.state, STATE_PROJECT, project.id)
     owner = ctx.owner
-    return AgentAccess(OwnerScope(ctx.db, owner.id), project, owner, "owner", owner)
+    scope = OwnerScope(ctx.db, owner.id)
+    return AgentAccess(scope, project, owner, "owner", owner, personal_token_id=token.id)
 
 
 def _answer(result: Any) -> Response:

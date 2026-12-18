@@ -1,5 +1,8 @@
 import hashlib
 import secrets
+from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -141,6 +144,38 @@ class ModelToken(Base):
         return False
 
 
+# The personal token whose work runs in this task (`acting_for`): a model token issued without
+# an explicit `personal_token_id` carries it, so that work counts toward the token's own cap.
+# Set only inside work a token started (its test runs, improvements, team builds, previews).
+_acting_token: ContextVar[str | None] = ContextVar("zerolag_acting_token", default=None)
+
+
+@contextmanager
+def acting_for(personal_token_id: str | None) -> Iterator[None]:
+    """Model tokens issued inside (and in tasks started inside) carry `personal_token_id`;
+    None changes nothing."""
+    if personal_token_id is None:
+        yield
+        return
+    reset = _acting_token.set(personal_token_id)
+    try:
+        yield
+    finally:
+        _acting_token.reset(reset)
+
+
+def token_kw(personal_token_id: str | None) -> dict[str, str]:
+    """`personal_token_id=…` for work a personal token starts; nothing for the Studio's, whose
+    calls stay as they were."""
+    return {"personal_token_id": personal_token_id} if personal_token_id is not None else {}
+
+
+async def run_acting_for[T](personal_token_id: str | None, work: Awaitable[T]) -> T:
+    """`work` awaited `acting_for` the token: for a background task a token started."""
+    with acting_for(personal_token_id):
+        return await work
+
+
 async def issue_token(
     db: AsyncSession,
     owner_id: str,
@@ -174,7 +209,7 @@ async def issue_token(
         expires_at=expires_at,
         outside=outside,
         actor_user_id=actor_user_id,
-        personal_token_id=personal_token_id,
+        personal_token_id=personal_token_id or _acting_token.get(),
         name=name,
         token_hash=hash_token(plaintext),
         prefix=plaintext[:12],

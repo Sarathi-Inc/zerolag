@@ -39,7 +39,9 @@ DECIDE = "/api/token-requests/{}/decision"
 def _no_build_run(monkeypatch):
     """Approve starts a background build: here the build task does nothing."""
 
-    async def idle(app, project_id, build_id, actor="owner", actor_user_id=None):
+    async def idle(
+        app, project_id, build_id, actor="owner", actor_user_id=None, personal_token_id=None
+    ):
         build_mod._running.discard(project_id)
 
     monkeypatch.setattr(build_mod, "run_build", idle)

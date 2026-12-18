@@ -55,7 +55,12 @@ from zerolag.generate.task_runner import _shown as _task_shown
 from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import limit_message
-from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
+from zerolag.proxy.tokens import (
+    BUILDER_TOKEN_TTL,
+    TASK_BUILD_TOKEN_TTL,
+    ModelToken,
+    run_acting_for,
+)
 from zerolag.versions.models import AgentVersion
 from zerolag.versions.store import add_version, current_build, current_version, plan_summary
 
@@ -331,7 +336,9 @@ async def start_build(
     kw: dict[str, Any] = {"actor": actor, "actor_user_id": actor_user_id}
     if personal_token_id is not None:  # passed only when set
         kw["personal_token_id"] = personal_token_id
-    task = asyncio.create_task(run_build(*args, **kw))
+    # what the build starts after it (its Hidden and Core tests, the saved-test check) counts
+    # on the token too
+    task = asyncio.create_task(run_acting_for(personal_token_id, run_build(*args, **kw)))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return build

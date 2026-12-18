@@ -19,9 +19,17 @@ from zerolag.feedback import store as feedback_store
 from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
 from zerolag.proxy.limits import for_collaborator, json_for_collaborator
+from zerolag.proxy.tokens import token_kw
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of, employee_helper
+from zerolag.sharing.access import (
+    NOT_OWNER,
+    Agent,
+    AgentAccess,
+    OwnerAgent,
+    actor_of,
+    employee_helper,
+)
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
 from zerolag.versions import revert as reverting
@@ -264,12 +272,12 @@ async def edit_case(
     except ConnectionsError as e:
         raise _plain(e) from None
     row.case_hash = digest
-    # A collaborator's edit makes the case theirs; the owner's own edit of a collaborator's
-    # case makes it the owner's.
+    # A collaborator's (or a personal token's) edit makes the case theirs; the owner's own
+    # edit of such a case makes it the owner's.
     who = actor_of(access)
-    if who == "collaborator":
-        row.source = "collaborator"
-    elif row.source == "collaborator":
+    if who in NOT_OWNER:
+        row.source = who
+    elif row.source in NOT_OWNER:
         row.source = "owner"
     await db.flush()
     await store.record_change(
@@ -353,7 +361,15 @@ async def start_run(
         runs.release(project.id)
         raise
     actor = access.user.id if access.role == "collaborator" else None  # counts as theirs
-    runs.start(app, run.id, project.id, project.owner_id, build_id, actor)
+    runs.start(
+        app,
+        run.id,
+        project.id,
+        project.owner_id,
+        build_id,
+        actor,
+        **token_kw(access.personal_token_id),
+    )
     return {"id": run.id}
 
 

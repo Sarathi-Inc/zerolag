@@ -6,6 +6,7 @@ Approving a plan runs the Studio's approval as the owner. With the token's `conf
 an AI employee's plan (it goes live at once) and a plan adding risky actions
 (`risk.risky_additions`) become confirmation requests the owner answers in Zerolag."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -25,6 +26,8 @@ from zerolag.generate.build import build_running, busy_message
 from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.routes import _headers
+from zerolag.proxy.limits import spend_refusal
+from zerolag.proxy.tokens import ModelToken, acting_for
 from zerolag.public_api import requests
 from zerolag.public_api.core import STATE_PROJECT, Ctx, Requested, agent, call, request_for
 from zerolag.public_api.risk import risky_additions
@@ -78,6 +81,7 @@ async def start_agent_view(ctx: Ctx, message: str, idem: str | None = None) -> d
         earlier = await turns.by_key_within_window(ctx.db, ctx.token.id, idem)
         if earlier is not None:
             return await _started(ctx, earlier)
+    await _refuse_spent(ctx)
     # The Studio's `create_project`: the message is the prompt, and its start the title.
     project = Project(
         owner_id=ctx.owner.id,
@@ -95,6 +99,17 @@ async def start_agent_view(ctx: Ctx, message: str, idem: str | None = None) -> d
         await ctx.db.rollback()
         await ctx.db.refresh(turn)
     return await _started(ctx, turn)
+
+
+async def _refuse_spent(ctx: Ctx) -> None:
+    """No new agent while the builder couldn't spend: the owner's limits or the token's own
+    daily cap reached (429, the gateway's sentence)."""
+    # Not stored: its purpose, owner and personal token decide which limits apply.
+    probe = ModelToken(owner_id=ctx.owner.id, purpose="builder", personal_token_id=ctx.token.id)
+    settings = ctx.request.app.state.settings
+    refusal = await spend_refusal(ctx.db, probe, ctx.owner, settings, datetime.now(UTC))
+    if refusal is not None:
+        raise OutsideRefused(429, refusal.sentence)
 
 
 async def _started(ctx: Ctx, turn: BuilderTurn) -> dict[str, Any]:
@@ -243,7 +258,10 @@ async def approve_plan_view(
             raise Requested(
                 await requests.create(db, ctx.token, APPROVE_PLAN, project, summary, pin, payload)
             )
-    return await _approve(ctx.owner, access, ctx.request, tier)
+    # what the approval starts (a build, an AI employee's Hidden and Core tests) counts on the
+    # token
+    with acting_for(access.personal_token_id):
+        return await _approve(ctx.owner, access, ctx.request, tier)
 
 
 async def _plan_version(db: AsyncSession, project: Project, pin: dict) -> PrdVersion | None:

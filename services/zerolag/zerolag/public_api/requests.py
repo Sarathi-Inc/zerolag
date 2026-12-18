@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.employees.names import join_shown_name, shown_name
+from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.models import PersonalToken, TokenRequest
 
@@ -95,7 +96,9 @@ async def create(
     pin: dict[str, Any],
     payload: dict[str, Any],
 ) -> TokenRequest:
-    """A pending request of `token` about `project` (the caller commits)."""
+    """A pending request of `token` about `project` (the caller commits). Refused with the
+    bad-token sentence when the token was revoked since the call began."""
+    await tokens.still_live(db, token.id)
     r = TokenRequest(
         token_id=token.id,
         owner_id=token.owner_id,

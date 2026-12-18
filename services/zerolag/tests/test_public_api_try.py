@@ -23,6 +23,7 @@ from test_versions import _two_versions_with_files
 from zerolag.feedback import sorter
 from zerolag.feedback.models import FeedbackItem
 from zerolag.outside.models import TokenEvent
+from zerolag.proxy.tokens import ModelToken
 from zerolag.versions import runs
 from zerolag.versions.models import SavedCase
 
@@ -169,7 +170,7 @@ async def test_preview_start_run_chat_and_feedback(app, client, upstream_mock, a
     app.state.assistant_model_caller = Judge()
     _c, oid = await _studio_login(app)
     pid, _bid = await _ready_project(app, oid)
-    _t, plain = await _make(app, oid, permissions=["build"])
+    token, plain = await _make(app, oid, permissions=["build"])
     h = _auth(plain)
 
     r = await client.post(f"/v1/agents/{pid}/preview/messages", json={"message": "hi"}, headers=h)
@@ -178,6 +179,10 @@ async def test_preview_start_run_chat_and_feedback(app, client, upstream_mock, a
     r = await client.post(f"/v1/agents/{pid}/preview", json={}, headers=h)
     assert r.status_code == 200, r.text
     assert set(r.json()) == {"status", "expires_at"} and r.json()["status"] == "running"
+    # the session the token started carries it: its spend counts toward the token's cap
+    async with app.state.sessionmaker() as s:
+        model_token = await s.get(ModelToken, app.state.previews[pid].token_id)
+    assert model_token.personal_token_id == token.id
 
     r = await client.post(
         f"/v1/agents/{pid}/preview/messages", json={"message": "I want my money back"}, headers=h
@@ -212,7 +217,7 @@ async def test_preview_start_run_chat_and_feedback(app, client, upstream_mock, a
     assert run["output"]["untrusted"] is True
     assert "legal advice" in run["output"]["data"]["output"]
 
-    # feedback on that run: `from` defaults to test; a thumbs-up needs no sorter
+    # feedback on that run: `origin` defaults to test; a thumbs-up needs no sorter
     r = await client.post(
         f"/v1/agents/{pid}/feedback", json={"run_id": run["id"], "rating": "up"}, headers=h
     )
@@ -224,15 +229,19 @@ async def test_preview_start_run_chat_and_feedback(app, client, upstream_mock, a
         "test",
         run["id"],
         "up",
-        "owner",
+        "token",  # a token's rating is never the owner's own (Level 8 trusts those)
     )
-    r = await client.post(
-        f"/v1/agents/{pid}/feedback",
-        json={"run_id": run["id"], "rating": "up", "from": "activity"},
-        headers=h,
-    )
-    # nothing is deployed, so activity reads the test session, which holds the run
-    assert r.status_code == 201, r.text
+    for field in ("origin", "from"):  # `from` is still read when `origin` is absent
+        r = await client.post(
+            f"/v1/agents/{pid}/feedback",
+            json={"run_id": run["id"], "rating": "up", field: "activity"},
+            headers=h,
+        )
+        # nothing is deployed, so activity reads the test session, which holds the run
+        assert r.status_code == 201, r.text
+        async with app.state.sessionmaker() as s:
+            item = await s.get(FeedbackItem, r.json()["id"])
+        assert item.origin == "activity"
 
 
 async def test_feedback_input_is_checked(app, client, upstream_mock):
@@ -242,9 +251,12 @@ async def test_feedback_input_is_checked(app, client, upstream_mock):
         r = await client.post(url, json=body, headers=h)
         assert r.status_code == 422 and "rating" in r.json()["detail"], body
     for origin in ("chat", "routine", "x", 3):  # an AI employee's, or nothing real
-        r = await client.post(url, json={"run_id": "r", "rating": "up", "from": origin}, headers=h)
-        assert r.status_code == 422, origin
-        assert r.json() == {"detail": "Feedback `from` must be test or activity for this agent."}
+        for field in ("origin", "from"):
+            body = {"run_id": "r", "rating": "up", field: origin}
+            r = await client.post(url, json=body, headers=h)
+            assert r.status_code == 422, origin
+            want = "Feedback `origin` must be test or activity for this agent."
+            assert r.json() == {"detail": want}
 
 
 async def test_preview_input_is_checked(app, client, upstream_mock):
