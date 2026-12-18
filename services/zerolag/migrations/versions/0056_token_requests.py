@@ -48,7 +48,7 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint(
-            "status IN ('pending','approved','declined','expired','stale','failed')",
+            "status IN ('pending','approving','approved','declined','expired','stale','failed')",
             name="ck_token_requests_status",
         ),
     )

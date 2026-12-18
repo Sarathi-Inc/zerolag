@@ -4,10 +4,18 @@ decides one).
 
 Each kind of request (`call`) registers an executor, which does the change as the owner, an
 `is_stale` check (the agent moved on since the request was made), and optionally `changes`
-(the field names the owner's list shows). All three take the request's arguments: its
-`payload_json` with its `pin_json` keys added (`plan`, `version` or `improvement`).
+(the field names the owner's list shows). All three get the request's pin (`pin_json`: what
+it acts on, `{"plan": n}`, `{"version": n}` or `{"improvement": id}`) and its payload (the
+call's other arguments) as two separate dicts, so nothing the token sent can stand in for
+the pin.
 
-A pending request expires after 7 days; that is checked whenever one is read or decided.
+Approving is two steps: the request is marked `approving` and committed, then the executor
+runs outside any lock and the request ends `approved` or `failed`. A second answer to an
+`approving` request gets it back unchanged, so the executor runs once. A request left
+`approving` over 15 minutes (the process stopped) ends `failed` and is never run again.
+
+A pending request expires after 7 days. Both are checked whenever requests are read or
+decided.
 """
 
 import logging
@@ -30,12 +38,17 @@ log = logging.getLogger(__name__)
 OUT_OF_DATE = "This agent has changed since the request was made. Decline it and ask again."
 NOT_FOUND = "That request wasn't found."
 FAILED = "Something went wrong. Try again in a minute."
+INTERRUPTED = "This request was interrupted. Ask again."
 EXPIRES_AFTER = timedelta(days=7)
+STUCK_AFTER = timedelta(minutes=15)
 SUMMARY_MAX = 200
 
-Executor = Callable[[FastAPI, User, Project, dict], Awaitable[dict]]
-StaleCheck = Callable[[AsyncSession, Project, dict], Awaitable[bool]]
-Changes = Callable[[AsyncSession, Project, dict], Awaitable[list[str] | None]]
+# (app, owner, project, pin, payload) -> result
+Executor = Callable[[FastAPI, User, Project, dict, dict], Awaitable[dict]]
+# (db, project, pin, payload) -> out of date?
+StaleCheck = Callable[[AsyncSession, Project, dict, dict], Awaitable[bool]]
+# (db, project, pin, payload) -> the field names it changes, or None
+Changes = Callable[[AsyncSession, Project, dict, dict], Awaitable[list[str] | None]]
 
 EXECUTORS: dict[str, Executor] = {}
 _STALE: dict[str, StaleCheck] = {}
@@ -46,7 +59,13 @@ def register(
     call: str, executor: Executor, is_stale: StaleCheck, changes: Changes | None = None
 ) -> None:
     """The kind of request `call`: how it runs once approved, when it is out of date, and
-    (optionally) which fields it changes, for the owner's list."""
+    (optionally) which fields it changes, for the owner's list.
+
+    Each gets the request's pin and payload separately. The executor runs as `owner` with its
+    own sessions; it must return quickly (start long work, such as a deploy, in the
+    background) and must never read or write `token_requests` rows: `decide` owns them. It
+    raises `OutsideRefused` (or an `HTTPException` with a sentence) to fail with that
+    sentence; any other error fails with a generic one."""
     EXECUTORS[call] = executor
     _STALE[call] = is_stale
     if changes is not None:
@@ -55,9 +74,12 @@ def register(
         _CHANGES.pop(call, None)
 
 
-def args(r: TokenRequest) -> dict[str, Any]:
-    """What the executor and its checks get: the payload with the pin's keys."""
-    return {**(r.pin_json or {}), **(r.payload_json or {})}
+def _pin(r: TokenRequest) -> dict[str, Any]:
+    return dict(r.pin_json or {})
+
+
+def _payload(r: TokenRequest) -> dict[str, Any]:
+    return dict(r.payload_json or {})
 
 
 def _one_line(text: str) -> str:
@@ -131,16 +153,28 @@ def _cutoff(now: datetime) -> datetime:
 
 
 async def expire(db: AsyncSession, *, owner_id: str | None = None, token_id: str | None = None):
-    """Marks pending requests older than 7 days `expired` (the caller commits)."""
+    """Marks pending requests older than 7 days `expired`, and requests left `approving` over
+    15 minutes `failed` (interrupted; never run again). The caller commits."""
     now = datetime.now(UTC)
-    stmt = update(TokenRequest).where(
-        TokenRequest.status == "pending", TokenRequest.created_at <= _cutoff(now)
-    )
+    scope = []
     if owner_id is not None:
-        stmt = stmt.where(TokenRequest.owner_id == owner_id)
+        scope.append(TokenRequest.owner_id == owner_id)
     if token_id is not None:
-        stmt = stmt.where(TokenRequest.token_id == token_id)
-    await db.execute(stmt.values(status="expired", decided_at=now))
+        scope.append(TokenRequest.token_id == token_id)
+    await db.execute(
+        update(TokenRequest)
+        .where(*scope, TokenRequest.status == "pending", TokenRequest.created_at <= _cutoff(now))
+        .values(status="expired", decided_at=now)
+    )
+    await db.execute(
+        update(TokenRequest)
+        .where(
+            *scope,
+            TokenRequest.status == "approving",
+            TokenRequest.decided_at <= now - STUCK_AFTER,
+        )
+        .values(status="failed", error=INTERRUPTED, decided_at=now)
+    )
 
 
 async def count_pending(db: AsyncSession, owner_id: str) -> int:
@@ -162,7 +196,7 @@ async def is_stale(db: AsyncSession, r: TokenRequest, project: Project | None = 
     if check is None:
         return True
     project = project or await db.get(Project, r.project_id)
-    return project is None or await check(db, project, args(r))
+    return project is None or await check(db, project, _pin(r), _payload(r))
 
 
 async def changes(db: AsyncSession, r: TokenRequest) -> list[str] | None:
@@ -170,56 +204,83 @@ async def changes(db: AsyncSession, r: TokenRequest) -> list[str] | None:
     if hook is None:
         return None
     project = await db.get(Project, r.project_id)
-    return None if project is None else await hook(db, project, args(r))
+    return None if project is None else await hook(db, project, _pin(r), _payload(r))
 
 
 async def decide(app: FastAPI, owner: User, request_id: str, approve: bool) -> TokenRequest:
-    """The owner's answer. The row is locked for the whole decision, so a second click waits
-    and then gets the first one's outcome; a request no longer pending is returned as is.
-    Raises `OutsideRefused` (404) for a request that isn't the owner's."""
+    """The owner's answer. Raises `OutsideRefused` (404) for a request that isn't the owner's.
+
+    A request no longer pending (`approving` included) is returned as is. Otherwise, under
+    the row's lock: past 7 days it ends `expired`; a no ends `declined`; a yes on an agent
+    that moved on ends `stale`; else it is marked `approving` and committed, and the
+    executor then runs outside the lock, ending it `approved` or `failed`."""
     async with app.state.sessionmaker() as db:
+        await expire(db, owner_id=owner.id)  # an interrupted approval ends before it is read
         r = await db.scalar(
             select(TokenRequest)
             .where(TokenRequest.id == request_id, TokenRequest.owner_id == owner.id)
             .with_for_update()
         )
         if r is None:
+            await db.commit()
             raise OutsideRefused(404, NOT_FOUND)
         if r.status != "pending":
             await db.commit()
             return r
-        now = datetime.now(UTC)
         project = await db.get(Project, r.project_id)
+        if project is None or project.owner_id != owner.id:
+            await db.commit()
+            raise OutsideRefused(404, NOT_FOUND)
+        now = datetime.now(UTC)
+        r.decided_at = now
         if r.created_at <= _cutoff(now):
             r.status = "expired"
         elif not approve:
             r.status = "declined"
-        elif project is None or await is_stale(db, r, project):
+        elif await is_stale(db, r, project):
             r.status, r.error = "stale", OUT_OF_DATE
         else:
-            r.status, r.result_json, r.error = await _execute(app, owner, project, r)
-        r.decided_at = datetime.now(UTC)
+            r.status = "approving"  # from here on, no other answer runs it
         await db.commit()
-        return r
+        if r.status != "approving":
+            return r
+        pin, payload, call = _pin(r), _payload(r), r.call
+    status, result, error = await _execute(app, owner, project, call, pin, payload, r.id)
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(TokenRequest)
+            .where(TokenRequest.id == r.id, TokenRequest.status == "approving")
+            .values(status=status, result_json=result, error=error, decided_at=datetime.now(UTC))
+        )
+        await db.commit()
+        done = await db.get(TokenRequest, r.id)
+        assert done is not None  # the project's cascade is the only delete
+        return done
 
 
 async def _execute(
-    app: FastAPI, owner: User, project: Project, r: TokenRequest
+    app: FastAPI,
+    owner: User,
+    project: Project,
+    call: str,
+    pin: dict[str, Any],
+    payload: dict[str, Any],
+    request_id: str,
 ) -> tuple[str, dict | None, str | None]:
     """Runs the request's executor as the owner: (status, result, error)."""
-    executor = EXECUTORS.get(r.call)
+    executor = EXECUTORS.get(call)
     if executor is None:
-        log.error("no executor for token request call %s", r.call)
+        log.error("no executor for token request call %s", call)
         return "failed", None, FAILED
     try:
-        result = await executor(app, owner, project, args(r))
+        result = await executor(app, owner, project, pin, payload)
     except OutsideRefused as exc:
         return "failed", None, exc.sentence
     except HTTPException as exc:  # a Studio function's own plain sentence
         sentence = exc.detail if isinstance(exc.detail, str) else FAILED
         return "failed", None, sentence
     except Exception:
-        log.exception("token request %s (%s) failed", r.id, r.call)
+        log.exception("token request %s (%s) failed", request_id, call)
         return "failed", None, FAILED
     return "approved", result, None
 

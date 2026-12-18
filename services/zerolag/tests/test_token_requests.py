@@ -33,24 +33,26 @@ FAILED = "Something went wrong. Try again in a minute."
 
 class Recorder:
     def __init__(self) -> None:
-        self.calls: list[tuple[str, str, dict]] = []
+        self.calls: list[tuple[str, str, dict, dict]] = []
+        self.stale_seen: list[tuple[dict, dict]] = []
         self.stale = False
         self.raises: Exception | None = None
         self.changes: list[str] | None = None
 
-    async def executor(self, app, owner: User, project: Project, args: dict) -> dict:
+    async def executor(self, app, owner: User, project: Project, pin: dict, payload: dict):
         assert app is not None
-        self.calls.append((owner.id, project.id, args))
+        self.calls.append((owner.id, project.id, pin, payload))
         await asyncio.sleep(0.05)  # long enough for a second click to arrive
         if self.raises is not None:
             raise self.raises
-        return {"done": True, "version": args.get("version")}
+        return {"done": True, "version": pin.get("version")}
 
-    async def is_stale(self, db, project: Project, args: dict) -> bool:
+    async def is_stale(self, db, project: Project, pin: dict, payload: dict) -> bool:
         assert db is not None
+        self.stale_seen.append((pin, payload))
         return self.stale
 
-    async def changed(self, db, project: Project, args: dict) -> list[str] | None:
+    async def changed(self, db, project: Project, pin: dict, payload: dict):
         return self.changes
 
 
@@ -72,7 +74,9 @@ async def _world(app, email: str | None = None):
     return c, oid, pid, token, plain
 
 
-async def _request(app, token: PersonalToken, pid: str, *, age: timedelta | None = None) -> str:
+async def _request(
+    app, token: PersonalToken, pid: str, *, age: timedelta | None = None, payload=None
+) -> str:
     async with app.state.sessionmaker() as db:
         project = await db.get(Project, pid)
         r = await requests.create(
@@ -82,7 +86,7 @@ async def _request(app, token: PersonalToken, pid: str, *, age: timedelta | None
             project,
             "Revert the bot to version 2",
             {"version": 2},
-            {"note": "plain"},
+            payload if payload is not None else {"note": "plain"},
         )
         if age is not None:
             r.created_at = datetime.now(UTC) - age
@@ -127,7 +131,7 @@ async def test_owner_lists_and_approves_as_the_owner(app, rec):
     assert body["status"] == "approved" and body["result"] == {"done": True, "version": 2}
     assert body["decided_at"] is not None and body["error"] is None
     # the executor ran as the owner, on the agent, with the pin and the payload
-    assert rec.calls == [(oid, pid, {"version": 2, "note": "plain"})]
+    assert rec.calls == [(oid, pid, {"version": 2}, {"note": "plain"})]
 
     # a second click changes nothing and runs nothing
     r = await c.post(f"{URL}/{rid}/decision", json={"approve": False})
@@ -149,8 +153,10 @@ async def test_two_clicks_at_once_run_the_executor_once(app, rec):
     a, b = await asyncio.gather(
         requests.decide(app, owner, rid, True), requests.decide(app, owner, rid, True)
     )
-    assert a.status == b.status == "approved"
+    # one ran it; the other found it approving (or already approved) and ran nothing
+    assert sorted([a.status, b.status]) in (["approved", "approving"], ["approved", "approved"])
     assert len(rec.calls) == 1
+    assert (await _row(app, rid)).status == "approved"
     await _c.aclose()
 
 
@@ -397,3 +403,96 @@ async def test_bell_counts_pending_requests(app, rec):
     await c.post(f"{URL}/{rid}/decision", json={"approve": False})
     assert (await c.get("/api/approvals/count")).json() == {"pending": 1}
     await c.aclose()
+
+
+async def test_the_payload_cant_stand_in_for_the_pin(app, rec):
+    c, oid, pid, token, _plain = await _world(app)
+    rid = await _request(app, token, pid, payload={"version": 9, "note": "x"})
+    [listed] = (await c.get(URL)).json()["requests"]
+    assert listed["id"] == rid
+    r = await c.post(f"{URL}/{rid}/decision", json={"approve": True})
+    assert r.json()["status"] == "approved" and r.json()["result"]["version"] == 2
+    assert all(pin == {"version": 2} for pin, _payload in rec.stale_seen)
+    assert rec.stale_seen[-1] == ({"version": 2}, {"version": 9, "note": "x"})
+    assert rec.calls == [(oid, pid, {"version": 2}, {"version": 9, "note": "x"})]
+    await c.aclose()
+
+
+async def test_approving_is_committed_before_the_executor_runs(app, rec):
+    c, oid, pid, token, _plain = await _world(app)
+    rid = await _request(app, token, pid)
+    seen: list[str] = []
+
+    async def peek(app_, owner, project, pin, payload):
+        seen.append((await _row(app, rid)).status)  # another session sees it, unlocked
+        async with app.state.sessionmaker() as db:
+            again = await requests.decide(app, await db.get(User, oid), rid, True)
+        seen.append(again.status)  # a second answer meanwhile gets it back unchanged
+        return {"ok": True}
+
+    requests.register(CALL, peek, rec.is_stale)
+    r = await c.post(f"{URL}/{rid}/decision", json={"approve": True})
+    assert r.json()["status"] == "approved" and r.json()["result"] == {"ok": True}
+    assert seen == ["approving", "approving"]
+    await c.aclose()
+
+
+async def test_an_interrupted_approval_ends_failed_and_never_runs(app, rec):
+    c, oid, pid, token, _plain = await _world(app)
+    stuck = await _request(app, token, pid)
+    recent = await _request(app, token, pid)
+    async with app.state.sessionmaker() as db:
+        for rid, ago in ((stuck, timedelta(minutes=16)), (recent, timedelta(minutes=1))):
+            row = await db.get(TokenRequest, rid)
+            row.status, row.decided_at = "approving", datetime.now(UTC) - ago
+        await db.commit()
+    every = {x["id"]: x for x in (await c.get(f"{URL}?status=all")).json()["requests"]}
+    assert every[stuck]["status"] == "failed"
+    assert every[stuck]["error"] == "This request was interrupted. Ask again."
+    assert every[recent]["status"] == "approving"
+    r = await c.post(f"{URL}/{stuck}/decision", json={"approve": True})
+    assert r.json()["status"] == "failed"
+    r = await c.post(f"{URL}/{recent}/decision", json={"approve": True})
+    assert r.json()["status"] == "approving"
+    # on decide alone, too
+    async with app.state.sessionmaker() as db:
+        row = await db.get(TokenRequest, recent)
+        row.decided_at = datetime.now(UTC) - timedelta(minutes=20)
+        await db.commit()
+        owner = await db.get(User, oid)
+    assert (await requests.decide(app, owner, recent, True)).status == "failed"
+    assert rec.calls == []
+    await c.aclose()
+
+
+async def test_an_executor_that_raises_after_committing_leaves_failed(app, rec):
+    c, _oid, pid, token, _plain = await _world(app)
+    rid = await _request(app, token, pid)
+
+    async def half(app_, owner, project, pin, payload):
+        async with app.state.sessionmaker() as db:
+            row = await db.get(Project, project.id)
+            row.title = "Changed by the executor"
+            await db.commit()
+        raise RuntimeError("after its commit")
+
+    requests.register(CALL, half, rec.is_stale)
+    r = await c.post(f"{URL}/{rid}/decision", json={"approve": True})
+    assert r.json()["status"] == "failed" and r.json()["error"] == FAILED
+    assert (await _row(app, rid)).status == "failed"
+    await c.aclose()
+
+
+async def test_a_request_whose_agent_isnt_the_owners_is_not_found(app, rec):
+    c, _oid, pid, token, _plain = await _world(app)
+    _other, _other_id, other_pid, *_ = await _world(app)
+    rid = await _request(app, token, pid)
+    async with app.state.sessionmaker() as db:
+        row = await db.get(TokenRequest, rid)
+        row.project_id = other_pid  # never made this way; decide must not trust it
+        await db.commit()
+    r = await c.post(f"{URL}/{rid}/decision", json={"approve": True})
+    assert r.status_code == 404 and r.json() == {"detail": requests.NOT_FOUND}
+    assert rec.calls == [] and (await _row(app, rid)).status == "pending"
+    await c.aclose()
+    await _other.aclose()

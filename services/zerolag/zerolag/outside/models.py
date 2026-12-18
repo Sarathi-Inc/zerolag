@@ -191,7 +191,9 @@ class WebhookDelivery(Base):
     gave_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
-TokenRequestStatus = Literal["pending", "approved", "declined", "expired", "stale", "failed"]
+TokenRequestStatus = Literal[
+    "pending", "approving", "approved", "declined", "expired", "stale", "failed"
+]
 
 
 class TokenRequest(Base):
@@ -203,7 +205,7 @@ class TokenRequest(Base):
     __tablename__ = "token_requests"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending','approved','declined','expired','stale','failed')",
+            "status IN ('pending','approving','approved','declined','expired','stale','failed')",
             name="ck_token_requests_status",
         ),
         Index("ix_token_requests_owner_id_status_created_at", "owner_id", "status", "created_at"),
