@@ -13,7 +13,7 @@ import yaml
 
 from zerolag.config import REPO_ROOT
 from zerolag.connections.provider import ActionInfo
-from zerolag.connections.sql_risk import read_only_sql
+from zerolag.connections.sql_risk import SqlCall, classify_sql
 
 Risk = Literal["read", "write", "send", "delete", "pay"]
 
@@ -94,12 +94,30 @@ def classify(app: str, action: ActionInfo, overrides_path: Path | None = None) -
     return min(found, key=_RANK.index) if found else "write"
 
 
+def sql_call(
+    app: str, action: str, args: dict[str, Any], overrides_path: Path | None = None
+) -> SqlCall | None:
+    """What a listed SQL action's query does; None for any other action."""
+    arg = _load_sql_actions(overrides_path or RISK_CONFIG).get(action)
+    if arg is None:
+        return None
+    return classify_sql(args.get(arg) if isinstance(args, dict) else None)
+
+
+_SQL_RISK: dict[str, Risk] = {
+    "read": "read",
+    "insert": "write",
+    "upsert": "write",
+    "update": "write",
+    "destructive": "delete",
+}
+
+
 def call_risk(
     app: str, action: str, risk: Risk, args: dict[str, Any], overrides_path: Path | None = None
 ) -> Risk:
-    """The risk of one call: a listed SQL action whose query is clearly read-only is a read;
-    every other call keeps the action's own risk."""
-    arg = _load_sql_actions(overrides_path or RISK_CONFIG).get(action)
-    if arg is not None and isinstance(args, dict) and read_only_sql(args.get(arg)):
-        return "read"
-    return risk
+    """The risk of one call. A listed SQL action's risk comes from its query: a read, a write
+    (insert, upsert, or an update of named rows) or a delete (anything destructive or
+    unclear). Every other call keeps the action's own risk."""
+    call = sql_call(app, action, args, overrides_path)
+    return risk if call is None else _SQL_RISK[call.kind]
