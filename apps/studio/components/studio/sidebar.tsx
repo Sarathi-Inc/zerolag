@@ -10,6 +10,7 @@ import {
   Bot,
   Brain,
   House,
+  Layers,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -274,6 +275,7 @@ export function SidebarBody({
           <p className="px-2.5 pt-4 pb-1.5 text-[11.5px] font-bold tracking-[0.08em] text-ink-3 uppercase">Library</p>
         )}
         {item("/knowledge", "Knowledge", BookOpen)}
+        {item("/skills", "Skills", Layers)}
         {item("/memory", "Memory", Brain, waitingMemories)}
         {item("/connections", "Connections", Blocks)}
       </nav>

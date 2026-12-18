@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import { ArrowUp, BookOpen, CalendarClock, Globe, Layers, Paperclip, Plus, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { LATER_LEVELS } from "@/lib/later-levels";
+import { SkillPicker } from "@/components/studio/skills/skill-picker";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,11 +23,15 @@ export const SCHEDULE_TIP = "Say when in your message, like “every Monday at 8
 export const BROWSER_TIP = "Name the website and what to do there in your message to plan an AI employee.";
 export const KNOWLEDGE_TIP = "Company documents live on the Knowledge page. Name them when you describe your agent.";
 
+/** Skills are live: the menu item opens the picker and names the chosen skill in the message. */
+export const SKILL_MENU_TIP = "Name one of your skills in your message.";
+/** The words added to the message when a skill is picked. */
+export const skillMention = (name: string) => `Use my "${name}" skill.`;
+
 const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
   { label: "Attach", tip: ATTACH_TIP, icon: Paperclip },
   { label: "Knowledge", tip: KNOWLEDGE_TIP, icon: BookOpen },
   { label: "Browser", tip: BROWSER_TIP, icon: Globe },
-  { label: "Skills", tip: `Skills arrive in ${LATER_LEVELS.skills.level}`, icon: Layers },
   { label: "Schedule", tip: SCHEDULE_TIP, icon: CalendarClock },
 ];
 
@@ -60,6 +64,7 @@ export function Composer({
 }: ComposerProps) {
   // a disabled composer never starts with text (it couldn't be sent, and hides the placeholder)
   const [value, setValue] = useState(disabled ? "" : initialValue);
+  const [pickingSkill, setPickingSkill] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(inputRef, () => ref.current as HTMLTextAreaElement, []);
   const inline = variant === "inline";
@@ -180,6 +185,13 @@ export function Composer({
                 </span>
               </DropdownMenuItem>
             ))}
+            <DropdownMenuItem onSelect={() => setPickingSkill(true)}>
+              <Layers aria-hidden="true" />
+              <span className="flex flex-col">
+                Skills
+                <span className="text-xs text-muted">{SKILL_MENU_TIP}</span>
+              </span>
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <label htmlFor={id} className="sr-only">
@@ -187,6 +199,16 @@ export function Composer({
         </label>
         <div className="min-w-0 flex-1 border-l border-border pl-3">{textarea}</div>
         {sendButton}
+        <SkillPicker
+          open={pickingSkill}
+          onOpenChange={(o) => {
+            setPickingSkill(o);
+            if (!o) ref.current?.focus();
+          }}
+          title="Use a skill"
+          description="Names the skill in your message, so the plan uses it."
+          onPick={(s) => setValue((v) => (v.trim() ? `${v.trimEnd()} ${skillMention(s.name)}` : skillMention(s.name)))}
+        />
       </div>
     );
   }

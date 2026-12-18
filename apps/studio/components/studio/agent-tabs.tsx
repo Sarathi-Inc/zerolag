@@ -79,7 +79,7 @@ export const EMPLOYEE_MOVED: Readonly<Record<string, string>> = {
 
 /** Where an agent's old tab URLs moved: Test is Try, Activity is Runs, Versions, Changes and
  *  Feedback are in Learning, and its plan, knowledge, tools and memory (and the old Browser,
- *  Skills and Schedule placeholders) are in Setup. */
+ *  Skills and Schedule placeholders) are in Setup; its Skills section holds the skills it loads. */
 export const AGENT_MOVED: Readonly<Record<string, string>> = {
   test: "/try",
   activity: "/runs",

@@ -5,6 +5,7 @@ import { toolWords, type Prd } from "@/lib/data";
 import { useAgent, useIsCollaborator, useProject, useRefreshAgent } from "@/components/studio/agent-context";
 import { AgentMemoryView } from "@/components/studio/agent-memory";
 import { AgentKnowledge } from "@/components/studio/knowledge/agent-knowledge";
+import { AgentSkills } from "@/components/studio/skills/agent-skills";
 import { ToolList } from "@/components/studio/prd-panel";
 import { ProjectAbout, TEMPLATE_PLAIN } from "@/components/studio/project-overview";
 import { TemplateRebuild } from "@/components/studio/project-versions";
@@ -82,6 +83,9 @@ export default function Page() {
       <ProjectAbout project={project} />
       <Section id="knowledge-h" title="Knowledge it reads">
         <AgentKnowledge level={3} readOnly={collaborator} />
+      </Section>
+      <Section id="skills-h" title="Skills">
+        <AgentSkills agentId={project.draft.id} pins={prd?.skills ?? []} canEdit={!collaborator && !!prd} employee={false} onChanged={refresh} />
       </Section>
       <ToolsSection tools={prd?.tools} />
       {prd?.template === "chat" ? <AgentMemoryView memory={prd.memory} template="chat" /> : null}
