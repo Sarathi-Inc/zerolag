@@ -134,16 +134,58 @@ async def test_a_custom_app_is_a_request_named_by_its_label(app, client):
     }
 
 
-@pytest.mark.parametrize("field", ["secret", "key", "auth", "token"])
-async def test_a_key_is_never_sent_through_a_token(app, client, field):
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"secret": "sk-live-123"},
+        {"key": "sk-live-123"},
+        {"auth": "sk-live-123"},
+        {"token": "sk-live-123"},
+        {"Secret": "sk-live-123"},
+        {"Token": "sk-live-123"},
+        {"api_key": "sk-live-123"},
+        {"apiKey": "sk-live-123"},
+        {"password": "sk-live-123"},
+        {"credentials": {"value": "sk-live-123"}},
+        {"headers": {"Authorization": "Bearer sk-live-123"}},
+    ],
+)
+async def test_a_key_is_never_sent_through_a_token(app, client, extra):
     _c, _oid, pid, h = await _setup(app)
     custom = {"kind": "mcp", "label": "Docs", "address": "https://docs.example.com/mcp"}
-    for body in ({**custom, field: "sk-live-123"}, {"app": "gmail", field: "sk-live-123"}):
+    for body in ({**custom, **extra}, {"app": "gmail", **extra}):
         r = await client.post(_connect(pid), headers=h, json=body)
         assert r.status_code == 422, r.text
         assert r.json() == KEYS_HERE
         assert "sk-live-123" not in r.text
     assert await _requests(app) == []
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://api.example.com/v1?api_key=sk-live-123",
+        "https://api.example.com/v1?page=2&ACCESS_TOKEN=sk-live-123",
+        "https://api.example.com/v1?Authorization=sk-live-123",
+        "https://me:sk-live-123@api.example.com/v1",
+        "https://sk-live-123@api.example.com/v1",
+    ],
+)
+async def test_a_key_in_the_address_is_refused(app, client, address):
+    _c, _oid, pid, h = await _setup(app)
+    body = {"kind": "http", "label": "Billing", "address": address}
+    r = await client.post(_connect(pid), headers=h, json=body)
+    assert r.status_code == 422, r.text
+    assert r.json() == KEYS_HERE
+    assert "sk-live-123" not in r.text
+    assert await _requests(app) == []
+
+
+async def test_an_address_with_a_plain_query_is_fine(app, client):
+    _c, _oid, pid, h = await _setup(app)
+    body = {"kind": "http", "label": "Billing", "address": "https://api.example.com/v1?page=2"}
+    r = await client.post(_connect(pid), headers=h, json=body)
+    assert r.status_code == 202, r.text
 
 
 @pytest.mark.parametrize(
@@ -165,6 +207,10 @@ async def test_a_private_address_is_refused_before_any_request(app, client, addr
         {"app": ""},
         {"app": 3},
         {"app": "gmail", "kind": "http"},
+        {"app": "gmail", "label": "Mail"},
+        {"app": "gmail", "address": "https://x.example.com"},
+        {"app": "gmail", "colour": "blue"},
+        {"kind": "http", "label": "X", "address": "https://x.example.com", "notes": "hi"},
         {"kind": "ftp", "label": "X", "address": "https://x.example.com"},
         {"kind": "http", "label": "", "address": "https://x.example.com"},
         {"kind": "http", "label": "X" * 81, "address": "https://x.example.com"},
@@ -253,6 +299,22 @@ async def test_a_stored_answer_cant_stand_in_for_the_owners(app, client):
         "failed",
         "Choose the connection you made for this request.",
     )
+
+
+async def test_a_connection_id_only_answers_a_connection_request(app, client):
+    c, oid, pid, h = await _setup(app)
+    await client.put(_autonomy(pid), headers=h, json={"mode": "suggest"})
+    rid = (await client.put(_autonomy(pid), headers=h, json={"mode": "earned"})).json()
+    con = await _connection(app, oid)
+    answer = {"approve": True, "connection_id": con}
+    r = await c.post(DECIDE.format(rid["request"]["id"]), json=answer)
+    assert r.status_code == 422, r.text
+    assert r.json() == {"detail": "Only a request to connect an app takes a connection."}
+    (row,) = await _requests(app)
+    assert row.status == "pending"
+    assert await _mode(app, pid) == "suggest"
+    r = await c.post(DECIDE.format("tkr_nope"), json=answer)
+    assert r.status_code == 404  # not the owner's: as without a connection
 
 
 async def test_a_token_can_never_answer_its_own_connection_request(app, client):

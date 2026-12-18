@@ -47,6 +47,7 @@ INTERRUPTED = "This request was interrupted. Ask again."
 EXPIRES_AFTER = timedelta(days=7)
 STUCK_AFTER = timedelta(minutes=15)
 SUMMARY_MAX = 200
+CONNECTION_CALL = "request_connection"  # the one kind of request a connection completes
 OWNER_ANSWER = "owner_answer"  # the payload key `decide` gives the owner's own choices under
 
 # (app, owner, project, pin, payload) -> result

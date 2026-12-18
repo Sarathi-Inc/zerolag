@@ -16,6 +16,7 @@ from zerolag.outside.models import PersonalToken, TokenRequest
 from zerolag.public_api import requests
 
 SESSION_ONLY = "Answer requests in Zerolag, signed in."
+NOT_A_CONNECTION_REQUEST = "Only a request to connect an app takes a connection."
 LIMIT = 100
 
 
@@ -86,6 +87,14 @@ async def list_requests(
 async def decide(
     request_id: str, body: Decision, request: Request, db: Db, owner: Owner
 ) -> dict[str, Any]:
+    if body.connection_id is not None:
+        call = await db.scalar(
+            select(TokenRequest.call).where(
+                TokenRequest.id == request_id, TokenRequest.owner_id == owner.id
+            )
+        )
+        if call is not None and call != requests.CONNECTION_CALL:
+            raise HTTPException(status_code=422, detail=NOT_A_CONNECTION_REQUEST)
     try:
         answer = {} if body.connection_id is None else {"connection_id": body.connection_id}
         r = await requests.decide(request.app, owner, request_id, body.approve, answer)

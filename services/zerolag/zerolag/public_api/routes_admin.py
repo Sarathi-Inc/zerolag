@@ -15,8 +15,10 @@ improvements by itself) is a request when the token's confirmations are on. The 
 setting records no actor, so a direct change is only in the token's audit log.
 """
 
+import re
 from typing import Any
 
+import httpx
 from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,12 +41,15 @@ from zerolag.public_api.core import Ctx, Requested, agent, call, request_for
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import AgentAccess
 
-CONNECT = "request_connection"
+CONNECT = requests.CONNECTION_CALL
 AUTONOMY = "set_autonomy"
 KINDS = ("http", "mcp")
 LABEL_MAX = 80
 ADDRESS_MAX = 2000
-KEY_FIELDS = ("secret", "key", "auth", "token")
+CATALOGUE_FIELDS = frozenset({"app"})
+CUSTOM_FIELDS = frozenset({"kind", "label", "address"})
+# a field or query parameter whose name looks like it carries a key
+KEY_LIKE = re.compile(r"secret|key|auth|token|password|header|credential", re.IGNORECASE)
 KEYS_HERE = "Keys are entered in Zerolag, never sent here."
 BAD_CONNECT = (
     'Send {"app": …} for an app in the catalogue, or {"kind": "http" or "mcp", "label": …, '
@@ -81,6 +86,28 @@ async def _catalogue_name(ctx: Ctx, slug: str) -> str:
     return found.name
 
 
+def _no_key_in(address: str) -> None:
+    """Refuses an address carrying a key: a user or password in it, or a query parameter
+    named like a key. Never echoes it."""
+    try:
+        url = httpx.URL(address)
+    except httpx.InvalidURL:
+        return  # `check_address` says it isn't a valid address
+    if url.userinfo or any(KEY_LIKE.search(name) for name in url.params):
+        raise OutsideRefused(422, KEYS_HERE)
+
+
+def _fields(body: dict[str, Any]) -> None:
+    """Only the known fields, of one shape: any field named like a key is refused with the
+    keys sentence; any other unknown field, or `app` mixed with a custom app's fields, with
+    the shape sentence."""
+    unknown = [name for name in body if name not in CATALOGUE_FIELDS | CUSTOM_FIELDS]
+    if any(KEY_LIKE.search(str(name)) for name in unknown):
+        raise OutsideRefused(422, KEYS_HERE)
+    if unknown or ("app" in body and CUSTOM_FIELDS & body.keys()):
+        raise OutsideRefused(422, BAD_CONNECT)
+
+
 def _custom(body: dict[str, Any]) -> dict[str, str]:
     """A custom app's kind, label and address, the address checked as public."""
     kind, label, address = body.get("kind"), body.get("label"), body.get("address")
@@ -89,6 +116,7 @@ def _custom(body: dict[str, Any]) -> dict[str, str]:
     label, address = label.strip(), address.strip()
     if not label or len(label) > LABEL_MAX or not address or len(address) > ADDRESS_MAX:
         raise OutsideRefused(422, BAD_CONNECT)
+    _no_key_in(address)
     try:
         check_address(address)
     except CustomError as exc:
@@ -107,12 +135,11 @@ async def request_connection_view(
 ) -> dict[str, Any]:
     """Always a request: `{"request": …, "link": …}` (202), the link opening the Connections
     page on it. Never makes a connection itself."""
-    if any(field in body for field in KEY_FIELDS):
-        raise OutsideRefused(422, KEYS_HERE)
+    _fields(body)
     access = await agent(ctx, project_id)
     if "app" in body:
         slug = body["app"]
-        if "kind" in body or not isinstance(slug, str) or not 0 < len(slug.strip()) <= 100:
+        if not isinstance(slug, str) or not 0 < len(slug.strip()) <= 100:
             raise OutsideRefused(422, BAD_CONNECT)
         slug = slug.strip().lower()
         what = f"Connect {await _catalogue_name(ctx, slug)}"
