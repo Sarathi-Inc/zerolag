@@ -12,6 +12,8 @@ template's, so a caller who knows one knows the other:
 - `GET /v1/tasks/{id}`, `POST /v1/tasks/{id}/cancel`: one of this key's tasks.
 - `GET /v1/tasks/{id}/events`: the task's events as Server-Sent Events, resumable with
   `Last-Event-ID`; it closes after the end event or once the key stops working.
+- `POST /v1/approvals/{id}/decision` `{approve, fingerprint, approver}`: a use token with
+  `approve` answers the card a task it started waits on (a key never can).
 
 Every answer carries the agent proxy's security headers and is never cached. Errors are
 `{"detail": "<plain sentence>"}` (the agent proxy's and the template's shape) and never hold
@@ -34,6 +36,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import select
 from starlette.background import BackgroundTask
 
+from zerolag.connections import approvals
+from zerolag.connections.models import Approval
 from zerolag.employees.models import Employee
 from zerolag.outside import audit, intake
 from zerolag.outside import tasks as ot
@@ -75,6 +79,7 @@ BAD_PAGE_LIMIT = "The limit must be a whole number from 1 to 100."
 BAD_CURSOR = "That cursor isn't valid; use next_cursor from the last page."
 BAD_STATUS = "The status must be one of: " + ", ".join(STATUSES) + "."
 BAD_EVENT_ID = "Last-Event-ID must be a whole number."
+KEY_CANT_APPROVE = "Approvals are answered with a use token that has the approve permission."
 
 PREFIX = "/employees/{slug}"
 router = APIRouter(tags=["outside"], include_in_schema=False)
@@ -432,6 +437,37 @@ async def task_events(slug: str, task_id: str, request: Request) -> Response:
     except BaseException:
         release()
         raise
+
+
+@router.post(PREFIX + "/v1/approvals/{approval_id}/decision")
+async def decide_approval(slug: str, approval_id: str, request: Request) -> Response:
+    """A use token with `approve` answers a card of a task it started on this employee, as
+    `POST /v1/approvals/{id}/decision` does (`public_api.routes_approve`)."""
+    from zerolag.public_api import routes_approve  # import cycle: `/v1` builds on this module
+
+    app = request.app
+    try:
+        employee, key = await _caller(request, slug)
+    except OutsideRefused as exc:
+        return _refused(exc)
+    if not isinstance(key, PersonalToken):
+        return _error(403, KEY_CANT_APPROVE)
+    call = routes_approve.DECIDE
+    try:
+        body = await _body(request)
+        async with app.state.sessionmaker() as db:
+            agent_id = await db.scalar(select(Approval.agent_id).where(Approval.id == approval_id))
+            if agent_id is None or agent_id != employee.project_id:
+                raise OutsideRefused(404, approvals.MSG_NOT_FOUND)
+            settings = app.state.settings
+            decided = await routes_approve.decide(db, settings, key, approval_id, body)
+            answer = routes_approve.view(decided)
+            await db.commit()
+    except OutsideRefused as exc:
+        return await _answer(app, key, call, employee, _refused(exc))
+    response = await _answer(app, key, call, employee, _json(answer))
+    routes_approve.run_later(app, answer)
+    return response
 
 
 @router.api_route(PREFIX + "/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

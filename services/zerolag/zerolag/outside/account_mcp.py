@@ -4,7 +4,8 @@ and `reply`; with either: `get_task` (a task this token started) and `cancel_tas
 `use`, only its Delegate tasks); with `read`: the `/v1`
 read calls under their `/v1` names (`list_agents` … `get_deployment`), each answering exactly
 what the `/v1` call does (the same `_view`); with `build`, `deploy` and `admin`: those calls,
-the same way; and `whoami` (`/v1/me`) for any live token.
+the same way; with `approve`: `decide_approval`; and `whoami` (`/v1/me`) for any live
+token.
 Streamable HTTP, stateless, JSON answers, like an employee's own MCP surface
 (`outside/mcp.py`), on the same intake and task views.
 
@@ -46,6 +47,7 @@ from zerolag.public_api import requests as token_requests
 from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_admin as v1_admin
 from zerolag.public_api import routes_agents as v1_agents
+from zerolag.public_api import routes_approve as v1_approve
 from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_change as v1_change
 from zerolag.public_api import routes_deploy as v1_deploy
@@ -130,6 +132,7 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     ),
     "request_connection": "admin",
     "set_autonomy": "admin",
+    "decide_approval": "approve",
     "whoami": ANY,
     "list_requests": ANY,
     "get_request": ANY,
@@ -399,6 +402,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
     _build_tools(server, app)
     _deploy_tools(server, app)
     _admin_tools(server, app)
+    _approve_tools(server, app)
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(
@@ -831,6 +835,28 @@ def _admin_tools(server: MCPServer, app: FastAPI) -> None:
     )
     async def set_autonomy(agent_id: str, mode: str) -> dict[str, Any]:
         return await _view(app, "set_autonomy", v1_admin.set_autonomy_view, agent_id, mode)
+
+
+def _approve_tools(server: MCPServer, app: FastAPI) -> None:
+    """`/v1/approvals/{id}/decision` for a token with `approve`."""
+
+    @server.tool(
+        description=(
+            "Approve or decline the approval card a task this token started waits on (get_task "
+            "shows it as `approval`, with `answerable`). Send its `fingerprint` back unchanged "
+            "and name the person who decided as `approver`. The card runs as it was shown: "
+            "there are no edits and no always allow. Paying, deleting, browser steps and "
+            "actions never approved before are answered in Zerolag."
+        )
+    )
+    async def decide_approval(
+        approval_id: str, approve: bool, fingerprint: str, approver: str
+    ) -> dict[str, Any]:
+        body = {"approve": approve, "fingerprint": fingerprint, "approver": approver}
+        view = v1_approve.decide_approval_view
+        answer = await _view(app, "decide_approval", view, approval_id, body)
+        v1_approve.run_later(app, answer)  # its decision is committed by now
+        return answer
 
 
 def route(server: MCPServer) -> Route:

@@ -762,6 +762,7 @@ async def test_route_sweep_employee_routes_take_an_employee_key(app):
         ("GET", "/employees/{slug}/v1/tasks/{task_id}/events"),
         ("POST", "/employees/{slug}/v1/tasks"),
         ("POST", "/employees/{slug}/v1/tasks/{task_id}/cancel"),
+        ("POST", "/employees/{slug}/v1/approvals/{approval_id}/decision"),  # a use token's
         ("ANY", "/employees/{slug}/mcp"),
         ("ANY", "/employees/{slug}/a2a"),
     ]
@@ -784,6 +785,7 @@ async def test_route_sweep_employee_routes_take_an_employee_key(app):
             await s.commit()
         for method, path in keyed:
             url = path.replace("{slug}", employee.slug or "").replace("{task_id}", "etk_x")
+            url = url.replace("{approval_id}", "apr_x")
             for headers in ({}, {"Authorization": "Bearer zle_nope"}, {"X-Api-Key": "x"}):
                 r = await c.request(
                     "POST" if method == "ANY" else method,

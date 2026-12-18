@@ -30,6 +30,10 @@ events), and `tool_call` with `{"name", "seq"}` (the tool's name and step number
 its input or output).
 
 A task's result is stored sealed as `{"result": {"text", "data"} | None, "error": str | None}`.
+
+A waiting task's view (and its "waiting" webhook) carries the card it waits on (`approval`: its
+items with their arguments as untrusted data, a `fingerprint`, and `answerable`: whether the
+caller may answer it in its own app, `approvals.token_may_decide`).
 """
 
 import json
@@ -53,6 +57,8 @@ from zerolag.assistant.models import (
     AssistantThread,
 )
 from zerolag.assistant.results import final_of
+from zerolag.connections import approvals as approvals_svc
+from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval
 from zerolag.employees.models import Employee
 from zerolag.employees.spec import KIND, outside_messages, routine_limits
@@ -912,6 +918,7 @@ async def view(app: Any, task: EmployeeTask) -> dict:
     """`task_view` with the task's approvals, result and spend loaded."""
     settings = app.state.settings
     approvals: list[dict] = []
+    card: dict | None = None
     spent = Decimal(0)
     async with app.state.sessionmaker() as db:
         if task.job_id is not None:
@@ -929,14 +936,63 @@ async def view(app: Any, task: EmployeeTask) -> dict:
                 )
             ).all()
             seen: set[str] = set()
+            pending: list[str] = []
             for approval_id, summary, status in rows:
                 if approval_id not in seen:
                     seen.add(approval_id)
                     approvals.append({"title": summary, "status": status})
+                    if status == "pending":
+                        pending.append(approval_id)
+            if task.status == "waiting" and pending:
+                card = await _card(db, task, pending[-1], settings)
     stored = jobs.unseal(task.result_json, settings) if task.result_json else None
     asked = jobs.unseal(task.question_json, settings) if task.question_json else None
     question = asked.get("text") if isinstance(asked, dict) else None
-    return task_view(task, approvals=approvals, result=stored, spent_usd=spent, question=question)
+    return task_view(
+        task,
+        approvals=approvals,
+        result=stored,
+        spent_usd=spent,
+        question=question,
+        approval=card,
+    )
+
+
+async def _card(db: AsyncSession, task: EmployeeTask, approval_id: str, settings: Any) -> dict:
+    """The card a waiting task waits on, as its caller is shown it: the items' arguments
+    (untrusted: the agent wrote them), its fingerprint, and whether the caller may answer it in
+    its own app (a use token with `approve` that started the task, `token_may_decide`)."""
+    approval = await db.get(Approval, approval_id)
+    assert approval is not None  # found by the join just now; approvals are never deleted
+    answerable = False
+    if task.token_id is not None:
+        token = await db.get(PersonalToken, task.token_id)
+        if token is not None:
+            why = await approvals_svc.token_may_decide(db, approval, token, settings)
+            answerable = why is None
+    items = []
+    for item in approval.items:
+        try:
+            args = approvals_svc.item_args(item, settings)
+        except (ConnectionsError, ValueError):
+            args = None
+        items.append(
+            {
+                "id": item.id,
+                "app": item.app,
+                "action": item.action,
+                "risk": item.risk,
+                "label": item.label or item.action,
+                "args": {"untrusted": True, "data": args},
+            }
+        )
+    return {
+        "id": approval.id,
+        "title": approval.summary,
+        "items": items,
+        "fingerprint": approvals_svc.fingerprint(approval),
+        "answerable": answerable,
+    }
 
 
 def _iso(when: datetime | None) -> str | None:
@@ -950,10 +1006,12 @@ def task_view(
     result: dict | None,
     spent_usd: Decimal,
     question: str | None = None,
+    approval: dict | None = None,
 ) -> dict:
     """What a caller sees of a task. `approvals`: `{title, status}` (an approval's status);
     `result`: the stored `{"result": {text, data} | None, "error"}`; `question`: what
-    Delegate asked when the task ended (answered with `reply`)."""
+    Delegate asked when the task ended (answered with `reply`); `approval`: the card a waiting
+    task waits on (`_card`), else None."""
     stored = result or {}
     return {
         "id": task.id,
@@ -970,4 +1028,5 @@ def task_view(
         "waiting_for": "approval" if task.status == "waiting" else None,
         "error": stored.get("error"),
         "question": question,
+        "approval": approval,
     }
