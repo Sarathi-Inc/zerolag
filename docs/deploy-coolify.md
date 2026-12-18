@@ -8,9 +8,8 @@ This page is for a hosted, invite-only Zerolag on a server you control, with
 Postgres password, secure cookies.
 
 > **Change the addresses first.** The file names the maintainers' own addresses
-> (`zerolag-api.apps.chittansh.com` for `ZEROLAG_PUBLIC_BASE_URL`, and
-> `zerolag.apps.chittansh.com` as the default `ZEROLAG_STUDIO_BASE_URL`). Replace them with
-> your own domains before deploying.
+> (`api.zerolag.sh` for `ZEROLAG_PUBLIC_BASE_URL`, and `zerolag.sh` as the default
+> `ZEROLAG_STUDIO_BASE_URL`). Replace them with your own domains before deploying.
 
 > **The Docker socket.** Like the local stack, this one mounts the Docker socket so the API can
 > start agent containers. Access to it is root-equivalent on the server: run it only on a server
@@ -41,6 +40,11 @@ another one.
 
 The Studio can answer on several domains (Coolify's domain field takes a comma-separated list).
 Sign-in cookies belong to one domain, so set `ZEROLAG_STUDIO_BASE_URL` to the one people use.
+
+When you move the API to a new domain, keep the old one on the API as well for a while:
+deployed agents' links, MCP and personal-token setups in people's AI tools, and outside
+webhooks all point at the old address. In Coolify, give every domain its port
+(`https://api.example.com:8000`); a domain without one gets no route and answers 503.
 
 To invite someone, use Settings, Admin in the Studio (see "Admins, invites and limits" in
 [docs/guide.md](guide.md#admins-invites-and-limits)); no restart needed.
