@@ -351,6 +351,18 @@ describe("collaborator labels", () => {
     expect(caseSourceText("build")).toBe("build");
   });
 
+  it("names the owner's AI tool wherever a personal token's work shows", () => {
+    expect(whoText({ source: "token" })).toBe("Your AI tool");
+    expect(whoText({ source: "token" }, true)).toBe("The owner's AI tool");
+    expect(triggerText("token")).toBe("Started from your AI tool");
+    expect(triggerText("token", true)).toBe("Started from the owner's AI tool");
+    expect(caseSourceText("token")).toBe("your AI tool");
+    expect(caseSourceText("token", true)).toBe("the owner's AI tool");
+    expect(changeLineText({ summary: "Added a saved test case.", actor: "token" }, "2h ago")).toBe(
+      "Added a saved test case. · from your AI tool · 2h ago",
+    );
+  });
+
   it("shows who wrote a builder message", () => {
     const h = render(Message, { role: "user", author: "bo@example.com", children: "Make it shorter" });
     expect(h).toContain("From bo@example.com");

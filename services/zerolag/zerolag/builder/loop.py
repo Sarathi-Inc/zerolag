@@ -102,13 +102,18 @@ async def run_turn(
     collaborator: bool = False,
     author_email: str | None = None,
     actor_user_id: str | None = None,
+    via: str | None = None,
+    personal_token_id: str | None = None,
 ) -> Project:
     """`on_message` makes further changes to the project that are committed together with
     the person's message (before the builder is called). `collaborator`: the person is a
     collaborator on the owner's agent (the builder's tools keep the owner's other knowledge
     and apps from them, and the owner's limit stays theirs). `author_email`: who wrote the
     message, kept on it (a collaborator's; the owner's messages carry none). `actor_user_id`:
-    the collaborator, whose turn's spend counts toward the agent's helper allowance."""
+    the collaborator, whose turn's spend counts toward the agent's helper allowance. `via`:
+    where the message came from (a personal token's turn), kept on the person's message for
+    the Studio to show; the model never sees it. `personal_token_id`: the token whose turn
+    this is (its spend counts on that token)."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -131,6 +136,8 @@ async def run_turn(
             user_message = ui_message("user", user_text)
             if author_email is not None:
                 user_message["author"] = author_email
+            if via is not None:
+                user_message["via"] = via
             try:
                 await _run(
                     app,
@@ -141,6 +148,7 @@ async def run_turn(
                     on_message,
                     collaborator,
                     actor_user_id,
+                    personal_token_id,
                 )
                 await db.commit()
             except Exception:
@@ -303,6 +311,7 @@ async def _run(
     on_message: Callable[[Project], None] | None,
     collaborator: bool = False,
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> None:
     """Unexpected exceptions propagate to `run_turn`, which handles them."""
     project.messages = _mark_answer(list(project.messages), user_text)
@@ -333,6 +342,7 @@ async def _run(
             project.owner_id,
             agent_id=project.id if actor_user_id is not None else None,
             actor_user_id=actor_user_id,
+            personal_token_id=personal_token_id,
         ) as client:
             calls = invalid = member_submits = 0
             while True:

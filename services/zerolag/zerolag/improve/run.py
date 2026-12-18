@@ -57,6 +57,7 @@ from zerolag.improve.improver import (
     shown_failures,
 )
 from zerolag.improve.models import PEOPLE, Improvement
+from zerolag.proxy.tokens import run_acting_for
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
@@ -109,10 +110,14 @@ class _Gone(Exception):
     """The row is gone or no longer running (the agent was deleted, or it was closed)."""
 
 
-def start(app: Any, improvement_id: str, project_id: str) -> None:
+def start(
+    app: Any, improvement_id: str, project_id: str, personal_token_id: str | None = None
+) -> None:
     """Run in the background; the caller holds the agent's run slot, which the run releases.
-    Serves the first attempt and retries alike: the run reads `attempt` from the row."""
-    task = asyncio.create_task(_run(app, improvement_id))
+    Serves the first attempt and retries alike: the run reads `attempt` from the row.
+    `personal_token_id`: the personal token that started it (its spend counts toward the
+    token's cap)."""
+    task = asyncio.create_task(run_acting_for(personal_token_id, _run(app, improvement_id)))
     _tasks[project_id] = task  # a strong reference while it runs
 
     def _done(t: "asyncio.Task[None]") -> None:

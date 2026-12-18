@@ -26,6 +26,10 @@ class AgentAccess:
     user: User
     role: Literal["owner", "collaborator"]
     owner: User
+    # The owner's personal token acting through `/v1` or `/mcp` (None in the Studio): its
+    # work is recorded as "token", never as the owner's own, and its spend counts toward the
+    # token's cap.
+    personal_token_id: str | None = None
 
 
 async def agent_access(
@@ -64,10 +68,15 @@ def actor_user_id_of(access: AgentAccess) -> str | None:
     return access.user.id if access.role == "collaborator" else None
 
 
+TOKEN = "token"  # the actor of what a personal token did: never the owner's own
+NOT_OWNER = ("collaborator", TOKEN)  # people's actors Level 8 never trusts as the owner's
+
+
 def actor_of(access: AgentAccess) -> str:
     """Who did it, as recorded on feedback, saved cases, Changes lines and improvements:
-    "owner" or "collaborator" (a collaborator's action is never recorded as the owner's)."""
-    return access.role
+    "owner", "collaborator", or "token" for the owner's personal token (an AI tool's action
+    is never recorded as the owner's own)."""
+    return TOKEN if access.personal_token_id is not None else access.role
 
 
 Agent = Annotated[AgentAccess, Depends(agent_access)]

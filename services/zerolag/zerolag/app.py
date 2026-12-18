@@ -21,6 +21,7 @@ from zerolag.autonomy.routes import account_router as notices_router
 from zerolag.autonomy.routes import router as autonomy_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
+from zerolag.builder import turns as builder_turns
 from zerolag.builder.capabilities import router as capabilities_router
 from zerolag.builder.routes import router as projects_router
 from zerolag.config import Settings
@@ -53,6 +54,7 @@ from zerolag.outside import account_mcp
 from zerolag.outside import mcp as outside_mcp
 from zerolag.outside import routes as outside_routes
 from zerolag.outside.owner_routes import router as outside_owner_router
+from zerolag.outside.request_routes import router as token_requests_router
 from zerolag.outside.token_routes import router as personal_tokens_router
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
@@ -83,6 +85,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
+    try:
+        await builder_turns.recover(app)  # a token's turn cut off by a restart ends failed
+    except Exception:
+        log.exception("could not mark interrupted builder turns as failed")
     try:
         await recover_team_builds(app)  # after the builds: a team build resumes on retry
     except Exception:
@@ -146,6 +152,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await improve_run.stop_all()  # before builds: a run awaits its candidate build
                 await pools.stop_all()  # each records the restart and frees its run slot
                 await rebuild_check.stop_all()  # each goes back to pending
+                await builder_turns.stop_all()  # each ends failed at the next start
                 await stop_builds()
                 await stop_jobs(app)
             finally:
@@ -297,6 +304,7 @@ def create_app(
     app.include_router(handoffs_router)
     app.include_router(handoff_trace_router)
     app.include_router(personal_tokens_router)
+    app.include_router(token_requests_router)
     app.include_router(memory_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)

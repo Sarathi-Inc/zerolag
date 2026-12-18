@@ -360,7 +360,7 @@ async def _bad_runs(db: Any, project_id: str, version_number: int, now: datetime
     )
     kept = select(FeedbackItem.run_id).where(
         FeedbackItem.project_id == project_id,
-        FeedbackItem.source.in_(("owner", "rollback", "drift")),
+        FeedbackItem.source.in_(("owner", "rollback", "drift", "token")),
     )
     return list(
         await db.scalars(

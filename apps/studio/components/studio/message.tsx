@@ -9,6 +9,7 @@ export function Message({
   continued = false,
   initial = "A",
   author,
+  via,
 }: {
   role: "user" | "assistant";
   children: ReactNode;
@@ -18,19 +19,25 @@ export function Message({
   initial?: string;
   /** a builder message a collaborator wrote: their email, shown above it */
   author?: string;
+  /** a builder message that came from an AI tool: "From outside · {token name}", shown as is */
+  via?: string;
 }) {
   if (role === "user") {
     return (
       <div data-testid="message" data-role="user" className="flex justify-end gap-3">
         <div className="max-w-[min(560px,85%)] rounded-card bg-primary-soft px-4 py-3 text-[15px] leading-6 whitespace-pre-wrap text-text">
-          {author ? <p className="mb-1 truncate text-xs font-medium text-muted">From {author}</p> : null}
+          {via ? (
+            <p className="mb-1 truncate text-xs font-medium text-muted">{via}</p>
+          ) : author ? (
+            <p className="mb-1 truncate text-xs font-medium text-muted">From {author}</p>
+          ) : null}
           {children}
         </div>
         <span
           aria-hidden="true"
           className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[13px] font-semibold text-primary-ink"
         >
-          {author ? author.charAt(0).toUpperCase() : initial}
+          {!via && author ? author.charAt(0).toUpperCase() : initial}
         </span>
       </div>
     );

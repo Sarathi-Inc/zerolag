@@ -189,3 +189,41 @@ class WebhookDelivery(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_now)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     gave_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+TokenRequestStatus = Literal[
+    "pending", "approving", "approved", "declined", "expired", "stale", "failed"
+]
+
+
+class TokenRequest(Base):
+    """A personal token's call that would change what is live, waiting for the signed-in owner
+    to answer it in Zerolag (`public_api/requests.py`). `pin_json` names what it acts on
+    (`{"plan": n}`, `{"version": n}` or `{"improvement": id}`); `payload_json` holds the call's
+    other, non-secret arguments. Pending ones expire after 7 days."""
+
+    __tablename__ = "token_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','approving','approved','declined','expired','stale','failed')",
+            name="ck_token_requests_status",
+        ),
+        Index("ix_token_requests_owner_id_status_created_at", "owner_id", "status", "created_at"),
+        Index("ix_token_requests_token_id_created_at", "token_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("trq"))
+    token_id: Mapped[str | None] = mapped_column(
+        ForeignKey("personal_tokens.id", ondelete="SET NULL"), default=None
+    )
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    call: Mapped[str] = mapped_column(String(60))
+    summary: Mapped[str] = mapped_column(String(200))
+    pin_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[TokenRequestStatus] = mapped_column(String, default="pending")
+    result_json: Mapped[dict | None] = mapped_column(JSON, default=None)
+    error: Mapped[str | None] = mapped_column(String, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

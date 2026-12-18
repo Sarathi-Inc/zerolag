@@ -347,6 +347,8 @@ export interface DraftMessage {
   text: string;
   /** a user message a collaborator wrote: their email (the owner's own messages have none) */
   author?: string;
+  /** "From outside · {token name}" when an AI tool sent it */
+  via?: string;
   checklist?: string[];
   question?: DraftQuestion;
 }

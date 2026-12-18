@@ -1,0 +1,91 @@
+"""/api/token-requests: the owner lists the confirmation requests their personal tokens made
+and answers them. Signed in only: a bearer of any kind (a personal token included) is
+refused, so a token can never answer a request. Another owner's request is "not found"."""
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy import select
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.http import require_json
+from zerolag.outside.keys import OutsideRefused
+from zerolag.outside.models import PersonalToken, TokenRequest
+from zerolag.public_api import requests
+
+SESSION_ONLY = "Answer requests in Zerolag, signed in."
+LIMIT = 100
+
+
+async def signed_in_only(request: Request) -> None:
+    """No bearer and no key: only the owner's own session answers requests."""
+    auth = request.headers.get("authorization", "").strip()
+    if request.headers.get("x-api-key") is not None or auth:
+        raise HTTPException(status_code=403, detail=SESSION_ONLY)
+
+
+OPEN = ("pending", "approving")
+
+router = APIRouter(
+    prefix="/api/token-requests",
+    tags=["outside"],
+    dependencies=[Depends(signed_in_only), Depends(require_json)],
+)
+Owner = Annotated[User, Depends(current_user)]
+
+
+class Decision(BaseModel):
+    approve: bool
+
+
+@router.get("")
+async def list_requests(
+    db: Db, owner: Owner, status: Literal["pending", "open", "all"] = "pending"
+) -> dict[str, Any]:
+    """Newest first: the pending ones, or the latest 100 of any status. Each shows its
+    token's name, whether it is out of date, and the fields it changes (when its kind says)."""
+    await requests.expire(db, owner_id=owner.id)
+    stmt = select(TokenRequest).where(TokenRequest.owner_id == owner.id)
+    if status == "pending":
+        stmt = stmt.where(TokenRequest.status == "pending")
+    elif status == "open":  # still waiting or being approved: what the Studio polls
+        stmt = stmt.where(TokenRequest.status.in_(("pending", "approving")))
+    rows = list(
+        await db.scalars(
+            stmt.order_by(TokenRequest.created_at.desc(), TokenRequest.id.desc()).limit(LIMIT)
+        )
+    )
+    names = await requests.names(db, rows)
+    token_ids = {r.token_id for r in rows if r.token_id}
+    tokens: dict[str, str] = {}
+    if token_ids:
+        found = await db.execute(
+            select(PersonalToken.id, PersonalToken.name).where(PersonalToken.id.in_(token_ids))
+        )
+        tokens = dict(found.all())
+    out = []
+    for r in rows:
+        pending = r.status == "pending"
+        out.append(
+            {
+                **requests.request_view(r, names.get(r.project_id)),
+                "token": tokens.get(r.token_id) if r.token_id else None,
+                "stale": r.status == "stale" or (pending and await requests.is_stale(db, r)),
+                # only requests still open get the checks: decided rows are history
+                "changes": await requests.changes(db, r) if r.status in OPEN else None,
+            }
+        )
+    return {"requests": out}
+
+
+@router.post("/{request_id}/decision")
+async def decide(
+    request_id: str, body: Decision, request: Request, db: Db, owner: Owner
+) -> dict[str, Any]:
+    try:
+        r = await requests.decide(request.app, owner, request_id, body.approve)
+    except OutsideRefused as e:
+        raise HTTPException(status_code=e.status, detail=e.sentence) from None
+    return await requests.view(db, r)

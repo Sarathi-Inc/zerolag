@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
@@ -113,20 +113,44 @@ async def create(
 
 
 async def revoke(db: AsyncSession, settings: Any, owner_id: str, token_id: str) -> None:
-    """Revoke a token: its queued tasks end `cancelled` (no webhook). Tasks already running
-    carry on."""
-    from zerolag.outside import tasks  # lazy: tasks may import this module
+    """Revoke a token: its queued tasks end `cancelled` (no webhook), its pending
+    confirmation requests `declined` and its queued builder turns `failed`, all in the
+    caller's transaction. Tasks and turns already running carry on. The token's row is
+    locked first: a request or a turn being made meanwhile (`still_live`) waits, then is
+    refused."""
+    from zerolag.builder import turns  # lazy: import cycles
+    from zerolag.builder.models import BuilderTurn
+    from zerolag.outside import tasks
+    from zerolag.public_api import requests
 
     token = await db.scalar(
-        select(PersonalToken).where(
-            PersonalToken.id == token_id, PersonalToken.owner_id == owner_id
-        )
+        select(PersonalToken)
+        .where(PersonalToken.id == token_id, PersonalToken.owner_id == owner_id)
+        .with_for_update()
     )
     if token is None:
         raise OutsideRefused(404, NOT_FOUND)
     if token.revoked_at is None:
         token.revoked_at = datetime.now(UTC)
     await tasks.cancel_queued(db, settings, token_id=token.id)
+    await requests.decline_for_token(db, token.id)
+    await db.execute(
+        update(BuilderTurn)
+        .where(BuilderTurn.token_id == token.id, BuilderTurn.status == "queued")
+        .values(status="failed", error=turns.STOPPED, ended_at=datetime.now(UTC))
+    )
+
+
+async def still_live(db: AsyncSession, token_id: str) -> None:
+    """Lock the token's row (the lock `revoke` takes) and refuse with the bad-token sentence
+    when it was revoked since the call began: a request or a turn made after a revoke never
+    stays. Held until the caller's transaction ends."""
+    revoked = await db.execute(
+        select(PersonalToken.revoked_at).where(PersonalToken.id == token_id).with_for_update()
+    )
+    row = revoked.first()
+    if row is None or row[0] is not None:
+        raise OutsideRefused(401, BAD_TOKEN)
 
 
 async def authenticate(db: AsyncSession, bearer: str | None, now: datetime) -> PersonalToken:
@@ -175,3 +199,12 @@ async def authenticate_and_commit(app: Any, bearer: str | None) -> PersonalToken
         token = await authenticate(db, bearer, datetime.now(UTC))
         await db.commit()
         return token
+
+
+async def add_agent(db: AsyncSession, token_id: str, project_id: str) -> None:
+    """An agent the token started joins its reach (a token for all agents already has it)."""
+    token = await db.scalar(
+        select(PersonalToken).where(PersonalToken.id == token_id).with_for_update()
+    )
+    if token is not None and not token.all_agents and project_id not in token.project_ids:
+        token.project_ids = [*token.project_ids, project_id]  # reassign: plain JSON column

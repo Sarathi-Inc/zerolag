@@ -32,7 +32,7 @@ from zerolag.builder.models import Project
 from zerolag.outside import audit, permissions, routes, tokens
 from zerolag.outside.intake import RETRY_AFTER_S, TOO_FAST_TOKEN
 from zerolag.outside.keys import OutsideRefused
-from zerolag.outside.models import PersonalToken
+from zerolag.outside.models import PersonalToken, TokenRequest
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import AgentAccess
 
@@ -59,6 +59,16 @@ class Call:
 CALLS: dict[tuple[str, str], Call] = {}
 
 
+class Requested(Exception):
+    """Raised by a handler whose call became a confirmation request (`requests.create` on the
+    call's own session): `_run` commits it with the event (outcome `requested`) and answers
+    202 `{"request": …}`."""
+
+    def __init__(self, request: TokenRequest) -> None:
+        super().__init__(request.id)
+        self.request = request
+
+
 @dataclass(frozen=True)
 class Ctx:
     request: Request
@@ -80,8 +90,10 @@ def request_for(app: Any) -> Request:
 
 async def agent(ctx: Ctx, project_id: str) -> AgentAccess:
     """The owner's own agent `project_id`, if the token reaches it, as the owner's access.
-    Anything else (another person's agent, one shared with the owner, one out of reach, an
-    unknown id) is the same 404. Marks the call's audit event with the agent."""
+        Anything else (another person's agent, one shared with the owner, one out of reach, an
+        unknown id) is the same 404. Marks the call's audit event with the agent. The access
+    carries the token: what it does is recorded as "token" and its spend counts toward the
+    token's cap."""
     project = await ctx.db.scalar(
         select(Project).where(
             Project.id == project_id,
@@ -94,7 +106,8 @@ async def agent(ctx: Ctx, project_id: str) -> AgentAccess:
         raise OutsideRefused(404, AGENT_NOT_FOUND)
     setattr(ctx.request.state, STATE_PROJECT, project.id)
     owner = ctx.owner
-    return AgentAccess(OwnerScope(ctx.db, owner.id), project, owner, "owner", owner)
+    scope = OwnerScope(ctx.db, owner.id)
+    return AgentAccess(scope, project, owner, "owner", owner, personal_token_id=token.id)
 
 
 def _answer(result: Any) -> Response:
@@ -141,8 +154,18 @@ async def _run(
             await db.commit()
             return routes._refused(refusal)
         ctx = Ctx(request=request, db=db, token=token, owner=owner)
+        outcome = "done"
         try:
             answer = _answer(await handler(ctx, **params))
+        except Requested as asked:
+            from zerolag.public_api import requests  # import cycle
+
+            setattr(request.state, STATE_PROJECT, asked.request.project_id)
+            body = {"request": await requests.view(db, asked.request)}
+            answer = JSONResponse(
+                jsonable_encoder(body), status_code=202, headers=routes._headers()
+            )
+            outcome = "requested"
         except (OutsideRefused, HTTPException) as exc:
             await db.rollback()
             if isinstance(exc, HTTPException):
@@ -157,7 +180,7 @@ async def _run(
             return routes._error(500, FAILED)
         project_id = getattr(request.state, STATE_PROJECT, None)
         try:
-            await audit.record(db, token, call.name, "done", answer.status_code, project_id)
+            await audit.record(db, token, call.name, outcome, answer.status_code, project_id)
             await db.commit()  # the handler's writes and the event, before the answer
         except Exception:
             # no event, no answer: the call failed as a whole (its writes rolled back)

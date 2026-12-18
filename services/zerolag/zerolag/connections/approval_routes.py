@@ -34,6 +34,7 @@ from zerolag.connections.service import connection_for, provider_for
 from zerolag.http import require_json
 from zerolag.memory.store import propose_correction
 from zerolag.outside.models import FROM_OUTSIDE, EmployeeKey, EmployeeTask, PersonalToken
+from zerolag.public_api import requests as token_requests
 
 log = logging.getLogger(__name__)
 
@@ -293,7 +294,9 @@ async def count_pending(db: Db, user: Owner) -> dict:
         .select_from(Approval)
         .where(*await _listed(db, user.id), Approval.status == "pending")
     )
-    return {"pending": n or 0}
+    await token_requests.expire(db, owner_id=user.id)
+    asked = await token_requests.count_pending(db, user.id)
+    return {"pending": (n or 0) + asked}
 
 
 async def _owned(db: AsyncSession, owner_id: str, approval_id: str) -> Approval:

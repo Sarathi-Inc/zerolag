@@ -19,7 +19,13 @@ from zerolag.builder.models import PrdVersion, Project
 from zerolag.connections.models import AgentAppPermission
 from zerolag.public_api import core
 
-FILL = {"project_id": None, "run": "run_1", "task": "tsk_1"}  # project_id: the lead
+FILL = {
+    "project_id": None,
+    "run": "run_1",
+    "task": "tsk_1",
+    "turn": "trn_1",
+    "request_id": "trq_1",
+}  # project_id: the lead
 
 
 async def _narrow_world(app) -> tuple[str, str, list[str], str]:
@@ -50,7 +56,7 @@ async def _narrow_world(app) -> tuple[str, str, list[str], str]:
     _t, plain = await _make_token(
         app,
         oid,
-        permissions=["read:sensitive", "use", "delegate"],
+        permissions=["read:sensitive", "build", "use", "delegate"],
         all_agents=False,
         project_ids=[lead],
     )
@@ -69,7 +75,8 @@ async def test_no_read_names_an_agent_out_of_reach(app, client, agent_runs):
         for pid in hidden:
             assert pid not in r.text, (url, pid)
         seen += r.status_code == 200
-    assert seen >= len(paths) - 2  # at most "no improvement yet" style 404s
+    # at most "no improvement yet" style 404s, and the unknown turn's
+    assert seen >= len(paths) - 3
     # and asked by name, an out-of-reach agent is the same 404 everywhere
     for path in paths:
         if "{project_id}" not in path:
@@ -79,3 +86,27 @@ async def test_no_read_names_an_agent_out_of_reach(app, client, agent_runs):
             r = await client.get(url, headers=_auth(plain))
             assert r.status_code == 404, (url, r.text)
             assert pid not in r.text
+
+
+async def test_a_real_turn_names_no_agent_out_of_reach(app, client, agent_runs):
+    from zerolag.assistant import runtime as jobs
+    from zerolag.builder.models import BuilderTurn
+    from zerolag.outside.models import PersonalToken
+
+    lead, plain, hidden, oid = await _narrow_world(app)
+    async with app.state.sessionmaker() as s:
+        token = await s.scalar(select(PersonalToken).where(PersonalToken.owner_id == oid))
+        turn = BuilderTurn(
+            project_id=lead,
+            owner_id=oid,
+            token_id=token.id,
+            status="done",
+            input_json=jobs.seal({"text": "x"}, app.state.settings),
+            messages_before=0,
+        )
+        s.add(turn)
+        await s.commit()
+    r = await client.get(f"/v1/agents/{lead}/turns/{turn.id}", headers=_auth(plain))
+    assert r.status_code == 200, r.text
+    for pid in hidden:
+        assert pid not in r.text

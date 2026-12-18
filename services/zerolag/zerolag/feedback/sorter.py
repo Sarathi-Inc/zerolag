@@ -342,7 +342,7 @@ async def _apply(
     elif verdict["label"] == "duplicate":
         item.status = "duplicate"
     elif verdict["label"] == "fix" and draft is not None:
-        if item.source in ("owner", "collaborator") and item.origin in OWNER_ADDS:
+        if item.source in ("owner", "collaborator", "token") and item.origin in OWNER_ADDS:
             await _add_for_owner(db, settings, project, item, draft)
         else:
             # Callers' items, and runs the owner (or a collaborator) rated from Activity
@@ -360,11 +360,12 @@ async def _add_for_owner(
                 settings,
                 project,
                 item.owner_id,
-                # a collaborator's case is theirs (`autonomy.decide` asks about it)
-                "collaborator" if item.source == "collaborator" else "feedback",
+                # a collaborator's (or a personal token's) case is theirs (`autonomy.decide`
+                # asks about it)
+                item.source if item.source in ("collaborator", "token") else "feedback",
                 draft,
                 ADDED_SUMMARY,
-                actor=item.source,  # the owner, or the collaborator who rated it
+                actor=item.source,  # the owner, the collaborator or the token that rated it
             )
     except saved.CaseRefused as e:
         item.status_note = str(e)

@@ -25,6 +25,7 @@ from zerolag.generate.runner import (
     StartFailed,
     run_cases,
 )
+from zerolag.proxy.tokens import run_acting_for
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions import store as versions_store
@@ -88,11 +89,14 @@ def start(
     owner_id: str,
     build_id: str | None,
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> None:
     """Run in the background; the caller holds the slot, which the run releases.
     `actor_user_id`: the collaborator who started it (its spend counts toward the agent's
-    helper allowance)."""
-    task = asyncio.create_task(_run(app, run_id, project_id, owner_id, build_id, actor_user_id))
+    helper allowance); `personal_token_id`: the personal token that did (its spend counts
+    toward the token's cap)."""
+    work = _run(app, run_id, project_id, owner_id, build_id, actor_user_id)
+    task = asyncio.create_task(run_acting_for(personal_token_id, work))
     _tasks.add(task)  # a strong reference while it runs
     task.add_done_callback(_tasks.discard)
     # Also frees the slot for a task cancelled before it started (its body never ran).

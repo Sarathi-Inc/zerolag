@@ -14,6 +14,12 @@ export const OFFERED_PERMISSIONS: { value: Permission; label: string; descriptio
     label: "Read details",
     description: "Read details — also allowed actions and custom app addresses. Never secret values.",
   },
+  {
+    value: "build",
+    label: "Build",
+    description:
+      "Build — start agents, talk to their builder, approve plans, run tests and improvements. Risky and live changes wait for you.",
+  },
   { value: "use", label: "Use", description: "Use — give AI employees tasks." },
   {
     value: "delegate",
@@ -113,8 +119,10 @@ export function permissionWords(perms: string[]): string {
 /** "$10.00 a day" from the API's amount. */
 export const capWords = (usd: string) => `$${Number(usd).toFixed(2)} a day`;
 
-/** Read, Read details and Use work on agents, so they need reach; Delegate alone does not. */
-export const needsReach = (perms: string[]) => perms.some((p) => p === "read" || p === "read:sensitive" || p === "use");
+/** Read, Read details, Build and Use work on agents, so they need reach; Delegate alone does not. */
+export const needsReach = (perms: string[]) =>
+  perms.some((p) => p === "read" || p === "read:sensitive" || p === "build" || p === "use");
+export const RISKY_OFF_WARNING = "Deploying, risky plans and changes to live AI employees will happen without asking you.";
 
 export const isExpired = (iso: string | null, now: Date = new Date()) => !!iso && new Date(iso).getTime() <= now.getTime();
 
@@ -174,4 +182,27 @@ export function expiryFields(choice: "30" | "90" | "date", date: string): Pick<N
 export function dateBounds(now: Date = new Date()): { min: string; max: string } {
   const day = (n: number) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + n)).toISOString().slice(0, 10);
   return { min: day(1), max: day(364) };
+}
+
+/** The create form's fields as the API's body. */
+export function tokenBody(f: {
+  name: string;
+  permissions: Permission[];
+  all: boolean;
+  chosen: string[];
+  cap: string;
+  expiry: "30" | "90" | "date";
+  date: string;
+  confirmRisky: boolean;
+}): NewPersonalToken {
+  const reach = needsReach(f.permissions);
+  return {
+    name: f.name.trim(),
+    permissions: f.permissions,
+    all_agents: reach && f.all,
+    project_ids: reach && !f.all ? f.chosen : [],
+    daily_cap_usd: Number(f.cap).toFixed(2),
+    confirm_risky: f.confirmRisky,
+    ...expiryFields(f.expiry, f.date),
+  };
 }

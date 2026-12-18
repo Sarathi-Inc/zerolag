@@ -45,8 +45,8 @@ export interface ChangeLine {
   versionNumber: number | null;
   createdAt: string;
   /** "agent" when the agent made it by itself (a rollback); "collaborator" when someone the
-   *  owner shared it with did */
-  actor?: "owner" | "agent" | "collaborator";
+   *  owner shared it with did; "token" when the owner's AI tool did, with a personal token */
+  actor?: "owner" | "agent" | "collaborator" | "token";
   /** why the agent made it, as a sentence */
   reason?: string | null;
 }

@@ -41,14 +41,20 @@ from zerolag.outside.keys import NOT_FOUND, OutsideRefused
 from zerolag.outside.mcp import Started, _guarded
 from zerolag.outside.models import EmployeeTask, PersonalToken
 from zerolag.outside.permissions import has
+from zerolag.public_api import requests as token_requests
 from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_agents as v1_agents
+from zerolag.public_api import routes_build as v1_build
+from zerolag.public_api import routes_change as v1_change
 from zerolag.public_api import routes_meta as v1_meta
+from zerolag.public_api import routes_requests as v1_requests
+from zerolag.public_api import routes_try as v1_try
 from zerolag.public_api.core import (
     ANY,
     FAILED,
     STATE_PROJECT,
     Ctx,
+    Requested,
     permission_sentence,
     request_for,
 )
@@ -86,7 +92,31 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "cancel_task": USE_OR_DELEGATE,
     "ask_delegate": "delegate",
     "reply": "delegate",
+    "start_agent": "build",
+    "send_builder_message": "build",
+    "get_turn": "build",
+    "approve_plan": "build",
+    **dict.fromkeys(
+        (
+            "add_test",
+            "edit_test",
+            "run_tests",
+            "get_test_run",
+            "give_feedback",
+            "start_preview",
+            "preview_run",
+            "preview_chat",
+            "start_improvement",
+            "keep_improvement",
+            "discard_improvement",
+            "revert_version",
+            "set_can_ask",
+        ),
+        "build",
+    ),
     "whoami": ANY,
+    "list_requests": ANY,
+    "get_request": ANY,
     **dict.fromkeys(READ_TOOLS, "read"),
 }
 ROLE_MAX = 200
@@ -156,7 +186,8 @@ async def _audited[T](
         except Exception:
             result = ("failed", 500)
             raise
-        result = ("done", 200)
+        asked = (seen or {}).get("outcome") == "requested"  # the call became a request
+        result = ("requested", 202) if asked else ("done", 200)
         return answer
 
     try:
@@ -191,6 +222,10 @@ async def _view(
                 answer = await view(
                     Ctx(request=request, db=db, token=token, owner=owner), *args, **kw
                 )
+            except Requested as asked:  # as /v1's 202: the request, committed with the event
+                setattr(request.state, STATE_PROJECT, asked.request.project_id)
+                answer = {"request": await token_requests.view(db, asked.request)}
+                seen["outcome"] = "requested"
             except HTTPException as exc:
                 sentence = exc.detail if isinstance(exc.detail, str) else FAILED
                 raise OutsideRefused(exc.status_code, sentence) from None
@@ -345,6 +380,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
         return await _audited(app, "reply", answered())
 
     _read_tools(server, app)
+    _build_tools(server, app)
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(
@@ -372,6 +408,25 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
     )
     async def whoami() -> dict[str, Any]:
         return await _view(app, "whoami", v1_meta.me_view)
+
+    @server.tool(
+        description=(
+            "This token's confirmation requests, newest first (the latest 50): changes to "
+            "what is live that wait for you to answer them in Zerolag. Status is pending, "
+            "approved, declined, expired, stale or failed."
+        )
+    )
+    async def list_requests() -> dict[str, Any]:
+        return await _view(app, "list_requests", v1_requests.list_requests_view)
+
+    @server.tool(
+        description=(
+            "One of this token's confirmation requests: its status and, once answered, its "
+            "result or error."
+        )
+    )
+    async def get_request(request_id: str) -> dict[str, Any]:
+        return await _view(app, "get_request", v1_requests.get_request_view, request_id)
 
     @server.tool(
         description="The agents this token reaches: id, name, kind, status and deployment."
@@ -457,6 +512,201 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
     )
     async def list_connections() -> dict[str, Any]:
         return await _view(app, "list_connections", v1_activity.list_connections_view)
+
+
+MESSAGE = " `message` is plain text of 1 to 8,000 characters."
+
+
+def _build_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` build calls, under their `/v1` names (they need `build`)."""
+
+    @server.tool(
+        description=(
+            "Start a new agent from a message: what it should do. The builder works in the "
+            "background; returns the new agent's id and the turn to poll with get_turn." + MESSAGE
+        )
+    )
+    async def start_agent(message: str) -> dict[str, Any]:
+        view = v1_build.start_agent_view
+        return await _view(app, "start_agent", view, message)
+
+    @server.tool(
+        description=(
+            "Tell an agent's builder something (a request, an answer to its question, a change). "
+            "Returns the turn to poll with get_turn. " + AGENT_ID + MESSAGE
+        )
+    )
+    async def send_builder_message(agent_id: str, message: str) -> dict[str, Any]:
+        view = v1_build.send_builder_message_view
+        return await _view(app, "send_builder_message", view, agent_id, message)
+
+    @server.tool(
+        description=(
+            "A builder turn: its status (queued, running, done, failed), the builder's reply, "
+            "any question it asked, the plan version it made, and whether it declined. "
+            + AGENT_ID + UNTRUSTED
+        )
+    )  # fmt: skip
+    async def get_turn(agent_id: str, turn_id: str) -> dict[str, Any]:
+        return await _view(app, "get_turn", v1_build.get_turn_view, agent_id, turn_id)
+
+    @server.tool(
+        description=(
+            "Approve an agent's latest plan: a new agent builds, a change builds beside the live "
+            "version. An AI employee's plan, or one adding actions that write, send, delete or "
+            "pay, may become a request the owner answers in Zerolag (poll it with get_request). "
+            "`model_tier` (small or standard) overrides the plan's model. " + AGENT_ID
+        )
+    )
+    async def approve_plan(agent_id: str, model_tier: str | None = None) -> dict[str, Any]:
+        view = v1_build.approve_plan_view
+        return await _view(app, "approve_plan", view, agent_id, model_tier)
+
+    _try_tools(server, app)
+    _change_tools(server, app)
+
+
+def _try_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` try calls: saved tests, feedback and the test session (they need `build`)."""
+
+    @server.tool(
+        description=(
+            "Add a saved test to a chat, io or AI employee agent. `case` is a JSON object: "
+            "`input`, `checks` (kind contains, not_contains, max_words or judge) and `example`. "
+            "Returns the test's id. " + AGENT_ID
+        )
+    )
+    async def add_test(agent_id: str, case: dict[str, Any]) -> dict[str, Any]:
+        return await _view(app, "add_test", v1_try.add_test_view, agent_id, case)
+
+    @server.tool(description="Replace a saved test's case. Returns its id. " + AGENT_ID)
+    async def edit_test(agent_id: str, test_id: str, case: dict[str, Any]) -> dict[str, Any]:
+        return await _view(app, "edit_test", v1_try.edit_test_view, agent_id, test_id, case)
+
+    @server.tool(
+        description=(
+            "Run the agent's saved tests in the background. `version` defaults to the current "
+            "one. Returns the run's id to poll with get_test_run. " + AGENT_ID
+        )
+    )
+    async def run_tests(agent_id: str, version: int | None = None) -> dict[str, Any]:
+        return await _view(app, "run_tests", v1_try.run_tests_view, agent_id, version)
+
+    @server.tool(
+        description=(
+            "A test run: its status, how many cases passed and failed, and each case's output. "
+            + AGENT_ID + UNTRUSTED
+        )
+    )  # fmt: skip
+    async def get_test_run(agent_id: str, run_id: str) -> dict[str, Any]:
+        return await _view(app, "get_test_run", v1_try.get_test_run_view, agent_id, run_id)
+
+    @server.tool(
+        description=(
+            "Rate a run of the agent's: `rating` is up or down, with an optional `correction` "
+            "(what it should have said). `origin` is test or activity for an agent (default "
+            "test), chat or routine for an AI employee (default chat). " + AGENT_ID
+        )
+    )
+    async def give_feedback(
+        agent_id: str,
+        run_id: str,
+        rating: str,
+        correction: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
+        view = v1_try.give_feedback_view
+        return await _view(app, "give_feedback", view, agent_id, run_id, rating, correction, origin)
+
+    @server.tool(
+        description=(
+            "Start the agent's test session (a built agent only). Returns its status and when "
+            "it expires. " + AGENT_ID
+        )
+    )
+    async def start_preview(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "start_preview", v1_try.start_preview_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Run an io agent once in its test session with `input` text. " + AGENT_ID + UNTRUSTED
+        )
+    )
+    async def preview_run(agent_id: str, input: str) -> dict[str, Any]:
+        return await _view(app, "preview_run", v1_try.preview_run_view, agent_id, input)
+
+    @server.tool(
+        description=(
+            "Send a chat agent a message in its test session. Without `conversation_id` a new "
+            "conversation starts; the answer carries its id to continue with. "
+            + AGENT_ID + UNTRUSTED
+        )
+    )  # fmt: skip
+    async def preview_chat(
+        agent_id: str, message: str, conversation_id: str | None = None
+    ) -> dict[str, Any]:
+        view = v1_try.preview_chat_view
+        return await _view(app, "preview_chat", view, agent_id, message, conversation_id)
+
+
+def _change_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` change calls: improvements, revert and Can ask (they need `build`)."""
+
+    @server.tool(
+        description=(
+            "Start improving the agent from its feedback, in the background. Returns the "
+            "improvement's id. " + AGENT_ID
+        )
+    )
+    async def start_improvement(agent_id: str) -> dict[str, Any]:
+        view = v1_change.start_improvement_view
+        return await _view(app, "start_improvement", view, agent_id)
+
+    @server.tool(
+        description=(
+            "Keep an improvement waiting for review: it becomes the agent's next version. For "
+            "an AI employee or a deployed agent it may become a request the owner answers in "
+            "Zerolag (poll it with get_request). `accept_warnings` accepts the release check's "
+            "warnings. " + AGENT_ID
+        )
+    )
+    async def keep_improvement(
+        agent_id: str, improvement_id: str, accept_warnings: bool = False
+    ) -> dict[str, Any]:
+        view = v1_change.keep_improvement_view
+        return await _view(app, "keep_improvement", view, agent_id, improvement_id, accept_warnings)
+
+    @server.tool(
+        description=(
+            "Discard an improvement waiting for review or one that failed, with an optional "
+            "`reason`. " + AGENT_ID
+        )
+    )
+    async def discard_improvement(
+        agent_id: str, improvement_id: str, reason: str | None = None
+    ) -> dict[str, Any]:
+        view = v1_change.discard_improvement_view
+        return await _view(app, "discard_improvement", view, agent_id, improvement_id, reason)
+
+    @server.tool(
+        description=(
+            "Make an earlier version the agent's current one. For an AI employee or a deployed "
+            "agent it may become a request the owner answers in Zerolag. " + AGENT_ID
+        )
+    )
+    async def revert_version(agent_id: str, version: int) -> dict[str, Any]:
+        view = v1_change.revert_version_view
+        return await _view(app, "revert_version", view, agent_id, version)
+
+    @server.tool(
+        description=(
+            "Replace the list of agents an AI employee may ask (`member_ids`, in order). For an "
+            "active AI employee it may become a request the owner answers in Zerolag. "
+            + AGENT_ID
+        )
+    )  # fmt: skip
+    async def set_can_ask(agent_id: str, member_ids: list[str]) -> dict[str, Any]:
+        return await _view(app, "set_can_ask", v1_change.set_can_ask_view, agent_id, member_ids)
 
 
 def route(server: MCPServer) -> Route:

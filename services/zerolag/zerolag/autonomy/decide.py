@@ -67,6 +67,10 @@ FROM_COLLABORATORS = (
     "A collaborator shaped this change (their feedback, saved tests or version), not you. "
     "Editing or removing a collaborator's saved test makes it yours."
 )
+FROM_TOKENS = (
+    "One of your AI tools shaped this change through a personal token (its feedback, saved "
+    "tests or version), not you in Zerolag. Editing or removing its saved test makes it yours."
+)
 OUTSIDE = "Its rules are about actions that reach outside or about approvals."
 SCORER = "The scorer disagrees with your own ratings."
 TOO_BIG = "It changes too many rules."
@@ -140,20 +144,19 @@ def _reaches_outside(text: str, apps: list[str]) -> bool:
     return bool(_OUTSIDE.search(text)) or "approv" in low or any(a in low for a in apps)
 
 
-async def _collaborators_in(db: AsyncSession, row: Improvement, ids: list[str]) -> bool:
-    """A collaborator shaped what it learned or how it is judged: their feedback behind it,
-    a saved case of theirs (added, edited or accepted by them), its base version made by
-    them (a plan they approved or a rebuild), or a saved case they changed or removed since
-    the last version that wasn't theirs."""
+async def _shaped_by(db: AsyncSession, row: Improvement, ids: list[str], who: str) -> bool:
+    """`who` ("collaborator", or "token" for the owner's personal token) shaped what it
+    learned or how it is judged: their feedback behind it, a saved case of theirs (added,
+    edited or accepted by them), its base version made by them (a plan they approved or a
+    rebuild), or a saved case they changed or removed since the last version that wasn't
+    theirs."""
     if ids and await db.scalar(
-        select(FeedbackItem.id)
-        .where(FeedbackItem.id.in_(ids), FeedbackItem.source == "collaborator")
-        .limit(1)
+        select(FeedbackItem.id).where(FeedbackItem.id.in_(ids), FeedbackItem.source == who).limit(1)
     ):
         return True
     if await db.scalar(
         select(SavedCase.id)
-        .where(SavedCase.project_id == row.project_id, SavedCase.source == "collaborator")
+        .where(SavedCase.project_id == row.project_id, SavedCase.source == who)
         .limit(1)
     ):
         return True
@@ -168,17 +171,17 @@ async def _collaborators_in(db: AsyncSession, row: Improvement, ids: list[str]) 
             .order_by(AgentChange.created_at.desc())
             .limit(1)
         )
-        if by == "collaborator":
+        if by == who:
             return True
     since = await db.scalar(
         made.with_only_columns(AgentChange.created_at)
-        .where(AgentChange.actor != "collaborator")
+        .where(AgentChange.actor != who)
         .order_by(AgentChange.created_at.desc())
         .limit(1)
     )
     changed = select(AgentChange.id).where(
         AgentChange.project_id == row.project_id,
-        AgentChange.actor == "collaborator",
+        AgentChange.actor == who,
         AgentChange.kind.in_(("case_added", "case_edited", "case_removed")),
     )
     if since is not None:
@@ -204,8 +207,10 @@ async def ask_reason(db: AsyncSession, row: Improvement, card: dict[str, Any] | 
         )
         if caller is not None:
             return FROM_CALLERS
-    if await _collaborators_in(db, row, ids):
+    if await _shaped_by(db, row, ids, "collaborator"):
         return FROM_COLLABORATORS
+    if await _shaped_by(db, row, ids, "token"):
+        return FROM_TOKENS
     old_items, new_items = rule_items(row.old_rules or ""), rule_items(row.new_rules or "")
     # added or edited text, and text removed or edited away (dropping an approval rule asks too)
     changed = [t for t in new_items if t not in set(old_items)]

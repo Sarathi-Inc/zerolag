@@ -23,7 +23,7 @@ export interface FeedbackItem {
   /** `rollback`: a run that went wrong on a version the agent rolled back by itself;
    *  `collaborator`: someone the owner shared the agent with */
   /** `handoff`: another agent sent the answer back (its "what to fix" is the note) */
-  source: "owner" | "caller" | "rollback" | "collaborator" | "handoff";
+  source: "owner" | "caller" | "rollback" | "collaborator" | "handoff" | "token";
   runId: string;
   rating: "up" | "down";
   correction: string | null;

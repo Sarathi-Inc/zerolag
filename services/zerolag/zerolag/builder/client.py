@@ -31,13 +31,15 @@ async def builder_client(
     long_running: bool = False,
     agent_id: str | None = None,
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> AsyncIterator[anthropic.AsyncAnthropic]:
     """`db` is the caller's session; it is not used for the token. The token is issued and
     revoked in short sessions of their own, committed at once, because the gateway
     authenticates it on another connection while the caller's transaction is still open.
     `long_running`: the build of a `task` agent (its token lives as long as that build).
     `agent_id` and `actor_user_id`: a collaborator's turn on that agent (its spend counts
-    toward the agent's helper allowance)."""
+    toward the agent's helper allowance). `personal_token_id`: the personal token whose turn
+    or build this is (its spend counts on that token)."""
     del db
     async with app.state.sessionmaker() as s:
         plaintext, row = await issue_token(
@@ -48,6 +50,7 @@ async def builder_client(
             long_running=long_running,
             agent_id=agent_id,
             actor_user_id=actor_user_id,
+            personal_token_id=personal_token_id,
         )
         token_id = row.id
         await s.commit()

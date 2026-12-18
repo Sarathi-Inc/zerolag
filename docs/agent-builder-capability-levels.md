@@ -314,6 +314,7 @@ yet, and Usage has no per-member split (the trace shows each hand-off's cost).
 > and Studio's later-level panels stay as they are.
 
 **Status:** plan 1 (personal tokens with permissions, and the `/v1` read API with matching `/mcp` read tools) built 2026-12-17, not merged yet.
+Plan 2 (build and change: the `build` permission, background builder turns, approvals as confirmation requests, tests, improvements, revert) built 2026-12-18, not merged yet.
 
 **What it is:** a developer gives their AI tool (Claude Code or any MCP client) Zerolag's address,
 an API token and the links to Zerolag's skills and docs. The tool then designs, builds, connects,

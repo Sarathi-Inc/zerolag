@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
+from zerolag.builder import turns
 from zerolag.builder.change import change_view, has_ready_build, is_built_agent, waiting_change
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
@@ -41,6 +42,7 @@ from zerolag.http import require_json
 from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.proxy.limits import for_collaborator, is_limit_refusal
+from zerolag.proxy.tokens import token_kw
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
@@ -187,7 +189,10 @@ async def _turn(
     actor_user_id: str | None = None,
 ) -> None:
     """`author_email`: a collaborator's turn (their email is kept on their message);
-    `actor_user_id`: that collaborator (their turn counts toward the helper allowance)."""
+    `actor_user_id`: that collaborator (their turn counts toward the helper allowance).
+    Refused while a personal token's turn of the project is queued or running."""
+    if await turns.token_turn_open(scope.db, project.id):
+        raise HTTPException(status_code=409, detail=turns.BUSY)
     try:
         await run_turn(
             request.app,
@@ -459,6 +464,7 @@ async def approve_project(
                 actor=actor_of(access),
                 actor_user_id=actor_user_id_of(access),
                 keep_status=True,
+                **token_kw(access.personal_token_id),
             )
         except BuildConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -494,7 +500,9 @@ async def approve_project(
         # activates the lead, in the background.
         await _retitle(db, project)
         try:
-            await approve_team(request.app, db, project, latest)
+            await approve_team(
+                request.app, db, project, latest, **token_kw(access.personal_token_id)
+            )
         except TeamRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return await agent_view(access, request.app.state.settings, project)
@@ -531,6 +539,7 @@ async def approve_project(
             latest.version,
             actor=actor_of(access),
             actor_user_id=actor_user_id_of(access),
+            **token_kw(access.personal_token_id),
         )
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

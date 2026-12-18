@@ -206,10 +206,11 @@ async def issue_preview_token(
     long_running: bool = False,
     expires_at: datetime | None = None,
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> tuple[str, str]:
     """A case run's `preview` token, committed at once: (plaintext, token id). It counts
     toward the build's project when `project_id` is the owner's; `actor_user_id` is the
-    collaborator who started the run."""
+    collaborator who started the run; `personal_token_id` the personal token that did."""
     async with app.state.sessionmaker() as s:
         agent_id = None
         if project_id is not None:  # so the build's test spend counts toward its project
@@ -227,6 +228,7 @@ async def issue_preview_token(
             long_running=long_running,
             expires_at=expires_at,
             actor_user_id=actor_user_id,
+            personal_token_id=personal_token_id,
         )
         await s.commit()
         return plaintext, row.id
@@ -256,6 +258,7 @@ async def run_cases(
     token_lifetime: timedelta | None = None,
     scorer: ScoreFn | None = None,
     actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
 ) -> list[CaseResult]:
     """Start the agent from `files`, check /health (then call `on_started`), run every case
     (a failure is rerun once; passing then marks it flaky) and call `on_case` after each.
@@ -277,6 +280,7 @@ async def run_cases(
             tools,
             expires_at=None if token_lifetime is None else datetime.now(UTC) + token_lifetime,
             actor_user_id=actor_user_id,
+            personal_token_id=personal_token_id,
         )
         tap = KnowledgeTap()
         async with httpx2.AsyncClient(

@@ -21,7 +21,8 @@ from zerolag.ids import new_id
 # "rollback": a bad run a rollback left for the owner (never an anchor, never pushed back).
 # "drift": a correction of the owner's on a drifting agent (never an anchor, never pushed back).
 # "handoff": another of the owner's agents sent this agent's hand-off answer back (Level 9).
-SOURCES = ("owner", "caller", "rollback", "drift", "collaborator", "handoff")
+# "token": the owner's personal token (an AI tool) gave it: never the owner's own rating.
+SOURCES = ("owner", "caller", "rollback", "drift", "collaborator", "handoff", "token")
 RATINGS = ("up", "down")
 LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
 STATUSES = (
