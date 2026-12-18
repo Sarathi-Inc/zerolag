@@ -126,3 +126,77 @@ async def test_collaborator_forbidden(app):
     stranger, _ = await _login(app)
     assert (await stranger.put(f"/api/agents/{pid}/skills", json=[])).status_code == 404
     assert len(await _plans(app, pid)) == 1
+
+
+async def _approved_ready(app, owner: str) -> str:
+    pid, _bid = await _ready_project(app, owner)
+    async with app.state.sessionmaker() as s:
+        (
+            await s.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        ).approved_at = datetime.now(UTC)
+        await s.commit()
+    return pid
+
+
+async def test_set_skills_after_a_revert_builds_on_the_live_plan(app, monkeypatch):
+    from test_versions import _finish_build
+
+    from zerolag.generate.models import BuildFile
+
+    _capture(monkeypatch)
+    c, owner = await _login(app)
+    await _skills(app, owner)
+    pid = await _approved_ready(app, owner)
+    async with app.state.sessionmaker() as s:
+        first = (await s.scalar(select(Build).where(Build.project_id == pid))).id
+    await _finish_build(app, pid, first, "ready")  # version 1
+    async with app.state.sessionmaker() as s:  # plan 2 and its build, then revert to version 1
+        p1 = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        v1 = await s.scalar(select(Build).where(Build.project_id == pid))
+        s.add(
+            PrdVersion(
+                project_id=pid,
+                owner_id=owner,
+                version=2,
+                data={**p1.data, "job": "A job changed in plan two."},
+                approved_at=p1.approved_at,
+            )
+        )
+        b2 = Build(project_id=pid, owner_id=owner, prd_version=2)
+        s.add(b2)
+        await s.flush()
+        for f in await s.scalars(select(BuildFile).where(BuildFile.build_id == v1.id)):
+            s.add(BuildFile(build_id=b2.id, path=f.path, content=f.content))
+        await s.commit()
+        b2_id = b2.id
+    await _finish_build(app, pid, b2_id, "ready")
+    assert (
+        await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
+    ).status_code == 200
+
+    r = await c.put(f"/api/agents/{pid}/skills", json=[{"name": "lead-follow-up", "version": 1}])
+    assert r.status_code == 200, r.text
+    new = (await _plans(app, pid))[-1]
+    assert new.data["job"] == p1.data["job"]  # plan two's change is not carried back in
+    assert new.data["skills"] == [{"name": "lead-follow-up", "version": 1}]
+
+
+async def test_set_skills_refuses_a_waiting_change_and_a_team_lead(app):
+    c, owner = await _login(app)
+    await _skills(app, owner)
+    pid = await _approved_ready(app, owner)
+    async with app.state.sessionmaker() as s:  # a change nobody has approved yet
+        p1 = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        s.add(PrdVersion(project_id=pid, owner_id=owner, version=2, data=p1.data))
+        await s.commit()
+    r = await c.put(f"/api/agents/{pid}/skills", json=[])
+    assert r.status_code == 409 and "waiting for approval" in r.json()["detail"]
+
+    lead = await _approved_ready(app, owner)
+    async with app.state.sessionmaker() as s:
+        p = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == lead))
+        p.data = {**p.data, "team": {"members": [], "how": "x"}}
+        await s.commit()
+    r = await c.put(f"/api/agents/{lead}/skills", json=[])
+    assert r.status_code == 409 and "team lead" in r.json()["detail"]
+    assert len(await _plans(app, lead)) == 1

@@ -47,6 +47,8 @@ export interface ComposerProps {
   className?: string;
   /** "inline": one row with a + shortcut menu, for chat threads. */
   variant?: "default" | "inline";
+  /** Offers the Skills picker in the + menu: only where the composer talks to the builder. */
+  skills?: boolean;
   /** Exposes the textarea, e.g. to focus it from outside. */
   inputRef?: Ref<HTMLTextAreaElement>;
 }
@@ -60,6 +62,7 @@ export function Composer({
   initialValue = "",
   className,
   variant = "default",
+  skills = false,
   inputRef,
 }: ComposerProps) {
   // a disabled composer never starts with text (it couldn't be sent, and hides the placeholder)
@@ -185,13 +188,15 @@ export function Composer({
                 </span>
               </DropdownMenuItem>
             ))}
-            <DropdownMenuItem onSelect={() => setPickingSkill(true)}>
-              <Layers aria-hidden="true" />
-              <span className="flex flex-col">
-                Skills
-                <span className="text-xs text-muted">{SKILL_MENU_TIP}</span>
-              </span>
-            </DropdownMenuItem>
+            {skills ? (
+              <DropdownMenuItem onSelect={() => setPickingSkill(true)}>
+                <Layers aria-hidden="true" />
+                <span className="flex flex-col">
+                  Skills
+                  <span className="text-xs text-muted">{SKILL_MENU_TIP}</span>
+                </span>
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
         <label htmlFor={id} className="sr-only">
@@ -199,7 +204,7 @@ export function Composer({
         </label>
         <div className="min-w-0 flex-1 border-l border-border pl-3">{textarea}</div>
         {sendButton}
-        <SkillPicker
+        {skills ? <SkillPicker
           open={pickingSkill}
           onOpenChange={(o) => {
             setPickingSkill(o);
@@ -208,7 +213,7 @@ export function Composer({
           title="Use a skill"
           description="Names the skill in your message, so the plan uses it."
           onPick={(s) => setValue((v) => (v.trim() ? `${v.trimEnd()} ${skillMention(s.name)}` : skillMention(s.name)))}
-        />
+        /> : null}
       </div>
     );
   }

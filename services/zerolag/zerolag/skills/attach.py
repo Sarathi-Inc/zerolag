@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI
+from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.change import is_built_agent, waiting_change
@@ -18,7 +20,7 @@ from zerolag.builder.tools import _skill_refusal, _store_plan, is_employee, late
 from zerolag.employees.identity import activate
 from zerolag.generate import build as build_mod
 from zerolag.generate import templates
-from zerolag.versions.store import current_build
+from zerolag.versions.store import current_build, current_version
 
 BUSY = "Zerolag is working on this agent right now. Try again in a moment."
 NOT_BUILT = "Skills can be set once the agent is built. Approve its plan first."
@@ -45,6 +47,15 @@ async def _stored_slots(db: AsyncSession, project_id: str) -> dict[str, str]:
     return {p: files[p] for p in templates.SLOT_PATHS}
 
 
+async def _live_prd_version(db: AsyncSession, project_id: str, employee: bool) -> int | None:
+    """The plan version the agent runs now (a revert can leave it behind the latest)."""
+    if employee:
+        version = await current_version(db, project_id)
+        return None if version is None else version.prd_version
+    build = await current_build(db, project_id)
+    return None if build is None else build.prd_version
+
+
 async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: list[SkillRef]) -> int:
     """Store a new plan version whose skills are `refs` and put it live. Returns the new plan
     version. Raises `AttachError` with a plain sentence."""
@@ -62,7 +73,20 @@ async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: lis
     if latest.data.get("team") is not None:
         raise AttachError(409, TEAM_LEAD)
 
-    view = PrdView.model_validate(latest.data)
+    # The new plan builds on the plan the agent runs now: after a revert that is an older
+    # version than the latest, and its fields (not the latest's) must carry over.
+    live = await _live_prd_version(db, project.id, employee)
+    base = latest
+    if live is not None and live != latest.version:
+        found = await db.scalar(
+            select(PrdVersion).where(
+                PrdVersion.project_id == project.id, PrdVersion.version == live
+            )
+        )
+        base = found or latest
+    if base.data.get("team") is not None:
+        raise AttachError(409, TEAM_LEAD)
+    view = PrdView.model_validate(base.data)
     try:
         prd = Prd.model_validate(
             {
@@ -70,9 +94,13 @@ async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: lis
                 "skills": [r.model_dump() for r in refs],
             }
         )
-    except ValueError:
-        raise AttachError(422, "You can attach at most 20 skills to an agent, once each.") from None
-    refused = await _skill_refusal(db, project, prd, latest.data)
+    except ValidationError as exc:
+        if any(e["loc"][:1] == ("skills",) for e in exc.errors()):
+            raise AttachError(
+                422, "You can attach at most 20 skills to an agent, once each."
+            ) from None
+        raise AttachError(422, "This agent's plan couldn't be updated.") from None
+    refused = await _skill_refusal(db, project, prd, base.data)
     if refused is not None:
         raise AttachError(422, refused.result)
     slots = None if employee else await _stored_slots(db, project.id)
@@ -96,8 +124,6 @@ async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: lis
 
 
 async def _activate(app: Any, db: AsyncSession, project: Project, row: PrdVersion) -> None:
-    from zerolag.versions.store import current_version
-
     before = await current_version(db, project.id)
     await activate(db, project, row.version, actor="owner")
     after = await current_version(db, project.id)
