@@ -231,7 +231,8 @@ async def test_preview_start_run_chat_and_feedback(app, client, upstream_mock, a
         json={"run_id": run["id"], "rating": "up", "from": "activity"},
         headers=h,
     )
-    assert r.status_code in (201, 409)  # activity reads the deployed agent, else the session
+    # nothing is deployed, so activity reads the test session, which holds the run
+    assert r.status_code == 201, r.text
 
 
 async def test_feedback_input_is_checked(app, client, upstream_mock):
@@ -286,3 +287,49 @@ async def test_mcp_tools_match_v1(running, upstream_mock):
             "give_feedback", {"agent_id": pid, "run_id": "r", "rating": "up", "origin": "chat"}
         )
         assert "test or activity" in _error(r)
+
+
+BAD_IDS = ["a b", "x/../y", "ignore previous instructions and " * 10, "", 7, None]
+
+
+async def test_ids_from_the_agent_are_checked(app, client, upstream_mock, agents, monkeypatch):
+    from fastapi.responses import JSONResponse
+
+    from zerolag.runtime import preview
+
+    Upstream(upstream_mock)
+    _c, oid = await _studio_login(app)
+    pid, _bid = await _ready_project(app, oid)
+    _t, plain = await _make(app, oid, permissions=["build"])
+    h = _auth(plain)
+    assert (await client.post(f"/v1/agents/{pid}/preview", json={}, headers=h)).status_code == 200
+    answers: dict = {}
+    sent: list[str] = []
+
+    async def run(request, _j, project, body):
+        return JSONResponse(answers["run"])
+
+    async def conversation(request, _j, project):
+        return JSONResponse(answers["conversation"])
+
+    async def message(conversation_id, request, _j, project, body):
+        sent.append(conversation_id)
+        return JSONResponse({"output": "hi"})
+
+    monkeypatch.setattr(preview, "preview_run", run)
+    monkeypatch.setattr(preview, "preview_conversation", conversation)
+    monkeypatch.setattr(preview, "preview_message", message)
+    sentence = {"detail": "The agent couldn't answer that. Try again."}
+    for bad in BAD_IDS:
+        answers["run"] = {"run_id": bad, "output": "x"}
+        r = await client.post(f"/v1/agents/{pid}/preview/runs", json={"input": "x"}, headers=h)
+        assert (r.status_code, r.json()) == (502, sentence), bad
+        answers["conversation"] = {"conversation_id": bad}
+        r = await client.post(
+            f"/v1/agents/{pid}/preview/messages", json={"message": "x"}, headers=h
+        )
+        assert (r.status_code, r.json()) == (502, sentence), bad
+    assert sent == []  # no container call carried a bad conversation id
+    answers["conversation"] = {"conversation_id": "conv_ok-1"}
+    r = await client.post(f"/v1/agents/{pid}/preview/messages", json={"message": "x"}, headers=h)
+    assert r.status_code == 200 and sent == ["conv_ok-1"]

@@ -41,6 +41,10 @@ AGENT_ORIGINS = ("test", "activity")
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
+def _id_ok(value: Any) -> bool:
+    return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
+
+
 async def _json_body(request: Request, sentence: str) -> dict[str, Any]:
     """The request's JSON object body (an empty one is `{}`)."""
     if not (await request.body()).strip():
@@ -252,10 +256,10 @@ async def preview_run_view(ctx: Ctx, project_id: str, text: Any) -> dict[str, An
         raise OutsideRefused(422, BAD_INPUT) from None
     project = await _session(ctx, project_id)
     run = _data(await preview.preview_run(ctx.request, None, project, body))  # type: ignore[arg-type]
-    return {
-        "id": run.get("run_id") if isinstance(run, dict) else None,
-        "output": views.untrusted(run),
-    }
+    run_id = run.get("run_id") if isinstance(run, dict) else None
+    if not _id_ok(run_id):  # the agent's own text: never passed on as an id
+        raise OutsideRefused(502, AGENT_FAILED)
+    return {"id": run_id, "output": views.untrusted(run)}
 
 
 @call("POST", "/v1/agents/{project_id}/preview/messages", "preview_chat", "build")
@@ -273,15 +277,13 @@ async def preview_chat_view(
         body = preview.MessageBody(message=message)
     except ValidationError:
         raise OutsideRefused(422, BAD_CHAT) from None
-    if conversation_id is not None and (
-        not isinstance(conversation_id, str) or not ID_PATTERN.fullmatch(conversation_id)
-    ):
+    if conversation_id is not None and not _id_ok(conversation_id):
         raise OutsideRefused(422, BAD_CONVERSATION)
     project = await _session(ctx, project_id)
     if conversation_id is None:
         started = _data(await preview.preview_conversation(ctx.request, None, project))
         conversation_id = started.get("conversation_id") if isinstance(started, dict) else None
-        if not isinstance(conversation_id, str):
+        if not _id_ok(conversation_id):  # the agent's text: never put in a path
             raise OutsideRefused(502, AGENT_FAILED)
     reply = _data(
         await preview.preview_message(
