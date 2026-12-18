@@ -48,8 +48,9 @@ READ_TOOLS = [
 ]  # fmt: skip
 TASK_TOOLS = ["get_task", "cancel_task"]  # `use` or `delegate`
 BUILD_TOOLS = ["start_agent", "send_builder_message", "get_turn"]
-ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, "whoami", *READ_TOOLS]
-USE_TOOLS = [*EMPLOYEE_TOOLS, "whoami"]  # `use` alone doesn't imply `read`
+ANY_TOOLS = ["whoami", "list_requests", "get_request"]  # every live token
+ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]
+USE_TOOLS = [*EMPLOYEE_TOOLS, *ANY_TOOLS]  # `use` alone doesn't imply `read`
 ASK = use("ask_person", {"question": "Which month should I use?"})
 RPC = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
 LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -263,7 +264,7 @@ async def test_delegate_tools_only_with_the_switch(running):
     _with, plain = await _token(app, owner, delegate=True, name="Cursor")
     async with session(app, plain) as mcp:
         tools = (await mcp.list_tools()).tools
-    assert [t.name for t in tools] == [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, "whoami"]
+    assert [t.name for t in tools] == [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS]
     ask = next(t for t in tools if t.name == "ask_employee")
     assert set(ask.input_schema["properties"]) == {"employee", "input", "data"}
     assert ask.input_schema["required"] == ["employee", "input"]
@@ -393,7 +394,7 @@ async def test_tools_follow_the_tokens_permissions(running):
     _row, plain = await _make_token(app, owner, permissions=["read", "delegate"])
     async with session(app, plain) as mcp:
         listed = [t.name for t in (await mcp.list_tools()).tools]
-    assert listed == [*TASK_TOOLS, *DELEGATE_TOOLS, "whoami", *READ_TOOLS]
+    assert listed == [*TASK_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]
 
 
 async def test_a_hidden_tool_called_directly_is_refused_and_recorded(running):
@@ -526,7 +527,7 @@ async def test_a_delegate_only_token_follows_its_delegate_task(running):
     Script(app, [ASK], [FINAL])
     async with session(app, plain) as mcp:
         listed = [t.name for t in (await mcp.list_tools()).tools]
-        assert listed == [*TASK_TOOLS, *DELEGATE_TOOLS, "whoami"]
+        assert listed == [*TASK_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS]
         started = await mcp.call_tool("ask_delegate", {"input": "Book the usual report."})
         assert not started.is_error, started.content
         asked_id = started.structured_content["task_id"]

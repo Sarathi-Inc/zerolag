@@ -41,15 +41,18 @@ from zerolag.outside.keys import NOT_FOUND, OutsideRefused
 from zerolag.outside.mcp import Started, _guarded
 from zerolag.outside.models import EmployeeTask, PersonalToken
 from zerolag.outside.permissions import has
+from zerolag.public_api import requests as token_requests
 from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_agents as v1_agents
 from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_meta as v1_meta
+from zerolag.public_api import routes_requests as v1_requests
 from zerolag.public_api.core import (
     ANY,
     FAILED,
     STATE_PROJECT,
     Ctx,
+    Requested,
     permission_sentence,
     request_for,
 )
@@ -91,6 +94,8 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "send_builder_message": "build",
     "get_turn": "build",
     "whoami": ANY,
+    "list_requests": ANY,
+    "get_request": ANY,
     **dict.fromkeys(READ_TOOLS, "read"),
 }
 ROLE_MAX = 200
@@ -160,7 +165,8 @@ async def _audited[T](
         except Exception:
             result = ("failed", 500)
             raise
-        result = ("done", 200)
+        asked = (seen or {}).get("outcome") == "requested"  # the call became a request
+        result = ("requested", 202) if asked else ("done", 200)
         return answer
 
     try:
@@ -195,6 +201,10 @@ async def _view(
                 answer = await view(
                     Ctx(request=request, db=db, token=token, owner=owner), *args, **kw
                 )
+            except Requested as asked:  # as /v1's 202: the request, committed with the event
+                setattr(request.state, STATE_PROJECT, asked.request.project_id)
+                answer = {"request": await token_requests.view(db, asked.request)}
+                seen["outcome"] = "requested"
             except HTTPException as exc:
                 sentence = exc.detail if isinstance(exc.detail, str) else FAILED
                 raise OutsideRefused(exc.status_code, sentence) from None
@@ -377,6 +387,25 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
     )
     async def whoami() -> dict[str, Any]:
         return await _view(app, "whoami", v1_meta.me_view)
+
+    @server.tool(
+        description=(
+            "This token's confirmation requests, newest first (the latest 50): changes to "
+            "what is live that wait for you to answer them in Zerolag. Status is pending, "
+            "approved, declined, expired, stale or failed."
+        )
+    )
+    async def list_requests() -> dict[str, Any]:
+        return await _view(app, "list_requests", v1_requests.list_requests_view)
+
+    @server.tool(
+        description=(
+            "One of this token's confirmation requests: its status and, once answered, its "
+            "result or error."
+        )
+    )
+    async def get_request(request_id: str) -> dict[str, Any]:
+        return await _view(app, "get_request", v1_requests.get_request_view, request_id)
 
     @server.tool(
         description="The agents this token reaches: id, name, kind, status and deployment."

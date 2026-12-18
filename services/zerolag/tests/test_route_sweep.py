@@ -399,6 +399,29 @@ async def _create_personal_token(client: httpx.AsyncClient):
     return token_id, verify
 
 
+async def _create_token_request(client: httpx.AsyncClient):
+    """A pending confirmation request one of A's tokens made about A's agent."""
+    from zerolag.builder.models import Project
+    from zerolag.outside.models import PersonalToken, TokenRequest
+    from zerolag.public_api import requests
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    project_id, _ = await _create_project(client)
+    token_id, _ = await _create_personal_token(client)
+    async with app.state.sessionmaker() as s:
+        token = await s.get(PersonalToken, token_id)
+        project = await s.get(Project, project_id)
+        r = await requests.create(s, token, "approve_plan", project, "Approve it", {"plan": 1}, {})
+        await s.commit()
+        rid = r.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        async with app.state.sessionmaker() as s:
+            assert (await s.get(TokenRequest, rid)).status == "pending"  # B didn't answer it
+
+    return rid, verify
+
+
 async def _create_employee_routine(client: httpx.AsyncClient):
     employee_id, routine_id = await _make_employee(client)
 
@@ -463,6 +486,8 @@ def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
+    if path.endswith("/decision"):
+        return {"json": {"approve": True}}
     if path.endswith("/feedback"):
         return {"json": {"runId": "run_1", "rating": "down", "from": "test"}}
     if "/feedback/" in path and path.endswith("/label"):
@@ -634,6 +659,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/employees/{project_id}/can-ask/options"): _create_helper_employee,
     ("DELETE", "/api/personal-tokens/{token_id}"): _create_personal_token,
     ("GET", "/api/personal-tokens/{token_id}/events"): _create_personal_token,
+    ("POST", "/api/token-requests/{request_id}/decision"): _create_token_request,
     ("PATCH", "/api/memory/{memory_id}"): _create_memory,
     ("DELETE", "/api/memory/{memory_id}"): _create_memory,
     ("POST", "/api/memory/{memory_id}/undo"): _create_memory,

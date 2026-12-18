@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
@@ -113,9 +113,13 @@ async def create(
 
 
 async def revoke(db: AsyncSession, settings: Any, owner_id: str, token_id: str) -> None:
-    """Revoke a token: its queued tasks end `cancelled` (no webhook). Tasks already running
-    carry on."""
-    from zerolag.outside import tasks  # lazy: tasks may import this module
+    """Revoke a token: its queued tasks end `cancelled` (no webhook), its pending
+    confirmation requests `declined` and its queued builder turns `failed`, all in the
+    caller's transaction. Tasks and turns already running carry on."""
+    from zerolag.builder import turns  # lazy: import cycles
+    from zerolag.builder.models import BuilderTurn
+    from zerolag.outside import tasks
+    from zerolag.public_api import requests
 
     token = await db.scalar(
         select(PersonalToken).where(
@@ -127,6 +131,12 @@ async def revoke(db: AsyncSession, settings: Any, owner_id: str, token_id: str) 
     if token.revoked_at is None:
         token.revoked_at = datetime.now(UTC)
     await tasks.cancel_queued(db, settings, token_id=token.id)
+    await requests.decline_for_token(db, token.id)
+    await db.execute(
+        update(BuilderTurn)
+        .where(BuilderTurn.token_id == token.id, BuilderTurn.status == "queued")
+        .values(status="failed", error=turns.STOPPED, ended_at=datetime.now(UTC))
+    )
 
 
 async def authenticate(db: AsyncSession, bearer: str | None, now: datetime) -> PersonalToken:

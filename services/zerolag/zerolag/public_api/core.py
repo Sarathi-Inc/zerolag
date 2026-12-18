@@ -32,7 +32,7 @@ from zerolag.builder.models import Project
 from zerolag.outside import audit, permissions, routes, tokens
 from zerolag.outside.intake import RETRY_AFTER_S, TOO_FAST_TOKEN
 from zerolag.outside.keys import OutsideRefused
-from zerolag.outside.models import PersonalToken
+from zerolag.outside.models import PersonalToken, TokenRequest
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import AgentAccess
 
@@ -57,6 +57,16 @@ class Call:
 
 
 CALLS: dict[tuple[str, str], Call] = {}
+
+
+class Requested(Exception):
+    """Raised by a handler whose call became a confirmation request (`requests.create` on the
+    call's own session): `_run` commits it with the event (outcome `requested`) and answers
+    202 `{"request": …}`."""
+
+    def __init__(self, request: TokenRequest) -> None:
+        super().__init__(request.id)
+        self.request = request
 
 
 @dataclass(frozen=True)
@@ -141,8 +151,18 @@ async def _run(
             await db.commit()
             return routes._refused(refusal)
         ctx = Ctx(request=request, db=db, token=token, owner=owner)
+        outcome = "done"
         try:
             answer = _answer(await handler(ctx, **params))
+        except Requested as asked:
+            from zerolag.public_api import requests  # import cycle
+
+            setattr(request.state, STATE_PROJECT, asked.request.project_id)
+            body = {"request": await requests.view(db, asked.request)}
+            answer = JSONResponse(
+                jsonable_encoder(body), status_code=202, headers=routes._headers()
+            )
+            outcome = "requested"
         except (OutsideRefused, HTTPException) as exc:
             await db.rollback()
             if isinstance(exc, HTTPException):
@@ -157,7 +177,7 @@ async def _run(
             return routes._error(500, FAILED)
         project_id = getattr(request.state, STATE_PROJECT, None)
         try:
-            await audit.record(db, token, call.name, "done", answer.status_code, project_id)
+            await audit.record(db, token, call.name, outcome, answer.status_code, project_id)
             await db.commit()  # the handler's writes and the event, before the answer
         except Exception:
             # no event, no answer: the call failed as a whole (its writes rolled back)

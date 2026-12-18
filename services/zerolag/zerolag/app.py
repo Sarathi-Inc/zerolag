@@ -54,6 +54,7 @@ from zerolag.outside import account_mcp
 from zerolag.outside import mcp as outside_mcp
 from zerolag.outside import routes as outside_routes
 from zerolag.outside.owner_routes import router as outside_owner_router
+from zerolag.outside.request_routes import router as token_requests_router
 from zerolag.outside.token_routes import router as personal_tokens_router
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
@@ -303,6 +304,7 @@ def create_app(
     app.include_router(handoffs_router)
     app.include_router(handoff_trace_router)
     app.include_router(personal_tokens_router)
+    app.include_router(token_requests_router)
     app.include_router(memory_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
