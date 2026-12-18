@@ -86,6 +86,7 @@ MSG_NO_APPROVE = "This token needs the approve permission for that."
 MSG_CHANGED = "This action changed. Show it again before deciding."
 MSG_ALREADY = "This one was already answered."
 IN_ZEROLAG_RISKS = ("pay", "delete")
+DECIDED_VIA_MAX = 200  # the column's length
 MSG_KNOWLEDGE_NO_STANDING = (
     "Knowledge saves from outside Zerolag can't be always allowed; each one needs your approval."
 )
@@ -212,16 +213,35 @@ async def is_outside_delegate(db: AsyncSession, token_id: str | None) -> bool:
     return purpose == OUTSIDE_DELEGATE
 
 
+async def _is_token_task_job(db: AsyncSession, token_id: str | None) -> bool:
+    """True if `token_id` is the model token of a job that runs a personal token's task."""
+    if token_id is None:
+        return False
+    return bool(await db.scalar(select(_token_task_job(token_id))))
+
+
+def _token_task_job(token_id: Any) -> Any:
+    """A job serving a personal token's task (the job holds the token from its start, before
+    the task records the job) runs on the model token `token_id`."""
+    from zerolag.assistant.models import AssistantJob
+
+    return exists().where(
+        AssistantJob.token_id == token_id, AssistantJob.personal_token_id.is_not(None)
+    )
+
+
 async def _same_caller(db: AsyncSession, token_id: str | None) -> Any:
     """Which pending cards a new request may share. Every Delegate job has the Assistant's
     agent id, so a Delegate outside job's card is its token's alone: it shares only its own
-    token's cards, and no other request is merged onto one."""
-    if await is_outside_delegate(db, token_id):
+    token's cards, and no other request is merged onto one. A personal token's task's card is
+    its job's alone the same way: its app may answer it (`token_decide`), so no routine's or
+    other caller's ask may join it, and it joins none."""
+    if await is_outside_delegate(db, token_id) or await _is_token_task_job(db, token_id):
         return Approval.token_id == token_id
     outside_card = exists().where(
         ModelToken.id == Approval.token_id, ModelToken.purpose == OUTSIDE_DELEGATE
     )
-    return ~outside_card
+    return ~outside_card & ~_token_task_job(Approval.token_id)
 
 
 async def _handoff_of(db: AsyncSession, owner_id: str, token_id: str | None) -> str | None:
@@ -662,7 +682,8 @@ async def token_decide(
     if not hmac.compare_digest(given_fingerprint.encode(), fingerprint(approval).encode()):
         raise ApprovalError(MSG_CHANGED)
     decided = await decide(db, approval.owner_id, approval.id, approve=approve, settings=settings)
-    decided.decided_via = f"{token.name} · {approver}"
+    # token names are at most 60 characters and approvers 120: within the column either way
+    decided.decided_via = f"{token.name} · {approver}"[:DECIDED_VIA_MAX]
     await db.flush()
     return decided
 

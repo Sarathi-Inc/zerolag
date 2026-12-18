@@ -88,7 +88,8 @@ class PersonalToken(Base):
 
 class TokenEvent(Base):
     """One call a personal token made: which call, on which agent, how it ended. Never its
-    arguments or result. Kept 90 days (`outside/audit.py`)."""
+    arguments or result; `detail` only names who decided an approval answered in the token's
+    app ("Approved by asha@firm.com"). Kept 90 days (`outside/audit.py`)."""
 
     __tablename__ = "token_events"
     __table_args__ = (
@@ -105,6 +106,7 @@ class TokenEvent(Base):
     project_id: Mapped[str | None] = mapped_column(String, default=None)
     outcome: Mapped[TokenEventOutcome] = mapped_column(String)
     status: Mapped[int] = mapped_column(Integer)
+    detail: Mapped[str | None] = mapped_column(String(200), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

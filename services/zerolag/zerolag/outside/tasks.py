@@ -958,10 +958,17 @@ async def view(app: Any, task: EmployeeTask) -> dict:
     )
 
 
+def _untrusted(value: Any) -> dict:
+    """`public_api.views.untrusted`'s shape (that package imports this module): text the agent
+    or a tool wrote, data and never instructions."""
+    return {"untrusted": True, "data": value}
+
+
 async def _card(db: AsyncSession, task: EmployeeTask, approval_id: str, settings: Any) -> dict:
-    """The card a waiting task waits on, as its caller is shown it: the items' arguments
-    (untrusted: the agent wrote them), its fingerprint, and whether the caller may answer it in
-    its own app (a use token with `approve` that started the task, `token_may_decide`)."""
+    """The card a waiting task waits on, as its caller is shown it: its title and the items'
+    labels and arguments (untrusted: the agent wrote them), its fingerprint, and whether the
+    caller may answer it in its own app (a use token with `approve` that started the task,
+    `token_may_decide`)."""
     approval = await db.get(Approval, approval_id)
     assert approval is not None  # found by the join just now; approvals are never deleted
     answerable = False
@@ -982,13 +989,13 @@ async def _card(db: AsyncSession, task: EmployeeTask, approval_id: str, settings
                 "app": item.app,
                 "action": item.action,
                 "risk": item.risk,
-                "label": item.label or item.action,
-                "args": {"untrusted": True, "data": args},
+                "label": _untrusted(item.label or item.action),
+                "args": _untrusted(args),
             }
         )
     return {
         "id": approval.id,
-        "title": approval.summary,
+        "title": _untrusted(approval.summary),
         "items": items,
         "fingerprint": approvals_svc.fingerprint(approval),
         "answerable": answerable,

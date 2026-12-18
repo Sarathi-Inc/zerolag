@@ -45,6 +45,7 @@ FAILED = "Something went wrong. Try again in a minute."
 AGENT_NOT_FOUND = "That agent wasn't found."
 BAD_REQUEST = "That request isn't valid. Check its parameters."
 STATE_PROJECT = "v1_project_id"  # request.state: the agent the call was about, for its event
+STATE_DETAIL = "v1_event_detail"  # request.state: the event's detail (who decided an approval)
 
 router = APIRouter(prefix=PREFIX, include_in_schema=True, tags=["v1"])
 catch_all_router = APIRouter(include_in_schema=False)
@@ -180,8 +181,11 @@ async def _run(
             await _record(app, request, token, call.name, "failed", 500)
             return routes._error(500, FAILED)
         project_id = getattr(request.state, STATE_PROJECT, None)
+        detail = getattr(request.state, STATE_DETAIL, None)
         try:
-            await audit.record(db, token, call.name, outcome, answer.status_code, project_id)
+            await audit.record(
+                db, token, call.name, outcome, answer.status_code, project_id, detail
+            )
             await db.commit()  # the handler's writes and the event, before the answer
         except Exception:
             # no event, no answer: the call failed as a whole (its writes rolled back)

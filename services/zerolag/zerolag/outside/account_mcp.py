@@ -57,6 +57,7 @@ from zerolag.public_api import routes_try as v1_try
 from zerolag.public_api.core import (
     ANY,
     FAILED,
+    STATE_DETAIL,
     STATE_PROJECT,
     Ctx,
     Requested,
@@ -215,7 +216,12 @@ async def _audited[T](
         try:
             async with app.state.sessionmaker() as db:
                 await audit.record(
-                    db, token, call, *result, project_id=(seen or {}).get("project_id")
+                    db,
+                    token,
+                    call,
+                    *result,
+                    project_id=(seen or {}).get("project_id"),
+                    detail=(seen or {}).get("detail"),
                 )
                 await db.commit()
         except Exception as exc:  # noqa: BLE001  (a lost event must not undo the call)
@@ -251,6 +257,8 @@ async def _view(
             finally:
                 if project_id := getattr(request.state, STATE_PROJECT, None):
                     seen["project_id"] = project_id
+                if detail := getattr(request.state, STATE_DETAIL, None):
+                    seen["detail"] = detail
             await db.commit()
         return jsonable_encoder(answer)  # as /v1 encodes it
 

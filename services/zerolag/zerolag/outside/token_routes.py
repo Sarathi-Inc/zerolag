@@ -172,6 +172,7 @@ async def token_events(
                 "call": e.call,
                 "agent": names.get(e.project_id) if e.project_id else None,
                 "outcome": e.outcome,
+                "detail": e.detail,  # who decided, for an approval answered in the token's app
                 "at": _iso(e.created_at),
             }
             for e in page

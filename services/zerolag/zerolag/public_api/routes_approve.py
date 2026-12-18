@@ -8,7 +8,8 @@ str}`, where `approver` names the person who decided in the app. It is the Studi
 (`approvals.decide`) with no edits, no "always allow" and no payment; paying, deleting, browser
 steps and actions this agent has never had approved stay in Zerolag (`approvals.
 token_may_decide`). The first answer wins: the Studio may still answer the same card. The
-decision records `decided_via` = "{token name} · {approver}".
+decision records `decided_via` = "{token name} · {approver}", and the token's audit event names
+the approver ("Approved by asha@firm.com", `detail_of`).
 
 The agent can never reach this: it isn't one of its tools, and nothing it writes is read here
 but the arguments it proposed, shown back as untrusted data. An approved card runs after the
@@ -33,7 +34,7 @@ from zerolag.outside.routes import _headers
 from zerolag.outside.tasks import _one_line
 from zerolag.public_api import views
 from zerolag.public_api.body import json_body
-from zerolag.public_api.core import STATE_PROJECT, Ctx, call
+from zerolag.public_api.core import STATE_DETAIL, STATE_PROJECT, Ctx, call
 
 DECIDE = "decide_approval"
 APPROVER_MAX = 120
@@ -89,6 +90,14 @@ async def decide(
         raise OutsideRefused(STATUSES.get(sentence, 400), sentence) from None
 
 
+def detail_of(approval: Approval, body: Any) -> str:
+    """The audit event's detail of a decision made: what was decided and by whom (`body` has
+    passed `parse`)."""
+    _approve, _given, approver = parse(body)
+    decided = "Declined" if approval.status == "rejected" else "Approved"
+    return f"{decided} by {approver}"
+
+
 def view(approval: Approval) -> dict[str, Any]:
     return {
         "id": approval.id,
@@ -110,6 +119,7 @@ def run_later(app: Any, approval: dict[str, Any]) -> None:
 async def decide_approval_view(ctx: Ctx, approval_id: str, body: Any) -> dict[str, Any]:
     decided = await decide(ctx.db, ctx.request.app.state.settings, ctx.token, approval_id, body)
     setattr(ctx.request.state, STATE_PROJECT, decided.agent_id)
+    setattr(ctx.request.state, STATE_DETAIL, detail_of(decided, body))
     return view(decided)
 
 

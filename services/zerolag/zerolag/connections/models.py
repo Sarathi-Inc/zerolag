@@ -131,7 +131,7 @@ class Approval(Base):
     # The person's reason for declining (Fernet), offered back as a memory to keep.
     reason_ciphertext: Mapped[str | None] = mapped_column(String, default=None)
     # Who answered it outside Zerolag: "{token name} · {approver}" (None: the Studio).
-    decided_via: Mapped[str | None] = mapped_column(String, default=None)
+    decided_via: Mapped[str | None] = mapped_column(String(200), default=None)
 
     items: Mapped[list["ApprovalItem"]] = relationship(
         order_by="ApprovalItem.position",

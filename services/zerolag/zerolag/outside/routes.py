@@ -118,18 +118,30 @@ def _refused(exc: OutsideRefused) -> JSONResponse:
 Caller = EmployeeKey | PersonalToken
 
 
-async def audited(app: FastAPI, caller: Caller, call: str, employee: Employee, status: int) -> None:
+async def audited(
+    app: FastAPI,
+    caller: Caller,
+    call: str,
+    employee: Employee,
+    status: int,
+    detail: str | None = None,
+) -> None:
     """A use token's call is recorded in its audit log (named as `/mcp`'s), committed before
     the answer; a key's isn't."""
     if isinstance(caller, PersonalToken):
         outcome = "done" if status < 400 else "refused" if status < 500 else "failed"
-        await audit.record_call(app, caller, call, outcome, status, employee.project_id)
+        await audit.record_call(app, caller, call, outcome, status, employee.project_id, detail)
 
 
 async def _answer(
-    app: FastAPI, caller: Caller, call: str, employee: Employee, answer: Response
+    app: FastAPI,
+    caller: Caller,
+    call: str,
+    employee: Employee,
+    answer: Response,
+    detail: str | None = None,
 ) -> Response:
-    await audited(app, caller, call, employee, answer.status_code)
+    await audited(app, caller, call, employee, answer.status_code, detail)
     return answer
 
 
@@ -462,10 +474,11 @@ async def decide_approval(slug: str, approval_id: str, request: Request) -> Resp
             settings = app.state.settings
             decided = await routes_approve.decide(db, settings, key, approval_id, body)
             answer = routes_approve.view(decided)
+            detail = routes_approve.detail_of(decided, body)
             await db.commit()
     except OutsideRefused as exc:
         return await _answer(app, key, call, employee, _refused(exc))
-    response = await _answer(app, key, call, employee, _json(answer))
+    response = await _answer(app, key, call, employee, _json(answer), detail)
     routes_approve.run_later(app, answer)
     return response
 

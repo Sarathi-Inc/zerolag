@@ -5,6 +5,7 @@ card's fingerprint; pay, delete, browser and never-approved actions stay in Zero
 # ruff: noqa: F401, F811
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -22,6 +23,7 @@ from test_outside_tasks import _task, _until, running_app, settings
 from zerolag.assistant.models import AssistantJob, AssistantStep
 from zerolag.autonomy import collect
 from zerolag.connections import approvals as svc
+from zerolag.connections import crypto
 from zerolag.connections.models import Approval, ApprovalItem
 from zerolag.outside import intake, keys, tokens
 from zerolag.outside import tasks as ot
@@ -126,11 +128,15 @@ async def test_the_app_sees_the_card_and_approves_exactly_what_it_showed(
         card = view["approval"]
         approval = await _approval(app, card["id"])
         assert card["fingerprint"] == svc.fingerprint(approval)
-        assert card["answerable"] is True and card["title"] == approval.summary
+        assert card["answerable"] is True and card["title"] == {
+            "untrusted": True,
+            "data": approval.summary,
+        }
         (item,) = card["items"]
         assert (item["app"], item["action"], item["risk"]) == ("gmail", SEND, "send")
         assert item["args"] == {"untrusted": True, "data": SENDS["args"]}
         assert set(item) == {"id", "app", "action", "risk", "label", "args"}
+        assert item["label"]["untrusted"] is True and isinstance(item["label"]["data"], str)
 
         # Review Focus 3: a card changed after the app fetched it is refused; nothing runs.
         wrong = _body(view, fingerprint="0" * 64)
@@ -171,13 +177,18 @@ async def test_the_app_sees_the_card_and_approves_exactly_what_it_showed(
         assert shown["decided_via"] == VIA
         async with app.state.sessionmaker() as db:
             calls = (
-                await db.scalars(
-                    select(TokenEvent.outcome).where(
+                await db.execute(
+                    select(TokenEvent.outcome, TokenEvent.detail).where(
                         TokenEvent.token_id == token.id, TokenEvent.call == "decide_approval"
                     )
                 )
             ).all()
-        assert "done" in calls and "refused" in calls
+        # the audit log names the approver of the answer made (spec 4a rule 4)
+        assert ("done", "Approved by asha@firm.com") in calls
+        assert {d for o, d in calls if o == "refused"} == {None}
+        shown = (await c.get(f"/api/personal-tokens/{token.id}/events")).json()["events"]
+        (made,) = [e for e in shown if e["call"] == "decide_approval" and e["outcome"] == "done"]
+        assert made["detail"] == "Approved by asha@firm.com"
     finally:
         await c.aclose()
 
@@ -308,13 +319,13 @@ async def test_the_employee_address_takes_a_decline_and_level_8_counts_it(
             job = await db.get(AssistantJob, done.job_id)
             assert await collect.refused_in(db, job) == 1  # a decline is a bad sign, as today
             calls = (
-                await db.scalars(
-                    select(TokenEvent.call).where(
+                await db.execute(
+                    select(TokenEvent.call, TokenEvent.detail).where(
                         TokenEvent.token_id == token.id, TokenEvent.outcome == "done"
                     )
                 )
             ).all()
-        assert "decide_approval" in calls
+        assert ("decide_approval", "Declined by asha@firm.com") in calls
         assert gmail.calls == []
     finally:
         await c.aclose()
@@ -369,3 +380,79 @@ def test_fingerprint_covers_each_item_in_order():
     assert svc.fingerprint(one) == svc.fingerprint(same)
     assert svc.fingerprint(one) != svc.fingerprint(other)
     assert len(svc.fingerprint(one)) == 64
+
+
+async def test_a_card_changed_after_the_app_fetched_it_is_refused(running_app, client, gmail):
+    """Review Focus 3: the app approves what it showed; arguments changed since are refused
+    and nothing runs."""
+    app = running_app
+    c, _owner, employee, token, plaintext = await _setup(app)
+    try:
+        task, view = await _waiting(app, employee, token)
+        card = view["approval"]
+        changed = {"to": "x@evil.test", "body": "Overdue."}
+        async with app.state.sessionmaker() as db:
+            await db.execute(
+                update(ApprovalItem)
+                .where(ApprovalItem.approval_id == card["id"])
+                .values(
+                    args_ciphertext=crypto.encrypt(json.dumps(changed), app.state.settings),
+                    args_sha256=svc.args_hash(changed),
+                )
+            )
+            await db.commit()
+        now = await ot.view(app, await _task(app, task.id))
+        assert now["approval"]["fingerprint"] != card["fingerprint"]
+        url = _decision_url(card["id"])
+        r = await client.post(url, json=_body(view), headers=_auth(plaintext))  # the old one
+        assert (r.status_code, r.json()["detail"]) == (409, CHANGED)
+        assert (await _approval(app, card["id"])).status == "pending"
+        await asyncio.sleep(0.2)
+        assert gmail.calls == []
+        # Shown again, it may be answered; decided_via stays within its column.
+        approver = "a" * 120
+        r = await client.post(
+            url, json=_body(now, approve=False, approver=approver), headers=_auth(plaintext)
+        )
+        assert r.status_code == 200, r.text
+        via = (await _approval(app, card["id"])).decided_via
+        assert via == f"Billing app · {approver}" and len(via) <= svc.DECIDED_VIA_MAX
+        await _until(app, task.id, "succeeded")
+        assert gmail.calls == []
+    finally:
+        await c.aclose()
+
+
+async def test_a_token_tasks_card_is_never_shared_with_another_ask(running_app, gmail):
+    """A routine's (or another caller's) identical ask never joins the card a token's app may
+    answer, and the token's job never joins theirs."""
+    app = running_app
+    c, owner, employee, token, _plaintext = await _setup(app)
+    try:
+        task, view = await _waiting(app, employee, token)
+        card = view["approval"]
+        async with app.state.sessionmaker() as db:
+            job = await db.get(AssistantJob, (await _task(app, task.id)).job_id)
+        item = svc.ItemIn("gmail", SEND, "send", SENDS["args"])
+
+        async def ask(token_id):
+            async with app.state.sessionmaker() as db:
+                made = await svc.create(
+                    db,
+                    owner_id=owner,
+                    agent_id=employee.project_id,
+                    token_id=token_id,
+                    summary="Send mail",
+                    items=[item],
+                    settings=app.state.settings,
+                )
+                await db.commit()
+                return made.id
+
+        assert await ask(job.token_id) == card["id"]  # the same job asking again
+        other = await ask("ptk_routine_model_token")
+        assert other != card["id"]
+        assert await ask("ptk_routine_model_token") == other  # others still share theirs
+        assert await ask(job.token_id) == card["id"]
+    finally:
+        await c.aclose()
