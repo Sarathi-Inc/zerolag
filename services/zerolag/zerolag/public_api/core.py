@@ -54,7 +54,7 @@ catch_all_router = APIRouter(include_in_schema=False)
 @dataclass(frozen=True)
 class Call:
     name: str
-    permission: str
+    permission: str | tuple[str, ...]  # a tuple: any one of them will do
 
 
 CALLS: dict[tuple[str, str], Call] = {}
@@ -79,8 +79,17 @@ class Ctx:
     owner: User
 
 
-def permission_sentence(permission: str) -> str:
-    return f"This token needs the {permission} permission for that."
+def permission_sentence(permission: str | tuple[str, ...]) -> str:
+    named = permission if isinstance(permission, str) else " or ".join(permission)
+    return f"This token needs the {named} permission for that."
+
+
+def allowed(token: PersonalToken, permission: str | tuple[str, ...]) -> bool:
+    """Whether `token` may make a call needing `permission` ("any", one, or any one of a
+    tuple)."""
+    if isinstance(permission, tuple):
+        return any(permissions.has(token, p) for p in permission)
+    return permission == ANY or permissions.has(token, permission)
 
 
 def request_for(app: Any) -> Request:
@@ -147,7 +156,7 @@ async def _run(
             refusal: OutsideRefused | None = OutsideRefused(401, tokens.BAD_TOKEN)
         elif not routes._rate_ok(app, token.id):  # one count with /mcp's
             refusal = OutsideRefused(429, TOO_FAST_TOKEN, RETRY_AFTER_S)
-        elif call.permission != ANY and not permissions.has(token, call.permission):
+        elif not allowed(token, call.permission):
             refusal = OutsideRefused(403, permission_sentence(call.permission))
         else:
             refusal = None
@@ -196,13 +205,15 @@ async def _run(
         return answer
 
 
-def call(method: str, path: str, name: str, permission: str):
+def call(method: str, path: str, name: str, permission: str | tuple[str, ...]):
     """Declares `method path` (the full path, `/v1/…`) as the call `name`, needing
-    `permission` (one of `permissions.PERMISSIONS`, or "any"). The handler takes `ctx: Ctx`
-    first; its other parameters are FastAPI's (path and query), as on any route."""
+    `permission` (one of `permissions.PERMISSIONS`, a tuple of them where any one will do, or
+    "any"). The handler takes `ctx: Ctx` first; its other parameters are FastAPI's (path and
+    query), as on any route."""
     if not path.startswith(PREFIX + "/"):
         raise ValueError(f"a /v1 call's path starts with {PREFIX}/: {path!r}")
-    if permission != ANY and permission not in permissions.PERMISSIONS:
+    given = permission if isinstance(permission, tuple) else (permission,)
+    if permission != ANY and (not given or any(p not in permissions.PERMISSIONS for p in given)):
         raise ValueError(f"unknown permission {permission!r}")
     key = (method.upper(), path)
     if key in CALLS:
