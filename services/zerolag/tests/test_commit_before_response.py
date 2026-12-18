@@ -647,3 +647,22 @@ async def test_mcp_start_task_is_visible_immediately(app):
         stop.set()
         await runner
     assert seen == [["queued"]]
+
+
+async def test_created_skill_is_listed_immediately(app):
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def listed(_: bytes) -> list[str]:
+        async with _as(app, c) as raw:
+            return [s["name"] for s in (await raw.get("/api/skills")).json()]
+
+    try:
+        probed.arm("POST", "/api/skills", listed)
+        r = await c.post(
+            "/api/skills", json={"name": "my-skill", "description": "d", "body": "b", "files": {}}
+        )
+        assert r.status_code == 201
+        assert probed.result == ["my-skill"]
+    finally:
+        await c.aclose()

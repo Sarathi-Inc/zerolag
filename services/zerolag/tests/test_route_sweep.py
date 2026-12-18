@@ -459,6 +459,21 @@ async def _create_memory(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_skill(client: httpx.AsyncClient):
+    """A's skill; B's attempts on it are 404 and leave it untouched."""
+    r = await client.post(
+        "/api/skills",
+        json={"name": "lead-follow-up", "description": "d", "body": "v1", "files": {}},
+    )
+    assert r.status_code in (201, 422)  # reused by every skill route: already there is fine
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get("/api/skills/lead-follow-up")).json()
+        assert (d["version"], d["body"], d["delegate_enabled"]) == (1, "v1", True)
+
+    return "lead-follow-up", verify
+
+
 async def _create_notice(client: httpx.AsyncClient):
     from zerolag.autonomy import notices
 
@@ -484,6 +499,18 @@ MULTIPART = {
 
 def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
+    if path.startswith("/api/skills/"):
+        if path.endswith("/copy"):
+            return {"json": {"new_name": "mine"}}
+        if path.endswith("/accept"):
+            return {"json": {"version": 1}}
+        if path.endswith("/check-update"):
+            return {"json": {}}
+        if method == "PUT" and path.endswith("/delegate"):
+            return {"json": {"enabled": True}}
+        if method == "PUT":
+            return {"json": {"description": "d", "body": "b", "files": {}}}
+        return {}
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
     if path.endswith("/decision"):
@@ -669,6 +696,14 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/memory/{memory_id}/approve"): _create_memory,
     ("POST", "/api/memory/{memory_id}/reject"): _create_memory,
     ("POST", "/api/notices/{notice_id}/read"): _create_notice,
+    ("GET", "/api/skills/{name}"): _create_skill,
+    ("GET", "/api/skills/{name}/versions/{version}"): _create_skill,
+    ("PUT", "/api/skills/{name}"): _create_skill,
+    ("DELETE", "/api/skills/{name}"): _create_skill,
+    ("POST", "/api/skills/{name}/copy"): _create_skill,
+    ("POST", "/api/skills/{name}/check-update"): _create_skill,
+    ("PUT", "/api/skills/{name}/delegate"): _create_skill,
+    ("POST", "/api/skills/{name}/accept"): _create_skill,
 }
 
 
