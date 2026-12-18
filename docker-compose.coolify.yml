@@ -28,10 +28,10 @@ services:
       ZEROLAG_RUNTIME: docker
       ZEROLAG_DOCKER_NETWORK: zerolag_agents
       ZEROLAG_AGENT_GATEWAY_URL: http://api:8000/gateway
-      ZEROLAG_PUBLIC_BASE_URL: https://zerolag-api.apps.chittansh.com
+      ZEROLAG_PUBLIC_BASE_URL: https://api.zerolag.sh
       # The Studio's public address (app-connection callbacks return here). The Studio may answer
       # on several domains in Coolify; this one is where people should sign in.
-      ZEROLAG_STUDIO_BASE_URL: ${ZEROLAG_STUDIO_BASE_URL:-https://zerolag.apps.chittansh.com}
+      ZEROLAG_STUDIO_BASE_URL: ${ZEROLAG_STUDIO_BASE_URL:-https://zerolag.sh}
       ZEROLAG_COOKIE_SECURE: "true"
       # Seeds the invite list once per address at startup. After that the Admin page
       # (Settings, Admin) is the source of truth for invites.
