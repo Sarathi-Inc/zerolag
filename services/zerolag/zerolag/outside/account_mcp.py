@@ -93,6 +93,7 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "start_agent": "build",
     "send_builder_message": "build",
     "get_turn": "build",
+    "approve_plan": "build",
     "whoami": ANY,
     "list_requests": ANY,
     "get_request": ANY,
@@ -528,6 +529,18 @@ def _build_tools(server: MCPServer, app: FastAPI) -> None:
     )  # fmt: skip
     async def get_turn(agent_id: str, turn_id: str) -> dict[str, Any]:
         return await _view(app, "get_turn", v1_build.get_turn_view, agent_id, turn_id)
+
+    @server.tool(
+        description=(
+            "Approve an agent's latest plan: a new agent builds, a change builds beside the live "
+            "version. An AI employee's plan, or one adding actions that write, send, delete or "
+            "pay, may become a request the owner answers in Zerolag (poll it with get_request). "
+            "`model_tier` (small or standard) overrides the plan's model. " + AGENT_ID
+        )
+    )
+    async def approve_plan(agent_id: str, model_tier: str | None = None) -> dict[str, Any]:
+        view = v1_build.approve_plan_view
+        return await _view(app, "approve_plan", view, agent_id, model_tier)
 
 
 def route(server: MCPServer) -> Route:

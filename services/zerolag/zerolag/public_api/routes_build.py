@@ -1,23 +1,39 @@
-"""`/v1` calls that build: start an agent from a message, send the builder a message, and read
-a turn back. The builder runs in the background (`builder.turns`); the caller polls `get_turn`.
-Needs `build`. A token reaches the agents it starts."""
+"""`/v1` calls that build: start an agent from a message, send the builder a message, read a
+turn back, and approve the plan. The builder runs in the background (`builder.turns`); the
+caller polls `get_turn`. Needs `build`. A token reaches the agents it starts.
+
+Approving a plan runs the Studio's approval as the owner. With the token's `confirm_risky` on,
+an AI employee's plan (it goes live at once) and a plan adding risky actions
+(`risk.risky_additions`) become confirmation requests the owner answers in Zerolag."""
 
 from typing import Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
 from zerolag.builder import turns
-from zerolag.builder.models import BuilderTurn, Project
-from zerolag.builder.routes import UNTITLED, _title_of
+from zerolag.builder.models import BuilderTurn, PrdVersion, Project
+from zerolag.builder.routes import UNTITLED, ApproveBody, _title_of, approve_project
+from zerolag.builder.tools import is_employee, latest_version
+from zerolag.employees.plan import EMPLOYEE
 from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.routes import _headers
-from zerolag.public_api.core import STATE_PROJECT, Ctx, agent, call
+from zerolag.public_api import requests
+from zerolag.public_api.core import STATE_PROJECT, Ctx, Requested, agent, call, request_for
+from zerolag.public_api.risk import risky_additions
+from zerolag.scoped import OwnerScope
+from zerolag.sharing.access import AgentAccess
 
 BAD_MESSAGE = "The message must be text of 1 to 8,000 characters."
 TURN_NOT_FOUND = "That turn wasn't found."
+BAD_TIER = "The model tier must be small or standard."
+APPROVE_PLAN = "approve_plan"
+TIERS = ("small", "standard")
 MAX_MESSAGE = 8_000
 
 
@@ -110,3 +126,119 @@ async def get_turn_view(ctx: Ctx, project_id: str, turn_id: str) -> dict[str, An
     if turn is None or turn.project_id != access.project.id or turn.token_id != ctx.token.id:
         raise OutsideRefused(404, TURN_NOT_FOUND)
     return await turns.view(ctx.db, turn)
+
+
+async def _tier(request: Request) -> str | None:
+    """The body's optional `model_tier` (an empty body has none)."""
+    raw = await request.body()
+    if not raw.strip():
+        return None
+    try:
+        body = await request.json()
+    except ValueError:
+        raise OutsideRefused(422, BAD_TIER) from None
+    if not isinstance(body, dict):
+        raise OutsideRefused(422, BAD_TIER)
+    return _valid_tier(body.get("model_tier"))
+
+
+def _valid_tier(tier: Any) -> str | None:
+    if tier is not None and tier not in TIERS:
+        raise OutsideRefused(422, BAD_TIER)
+    return tier
+
+
+@call("POST", "/v1/agents/{project_id}/plan/approve", APPROVE_PLAN, "build")
+async def approve_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    tier = await _tier(ctx.request)
+    return await approve_plan_view(ctx, project_id, tier)
+
+
+async def _last_approved(db: AsyncSession, project_id: str) -> PrdVersion | None:
+    return await db.scalar(
+        select(PrdVersion)
+        .where(PrdVersion.project_id == project_id, PrdVersion.approved_at.is_not(None))
+        .order_by(PrdVersion.version.desc())
+        .limit(1)
+    )
+
+
+async def _approve(
+    owner: User, access: AgentAccess, request: Request, tier: str | None
+) -> dict[str, Any]:
+    """The Studio's approval as the owner: the agent's status and its build's, if one began."""
+    if await turns.token_turn_open(access.scope.db, access.project.id):
+        raise OutsideRefused(409, turns.BUSY)  # a token turn could still make a new version
+    view = await approve_project(owner, None, access, request, ApproveBody(modelTier=tier))
+    build = view.get("build")
+    return {"status": view["status"], "build": {"status": build["status"]} if build else None}
+
+
+async def approve_plan_view(
+    ctx: Ctx, project_id: str, model_tier: str | None = None
+) -> dict[str, Any]:
+    tier = _valid_tier(model_tier)
+    access = await agent(ctx, project_id)
+    project, db = access.project, ctx.db
+    if await turns.token_turn_open(db, project.id):
+        raise OutsideRefused(409, turns.BUSY)
+    latest = await latest_version(db, project.id)
+    if ctx.token.confirm_risky and latest is not None and latest.approved_at is None:
+        employee = latest.data.get("template") == EMPLOYEE or await is_employee(db, project.id)
+        previous = await _last_approved(db, project.id)
+        phrases = risky_additions(previous.data if previous else None, latest.data)
+        if employee or phrases:
+            name = latest.data.get("name") or project.title
+            n = latest.version
+            summary = (
+                f"Put plan version {n} of {name} live"
+                if employee
+                else f"Approve plan version {n} of {name}: adds {', '.join(phrases)}"
+            )
+            pin, payload = {"plan": n}, {"model_tier": tier}
+            raise Requested(
+                await requests.create(db, ctx.token, APPROVE_PLAN, project, summary, pin, payload)
+            )
+    return await _approve(ctx.owner, access, ctx.request, tier)
+
+
+async def _plan_version(db: AsyncSession, project: Project, pin: dict) -> PrdVersion | None:
+    return await db.scalar(
+        select(PrdVersion).where(
+            PrdVersion.project_id == project.id, PrdVersion.version == pin.get("plan")
+        )
+    )
+
+
+async def _plan_stale(db: AsyncSession, project: Project, pin: dict, payload: dict) -> bool:
+    """The plan moved on: a newer version, or the pinned one was approved already."""
+    latest = await latest_version(db, project.id)
+    return latest is None or latest.version != pin.get("plan") or latest.approved_at is not None
+
+
+async def _plan_changes(
+    db: AsyncSession, project: Project, pin: dict, payload: dict
+) -> list[str] | None:
+    version = await _plan_version(db, project, pin)
+    changed = (version.data or {}).get("changed") if version is not None else None
+    return [c for c in changed if isinstance(c, str)] if isinstance(changed, list) else None
+
+
+async def _approve_as_owner(
+    app: FastAPI, owner: User, project: Project, pin: dict, payload: dict
+) -> dict[str, Any]:
+    """The approved request: the Studio's approval as the owner. A build or an employee's
+    activation starts in the background, so this returns quickly."""
+    async with app.state.sessionmaker() as db:
+        project = await db.get(Project, project.id)
+        if project is None or await _plan_stale(db, project, pin, payload):
+            raise OutsideRefused(409, requests.OUT_OF_DATE)
+        access = AgentAccess(OwnerScope(db, owner.id), project, owner, "owner", owner)
+        done = await _approve(
+            owner, access, request_for(app), _valid_tier(payload.get("model_tier"))
+        )
+        await db.commit()
+    return {"status": done["status"]}
+
+
+requests.register(APPROVE_PLAN, _approve_as_owner, _plan_stale, changes=_plan_changes)

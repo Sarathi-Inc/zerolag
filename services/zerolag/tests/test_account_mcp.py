@@ -47,7 +47,7 @@ READ_TOOLS = [
     "list_approvals", "get_usage", "list_connections",
 ]  # fmt: skip
 TASK_TOOLS = ["get_task", "cancel_task"]  # `use` or `delegate`
-BUILD_TOOLS = ["start_agent", "send_builder_message", "get_turn"]
+BUILD_TOOLS = ["start_agent", "send_builder_message", "get_turn", "approve_plan"]
 ANY_TOOLS = ["whoami", "list_requests", "get_request"]  # every live token
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]
 USE_TOOLS = [*EMPLOYEE_TOOLS, *ANY_TOOLS]  # `use` alone doesn't imply `read`
