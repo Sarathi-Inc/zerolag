@@ -414,7 +414,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
-    "tools", "task", "knowledge", "memory", "employee", "team",
+    "tools", "task", "knowledge", "memory", "employee", "team", "skills",
 )  # fmt: skip
 
 

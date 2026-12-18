@@ -491,10 +491,20 @@ def _team_agents(data: dict[str, Any] | None) -> set[str]:
     }
 
 
-async def _skill_refusal(db: AsyncSession, project: Project, prd: Prd) -> Outcome | None:
+async def _skill_refusal(
+    db: AsyncSession, project: Project, prd: Prd, previous: dict[str, Any] | None = None
+) -> Outcome | None:
     """Every attached skill must exist for the owner (their own or Zerolag's) at that version.
-    A ref without a version is pinned to the latest, in place."""
+    A ref without a version keeps the version the previous plan pinned for that name (pins are
+    sticky: the owner updates them explicitly); a new name is pinned to the latest."""
+    pinned = {
+        r["name"]: r["version"]
+        for r in (previous or {}).get("skills") or []
+        if isinstance(r, dict) and isinstance(r.get("version"), int)
+    }
     for ref in prd.skills:
+        if ref.version is None:
+            ref.version = pinned.get(ref.name)
         doc = await library.resolve(db, project.owner_id, ref.name, ref.version)
         if doc is None:
             if ref.version is not None and await library.get(db, project.owner_id, ref.name):
@@ -562,7 +572,9 @@ async def submit_prd(
         )
         if refusal is not None:
             return Outcome(refusal, is_error=True)
-    if (refused := await _skill_refusal(db, project, prd)) is not None:
+    if (
+        refused := await _skill_refusal(db, project, prd, previous.data if previous else None)
+    ) is not None:
         return refused
     if prd.team is not None:
         problem = await check_team(db, project.owner_id, project.id, prd.team)
@@ -629,7 +641,11 @@ async def submit_member_plan(
         refusal = collaborator_refusal(previous.data if previous else None, prd, child_employee)
         if refusal is not None:
             return Outcome(refusal, is_error=True)
-    if (refused := await _skill_refusal(db, project, prd)) is not None:
+    if (
+        refused := await _skill_refusal(
+            db, child or project, prd, previous.data if previous else None
+        )
+    ) is not None:
         return refused
     if child is None:
         child = Project(

@@ -4,6 +4,7 @@ import json
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 from test_prd import make, prd_data
 
 from zerolag.accounts.models import User
@@ -122,7 +123,6 @@ async def test_list_skills_lists_owner_and_zerolag_only(app):
         )
         await s.flush()
         sk = await library.get(s, o, "research-brief")
-        library.SkillVersion  # noqa: B018
         s.add(
             library.SkillVersion(
                 skill_id=sk.id, version=1, description="r", body="b", files={}, author="owner"
@@ -169,3 +169,25 @@ def test_risky_additions_names_new_skill():
         'uses the skill "lead-follow-up"',
     ]
     assert risky_additions(after, after) == []
+
+
+async def test_pins_are_sticky_on_resubmit(app):
+    o, pid = await _setup(app)
+    assert not (await _submit(app, pid, skills=[{"name": "lead-follow-up", "version": 1}])).is_error
+    async with app.state.sessionmaker() as s:
+        await library.save(
+            s, o, ParsedSkill(name="lead-follow-up", description="d", body="v3"), source="yours"
+        )
+        await s.commit()
+    out = await _submit(app, pid, skills=[{"name": "lead-follow-up"}, {"name": "inbox-triage"}])
+    assert not out.is_error, out.result
+    async with app.state.sessionmaker() as s:
+        latest = await s.scalar(
+            select(PrdVersion)
+            .where(PrdVersion.project_id == pid)
+            .order_by(PrdVersion.version.desc())
+        )
+    assert latest.data["skills"] == [
+        {"name": "lead-follow-up", "version": 1},
+        {"name": "inbox-triage", "version": 1},
+    ]
