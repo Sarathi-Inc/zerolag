@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from zerolag.connections import tools as app_tools
 from zerolag.memory import tools as memory
+from zerolag.skills import tools as skills
 
 GOAL_MAX = 80
 QUERY_MAX = 80
@@ -61,8 +62,18 @@ def _app_step(name: str, data: dict) -> str:
     return f"{app_name(app)}: {action_name(action, app)}"
 
 
-def summary(name: str, data: Any) -> str:
+def _skill_step(name: str, data: dict, result: Any) -> str:
+    skill = _text(data, "name") or "a skill"
+    # The version comes from Zerolag's own tool result (a number), never from skill text.
+    version = result.get("version") if isinstance(result, dict) else None
+    suffix = f" (v{version})" if isinstance(version, int) and not isinstance(version, bool) else ""
+    return f"Used skill {skill}{suffix}"
+
+
+def summary(name: str, data: Any, result: Any = None) -> str:
     data = data if isinstance(data, dict) else {}
+    if name in skills.NAMES:
+        return _skill_step(name, data, result)
     if name == "web_search":
         return f"Searched the web for “{_cut(_text(data, 'query'), QUERY_MAX)}”"
     if name == "read_page":

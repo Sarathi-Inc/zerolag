@@ -531,7 +531,7 @@ async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict
             {
                 "seq": r.seq,
                 "tool": r.name,
-                "summary": step_words.summary(r.name, data),
+                "summary": step_words.summary(r.name, data, body.get("result")),
                 "status": r.status,
                 "at": _iso(r.created_at),
             }

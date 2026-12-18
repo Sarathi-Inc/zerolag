@@ -1221,9 +1221,10 @@ async def _mark_outside_data(db: AsyncSession, job_id: str, thread_id: str, name
     have read outside data, for good (memory saves from then on wait for the person). Set in
     the same transaction as the step's result."""
     from zerolag.memory.tools import EXEMPT
+    from zerolag.skills.tools import NAMES as SKILL_NAMES
 
     # By name only, on purpose: refusals, unknown tools and crashed tools set it too (errs safe).
-    if name in EXEMPT:
+    if name in EXEMPT or name in SKILL_NAMES:  # the person's own skills aren't outside data
         return
     await db.execute(
         update(AssistantJob)
