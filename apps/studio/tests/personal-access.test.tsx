@@ -129,6 +129,9 @@ describe("personal tokens", () => {
     expect(OFFERED_PERMISSIONS[5].description).toBe(
       "Delegate — ask Delegate. It can act across your account; actions still wait for your approval.",
     );
+    expect(OFFERED_PERMISSIONS[3].description).toBe(
+      "Use — give AI employees tasks and call your deployed agents. Agent calls count against your daily cap, not the token's.",
+    );
   });
   it("curlExample builds the /v1/me line with no real token", () => {
     expect(curlExample("https://zl.example.com/")).toBe('curl -H "Authorization: Bearer <your token>" https://zl.example.com/v1/me');

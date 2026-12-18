@@ -20,7 +20,12 @@ export const OFFERED_PERMISSIONS: { value: Permission; label: string; descriptio
     description:
       "Build — start agents, talk to their builder, approve plans, run tests and improvements. Risky and live changes wait for you.",
   },
-  { value: "use", label: "Use", description: "Use — give AI employees tasks." },
+  {
+    value: "use",
+    label: "Use",
+    description:
+      "Use — give AI employees tasks and call your deployed agents. Agent calls count against your daily cap, not the token's.",
+  },
   {
     value: "approve",
     label: "Approve in your app",

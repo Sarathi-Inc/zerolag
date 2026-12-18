@@ -48,6 +48,7 @@ EXPIRES_AFTER = timedelta(days=7)
 STUCK_AFTER = timedelta(minutes=15)
 SUMMARY_MAX = 200
 CONNECTION_CALL = "request_connection"  # the one kind of request a connection completes
+USE_TOKEN_CALL = "request_use_token"  # a new use token: the owner sees its terms
 OWNER_ANSWER = "owner_answer"  # the payload key `decide` gives the owner's own choices under
 
 # (app, owner, project, pin, payload) -> result

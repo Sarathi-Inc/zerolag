@@ -400,6 +400,29 @@ async def test_without_a_secret_key_agents_deploy_and_tokens_are_refused(
     await c.aclose()
 
 
+async def test_proxied_agent_calls_have_no_per_minute_limit_like_an_agent_key(
+    app, upstream_mock, agents
+):
+    """A use token calling its agent behaves as the agent's own key: 61 calls in a minute all
+    pass, none counts against the token's minute limit, and every one is still audited."""
+    c, owner, pid, _out = await deployed(app, upstream_mock)
+    token, plaintext = await _token(app, owner, [pid])
+    limit = app.state.settings.outside_requests_per_minute
+    assert limit == 60
+    await proxy.shutdown(app)
+    app.state.proxy_http = proxy.make_client(httpx.MockTransport(Agent().handle))
+    try:
+        async with public_client(app) as pub:
+            statuses = [(await _run(pub, plaintext)).status_code for _ in range(limit + 1)]
+    finally:
+        await proxy.shutdown(app)
+    assert statuses == [200] * (limit + 1)
+    assert token.id not in app.state.outside_hits  # the token's /v1 and /mcp minute untouched
+    events = await _events(app, token.id)
+    assert len(events) == limit + 1 and set(events) == {("use_agent", "done", 200, pid)}
+    await c.aclose()
+
+
 async def test_only_a_credential_starting_zlp_is_taken_for_a_token(app, agent):
     """An agent key that merely holds "zlp_" goes on to the agent untouched; a token in any
     shape other than one `Bearer zlp_…` is refused and never passed on."""

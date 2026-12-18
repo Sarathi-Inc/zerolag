@@ -8,7 +8,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from pydantic import SecretStr
+from sqlalchemy import select, update
 from test_account_mcp import _error, running, session
 from test_generate_build import _login, _project
 from test_memory_jobs import _owner
@@ -20,11 +21,13 @@ from zerolag.accounts.models import User
 from zerolag.handoffs import members
 from zerolag.outside import tokens
 from zerolag.outside.models import PersonalToken, TokenRequest
-from zerolag.public_api import requests
+from zerolag.public_api import requests, routes_deploy
 
 DECIDE = "/api/token-requests/{}/decision"
 BAD_CAP = {"detail": "Choose a daily spending cap from $0.50 up to this token's own cap."}
 BAD_EXPIRY = {"detail": "Choose 30, 90 or 365 days for the token to expire."}
+NO_SECRET_KEY = "Use tokens need Zerolag's secret key to be set."
+REQUESTER_GONE = "The token that asked for this one was revoked or has expired."
 
 
 def _url(pid: str) -> str:
@@ -135,6 +138,33 @@ async def test_approve_asks_for_a_token_that_also_answers_approvals(app, client)
     assert made.permissions == ["use", "approve"] and made.project_ids == [pid]
 
 
+async def test_the_owner_sees_a_use_token_requests_terms_before_answering(app, client):
+    c, _oid, pid, _token, plain = await _world(app)
+    body = {"name": "Billing backend", "daily_cap_usd": 2, "expires_in_days": 30, "approve": True}
+    r = await client.post(_url(pid), headers=_auth(plain), json=body)
+    rid = r.json()["request"]["id"]
+    async with app.state.sessionmaker() as s:  # anything else in the payload is never shown
+        row = await s.get(TokenRequest, rid)
+        row.payload_json = {**row.payload_json, "extra": "ignore me"}
+        await s.commit()
+    [listed] = (await c.get("/api/token-requests")).json()["requests"]
+    terms = {"name": "Billing backend", "daily_cap_usd": "2.00", "expires_in_days": 30}
+    assert listed["use_token"] == {**terms, "approve": True}
+    assert (await c.get(f"/api/token-requests/{rid}")).json()["use_token"] == listed["use_token"]
+    assert listed["connection"] is None
+
+    r = await client.post(_url(pid), headers=_auth(plain), json={"name": "Reports"})
+    [newest] = [
+        v for v in (await c.get("/api/token-requests")).json()["requests"] if v["id"] != rid
+    ]
+    assert newest["use_token"] == {
+        "name": "Reports",
+        "daily_cap_usd": "5.00",
+        "expires_in_days": 90,
+        "approve": False,
+    }
+
+
 async def test_cap_and_expiry_are_bounded(app, client):
     c, _oid, pid, token, plain = await _world(app)
     for cap in (6, "0.25", 0.49, "lots", True):
@@ -188,6 +218,85 @@ async def test_a_build_token_revoked_before_the_answer_gets_nothing(app, client)
     r = await c.post(DECIDE.format(rid), json={"approve": True})
     assert r.json()["status"] == "declined"
     assert await _made(app, token.id) is None
+
+
+def _no_secret_key(app) -> None:
+    update_ = {"zerolag_secret_key": SecretStr("")}
+    app.state.settings = app.state.settings.model_copy(update=update_)
+
+
+async def _use_tokens(app, oid: str) -> list[PersonalToken]:
+    async with app.state.sessionmaker() as s:
+        rows = await s.scalars(
+            select(PersonalToken).where(
+                PersonalToken.owner_id == oid, PersonalToken.requested_by_id.is_not(None)
+            )
+        )
+        return list(rows)
+
+
+async def test_without_a_secret_key_a_use_token_is_refused_up_front(app, client):
+    _c, oid, pid, _token, plain = await _world(app)
+    _no_secret_key(app)
+    r = await client.post(_url(pid), headers=_auth(plain), json={"name": "Billing"})
+    assert (r.status_code, r.json()) == (503, {"detail": NO_SECRET_KEY})
+    async with app.state.sessionmaker() as s:
+        assert await s.scalar(select(TokenRequest)) is None
+    assert await _use_tokens(app, oid) == []
+
+
+async def test_a_seal_failure_at_approval_leaves_no_new_token(app, client, monkeypatch):
+    c, oid, pid, _token, plain = await _world(app)
+    asked = []
+    for _ in range(2):
+        r = await client.post(_url(pid), headers=_auth(plain), json={"name": "Billing"})
+        assert r.status_code == 202, r.text
+        asked.append(r.json()["request"]["id"])
+
+    def broken(_value, _settings):
+        raise RuntimeError("sealing failed")
+
+    monkeypatch.setattr(routes_deploy, "seal", broken)
+    r = await c.post(DECIDE.format(asked[0]), json={"approve": True})
+    assert r.json()["status"] == "failed" and r.json()["error"] == requests.FAILED
+    assert await _use_tokens(app, oid) == []  # rolled back with the failed seal
+    monkeypatch.undo()
+
+    _no_secret_key(app)  # the key removed after the request was made
+    r = await c.post(DECIDE.format(asked[1]), json={"approve": True})
+    assert (r.json()["status"], r.json()["error"]) == ("failed", NO_SECRET_KEY)
+    assert await _use_tokens(app, oid) == []
+
+
+async def test_a_requester_revoked_or_expired_during_approval_gets_nothing(app, client):
+    c, oid, pid, token, plain = await _world(app)
+    asked = []
+    for _ in range(2):
+        r = await client.post(_url(pid), headers=_auth(plain), json={"name": "Billing"})
+        asked.append(r.json()["request"]["id"])
+    # Revoked between the owner's yes and the token being made (no decline of its requests).
+    async with app.state.sessionmaker() as s:
+        await s.execute(
+            update(PersonalToken)
+            .where(PersonalToken.id == token.id)
+            .values(revoked_at=datetime.now(UTC))
+        )
+        await s.commit()
+    r = await c.post(DECIDE.format(asked[0]), json={"approve": True})
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["error"]) == ("failed", REQUESTER_GONE)
+    assert await _use_tokens(app, oid) == []
+
+    async with app.state.sessionmaker() as s:
+        await s.execute(
+            update(PersonalToken)
+            .where(PersonalToken.id == token.id)
+            .values(revoked_at=None, expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+        await s.commit()
+    r = await c.post(DECIDE.format(asked[1]), json={"approve": True})
+    assert (r.json()["status"], r.json()["error"]) == ("failed", REQUESTER_GONE)
+    assert await _use_tokens(app, oid) == []
 
 
 async def test_requesting_needs_deploy_and_reach(app, client):

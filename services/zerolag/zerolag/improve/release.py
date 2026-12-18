@@ -148,7 +148,8 @@ async def release(
     """Release the proposal (see the module). `sentence` replaces the proposal's own (the
     owner may edit it). Returns what happens next for an AI employee (its shadow or canary),
     else None. Raises `Refused`."""
-    assert actor in (*RELEASERS, "token")
+    if actor not in (*RELEASERS, "token"):  # a caller's bug, never a person's choice
+        raise ValueError(f"unknown releaser {actor!r}")
     settings = app.state.settings
     by_itself = {"actor": actor, "reason": RELEASED_BY_ITSELF if actor == "agent" else None}
     async with app.state.sessionmaker() as db:

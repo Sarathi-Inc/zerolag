@@ -380,14 +380,14 @@ def _bearer(request: Request) -> str | None:
 
 async def _use_token_key(request: Request, agent: _Deployed, bearer: str) -> str:
     """The agent's own key, for a use token that may call it. Raises OutsideRefused: 401 for
-    any token that isn't live, lacks `use` or doesn't reach this agent; 429 past the token's
-    minute limit; 409 when the deployment has no sealed key yet. Its last use is committed,
-    and every call of a live token is recorded (`use_agent`) before the answer."""
+    any token that isn't live, lacks `use` or doesn't reach this agent; 409 when the
+    deployment has no sealed key yet. Like the agent's own key, no per-minute limit applies
+    here (spend still meets the owner's daily cap). Its last use is committed, and every call
+    of a live token is recorded (`use_agent`) before the answer."""
     # Lazy: the outside package imports this module.
     from zerolag.assistant.runtime import unseal
     from zerolag.connections.crypto import ConnectionsError
-    from zerolag.outside import audit, routes, tokens
-    from zerolag.outside.intake import RETRY_AFTER_S, TOO_FAST_TOKEN
+    from zerolag.outside import audit, tokens
     from zerolag.outside.keys import OutsideRefused
 
     app = request.app
@@ -398,8 +398,6 @@ async def _use_token_key(request: Request, agent: _Deployed, bearer: str) -> str
             await tokens.owner_live(db, token)
         if not tokens.can_use(token, agent.owner_id, agent.project_id):
             raise OutsideRefused(401, tokens.BAD_TOKEN)
-        if not routes._rate_ok(app, token.id):  # one count with the token's other calls
-            raise OutsideRefused(429, TOO_FAST_TOKEN, RETRY_AFTER_S)
         if not app.state.settings.zerolag_secret_key.get_secret_value():
             raise OutsideRefused(503, NO_SECRET_KEY_MESSAGE)  # a redeploy wouldn't help
         try:

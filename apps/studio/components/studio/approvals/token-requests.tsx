@@ -13,8 +13,42 @@ import {
   isOpenRequest,
   listOpenTokenRequests,
   type TokenRequest,
+  type UseTokenTerms,
 } from "@/lib/token-requests";
 import { Button } from "@/components/ui/button";
+
+/** What a new use token would be allowed: its name (the AI tool's words, quoted), its daily
+ *  cap, its expiry and whether it may answer approvals. */
+function UseTokenTermsView({ terms }: { terms: UseTokenTerms }) {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+      {terms.name ? (
+        <>
+          <dt className="text-muted">Name</dt>
+          <dd className="text-text">
+            “{terms.name}” <span className="text-muted">(from the AI tool)</span>
+          </dd>
+        </>
+      ) : null}
+      {terms.daily_cap_usd ? (
+        <>
+          <dt className="text-muted">Daily cap</dt>
+          <dd className="text-text">${terms.daily_cap_usd} a day</dd>
+        </>
+      ) : null}
+      {terms.expires_in_days ? (
+        <>
+          <dt className="text-muted">Expires</dt>
+          <dd className="text-text">in {terms.expires_in_days} days</dd>
+        </>
+      ) : null}
+      <dt className="text-muted">Approvals</dt>
+      <dd className="text-text">
+        {terms.approve ? "Can answer its tasks' approvals" : "Can't answer approvals"}
+      </dd>
+    </dl>
+  );
+}
 
 /** The cards, presentation only: nothing at all when no request is open. */
 export function TokenRequestsView({
@@ -59,6 +93,7 @@ export function TokenRequestsView({
               {r.agent.name ?? "An agent"}
               {r.created_at ? ` · ${relativeTime(r.created_at, now)}` : ""}
             </p>
+            {r.use_token ? <UseTokenTermsView terms={r.use_token} /> : null}
             {r.changes?.length ? (
               <div className="text-[13px] text-text">
                 <p className="font-medium">What changes:</p>

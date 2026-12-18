@@ -54,6 +54,26 @@ describe("requests from your AI tools", () => {
     expect(h).toContain(">Decline<");
     expect(h).not.toContain(">Approve<");
   });
+  it("shows a use-token request's terms, its name quoted as the AI tool's words", () => {
+    const h = view([
+      req({
+        call: "request_use_token",
+        summary: "A token for Billing backend to use and approve for Sales helper",
+        use_token: { name: "Billing <b>backend</b>", daily_cap_usd: "2.00", expires_in_days: 30, approve: true },
+      }),
+    ]);
+    expect(h).toContain("“Billing &lt;b&gt;backend&lt;/b&gt;”");
+    expect(h).toContain("(from the AI tool)");
+    expect(h).toContain("$2.00 a day");
+    expect(h).toContain("in 30 days");
+    expect(h).toContain("Can answer its tasks&#x27; approvals");
+    expect(h).toContain(">Approve<");
+    const plain = view([
+      req({ call: "request_use_token", use_token: { name: "Reports", daily_cap_usd: "5.00", expires_in_days: 90, approve: false } }),
+    ]);
+    expect(plain).toContain("Can&#x27;t answer approvals");
+    expect(view([req()])).not.toContain("Daily cap");
+  });
   it("shows an approving request without buttons", () => {
     const h = view([req({ status: "approving" })]);
     expect(h).toContain("Approving…");

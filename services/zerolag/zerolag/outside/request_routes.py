@@ -87,6 +87,23 @@ def _connection(r: TokenRequest) -> dict[str, str] | None:
     return {k: payload[k] for k in CONNECTION_FIELDS if isinstance(payload.get(k), str)}
 
 
+def _use_token(r: TokenRequest) -> dict[str, Any] | None:
+    """A use-token request's terms, for the owner to read before answering: `{name,
+    daily_cap_usd, expires_in_days, approve}`, only those fields and only well-typed values
+    (the name is the AI tool's own text)."""
+    if r.call != requests.USE_TOKEN_CALL:
+        return None
+    payload = r.payload_json or {}
+    name, cap = payload.get("name"), payload.get("daily_cap_usd")
+    days, approve = payload.get("expires_in_days"), payload.get("approve")
+    return {
+        "name": name if isinstance(name, str) else None,
+        "daily_cap_usd": cap if isinstance(cap, str) else None,
+        "expires_in_days": days if type(days) is int else None,
+        "approve": approve is True,
+    }
+
+
 async def _owner_views(db: Db, rows: list[TokenRequest]) -> list[dict[str, Any]]:
     names = await requests.names(db, rows)
     token_ids = {r.token_id for r in rows if r.token_id}
@@ -107,6 +124,7 @@ async def _owner_views(db: Db, rows: list[TokenRequest]) -> list[dict[str, Any]]
                 # only requests still open get the checks: decided rows are history
                 "changes": await requests.changes(db, r) if r.status in OPEN else None,
                 "connection": _connection(r),
+                "use_token": _use_token(r),
             }
         )
     return out

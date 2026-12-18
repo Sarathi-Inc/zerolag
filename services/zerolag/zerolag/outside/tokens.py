@@ -38,7 +38,7 @@ BAD_EXPIRY = "Choose an expiry in the future, at most a year away."
 TOO_MANY_AGENTS = "A token can reach at most 200 agents by name. Choose all instead."
 BAD_CAP = "Choose a daily spending cap from $0.50 up to your own daily cap."
 BAD_NAME = "Give the token a name of 1 to 60 characters on one line."
-REQUESTER_GONE = "The token that asked for this one was revoked."
+REQUESTER_GONE = "The token that asked for this one was revoked or has expired."
 
 
 def clean_name(name: str) -> str:
@@ -130,7 +130,12 @@ async def create_use_token(
     asking token's; its expiry at most a year away (as every token's). Revoking the asking
     token later leaves this one live."""
     requester = await db.get(PersonalToken, requested_by_id)
-    if requester is None or requester.owner_id != owner_id or requester.revoked_at is not None:
+    if (
+        requester is None
+        or requester.owner_id != owner_id
+        or requester.revoked_at is not None
+        or requester.expires_at <= datetime.now(UTC)
+    ):
         raise OutsideRefused(409, REQUESTER_GONE)
     if Decimal(daily_cap_usd) > requester.daily_cap_usd:
         raise OutsideRefused(422, BAD_CAP)

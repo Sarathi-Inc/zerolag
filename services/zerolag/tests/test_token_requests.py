@@ -27,7 +27,7 @@ CALL = "test_change"
 VIEW_FIELDS = {
     "id", "call", "agent", "summary", "status", "created_at", "decided_at", "result", "error",
 }  # fmt: skip
-OWNER_FIELDS = VIEW_FIELDS | {"token", "stale", "changes", "connection"}
+OWNER_FIELDS = VIEW_FIELDS | {"token", "stale", "changes", "connection", "use_token"}
 FAILED = "Something went wrong. Try again in a minute."
 
 
@@ -123,6 +123,7 @@ async def test_owner_lists_and_approves_as_the_owner(app, rec):
     assert listed["token"] == "Laptop" and listed["stale"] is False
     assert listed["changes"] == ["instructions"]
     assert listed["connection"] is None  # only a connection request says what it connects
+    assert listed["use_token"] is None  # only a use-token request shows its terms
     r = await c.get(f"{URL}/{rid}")  # one request, as listed
     assert r.status_code == 200, r.text
     assert r.json() == listed

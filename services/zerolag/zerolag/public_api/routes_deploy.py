@@ -47,7 +47,7 @@ NOT_AN_EMPLOYEE = "Only an AI employee can be paused or resumed."
 ALWAYS_ON = "An AI employee is always on: pause or resume it instead."
 NOT_DEPLOYED = "This agent isn't deployed."
 OFFLINE = ("none", "stopped")  # deployed statuses with nothing to take offline
-USE_TOKEN = "request_use_token"
+USE_TOKEN = requests.USE_TOKEN_CALL
 USE_TOKEN_DAYS = (30, 90, 365)
 USE_TOKEN_DEFAULT_DAYS = 90
 BAD_USE_TOKEN = (
@@ -56,6 +56,7 @@ BAD_USE_TOKEN = (
 )
 BAD_USE_EXPIRY = "Choose 30, 90 or 365 days for the token to expire."
 BAD_USE_CAP = "Choose a daily spending cap from $0.50 up to this token's own cap."
+NO_SECRET_KEY = "Use tokens need Zerolag's secret key to be set."
 
 
 async def _employee(db: AsyncSession, project_id: str) -> Employee | None:
@@ -309,6 +310,8 @@ async def request_use_token_view(
     if not isinstance(approve, bool):
         raise OutsideRefused(422, BAD_USE_TOKEN)
     cleaned = tokens.clean_name(name)
+    if not ctx.request.app.state.settings.zerolag_secret_key.get_secret_value():
+        raise OutsideRefused(503, NO_SECRET_KEY)  # its plaintext could never be kept sealed
     days = _expires_in(expires_in_days)
     cap = _use_cap(daily_cap_usd, ctx.token.daily_cap_usd)
     access = await agent(ctx, project_id)
@@ -335,6 +338,8 @@ async def _make_use_token(
 ) -> dict[str, Any]:
     """The new token, committed; its plaintext only sealed in the request's result."""
     settings = app.state.settings
+    if not settings.zerolag_secret_key.get_secret_value():
+        raise OutsideRefused(503, NO_SECRET_KEY)
     async with app.state.sessionmaker() as db:
         _token, plaintext = await tokens.create_use_token(
             db,
@@ -347,8 +352,9 @@ async def _make_use_token(
             approve=payload.get("approve") is True,
             settings=settings,
         )
+        sealed = seal(plaintext, settings)  # before the commit: a failure leaves no token
         await db.commit()
-    return {requests.SECRET: seal(plaintext, settings)}
+    return {requests.SECRET: sealed}
 
 
 requests.register(DEPLOY, _deploy_as_owner, _deploy_stale)

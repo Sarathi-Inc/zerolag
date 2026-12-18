@@ -26,6 +26,15 @@ export interface TokenRequest {
   /** a connection request's ask (`call` is CONNECTION_CALL): a catalogue app's slug, or the
    *  owner's own app's kind, label and address. Words an AI tool sent: never a key. */
   connection?: ConnectionAsk | null;
+  /** a use-token request's terms (`call` is request_use_token); `name` is the AI tool's text */
+  use_token?: UseTokenTerms | null;
+}
+
+export interface UseTokenTerms {
+  name: string | null;
+  daily_cap_usd: string | null;
+  expires_in_days: number | null;
+  approve: boolean;
 }
 
 export interface ConnectionAsk {
