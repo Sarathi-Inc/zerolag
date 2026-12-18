@@ -275,7 +275,7 @@ async def test_batch_runs_reads_and_asks_for_the_rest(app, fake):
         r = await _post(c, plain, "app_propose", {"summary": "Weekly mail", "actions": actions})
     assert r["status"] == "approval_required" and r["ok"] is False
     assert r["message"] == WAITING and r["note"] == NOTE
-    assert r["counts"] == {"read_ran": 2, "waiting": 2}
+    assert r["counts"] == {"read_ran": 2, "auto_ran": 0, "waiting": 2}
     assert [(x["label"], x["status"], x["result"]) for x in r["reads"]] == [
         ("Read inbox", "ok", {"emails": ["hi"]}),
         ("Fetch emails", "ok", {"emails": ["hi"]}),
@@ -301,7 +301,7 @@ async def test_batch_of_only_reads_needs_no_approval(app, fake):
     async with _client(app) as c:
         r = await _post(c, plain, "app_propose", {"summary": "s", "actions": actions})
     assert r["ok"] is True and r["status"] == "done"
-    assert r["counts"] == {"read_ran": 1, "waiting": 0}
+    assert r["counts"] == {"read_ran": 1, "auto_ran": 0, "waiting": 0}
     async with app.state.sessionmaker() as s:
         assert (await s.scalars(select(Approval))).all() == []
 
@@ -518,7 +518,7 @@ async def test_batch_reads_count_toward_the_rate_limit(app, fake):
         first = await _post(c, plain, "app_propose", body)
         second = await _post(c, plain, "app_propose", body)
         one_more = await _post(c, plain, "app_run", {"app": "gmail", "action": FETCH})
-    assert first["ok"] is True and first["counts"] == {"read_ran": 50, "waiting": 0}
+    assert first["ok"] is True and first["counts"] == {"read_ran": 50, "auto_ran": 0, "waiting": 0}
     assert second["ok"] is False and "too often" in second["error"]
     assert one_more["ok"] is True  # 52 of 60 used: single reads still fit
     assert len(fake.calls) == 51  # the refused batch ran none of its reads

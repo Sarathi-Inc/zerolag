@@ -1,18 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   agentSays,
+  alwaysAllowBody,
   applyEdits,
   approvalIdFromResult,
   approveButton,
   canAlwaysAllow,
   decide,
+  defaultChoice,
   groupByAgent,
   isExpired,
   isOpen,
   isRunning,
   itemResult,
+  permissionText,
   previewRows,
   revokePermission,
+  runsText,
   secondaryText,
   selectionCount,
   type Approval,
@@ -94,12 +98,33 @@ describe("selection and approve button", () => {
     // an unselected payment needs no confirmation
     expect(approveButton(items, { p: false }, true).step).toBe("approve");
   });
-  it("offers always-allow only for agent writes and sends", () => {
-    expect(canAlwaysAllow({ agent_id: "p1" }, { risk: "send" })).toBe(true);
-    expect(canAlwaysAllow({ agent_id: "p1" }, { risk: "write" })).toBe(true);
-    expect(canAlwaysAllow({ agent_id: "p1" }, { risk: "delete" })).toBe(false);
-    expect(canAlwaysAllow({ agent_id: "p1" }, { risk: "pay" })).toBe(false);
-    expect(canAlwaysAllow({ agent_id: null }, { risk: "send" })).toBe(false);
+  it("offers always-allow only when the API gives rule options for an agent", () => {
+    const opts = [{ choice: "default" as const, sentence: "Always allow inserts into leads" }];
+    expect(canAlwaysAllow({ agent_id: "p1" }, { always_allow_options: opts })).toBe(true);
+    expect(canAlwaysAllow({ agent_id: "p1" }, { always_allow_options: [] })).toBe(false);
+    expect(canAlwaysAllow({ agent_id: "p1" }, {})).toBe(false);
+    expect(canAlwaysAllow({ agent_id: null }, { always_allow_options: opts })).toBe(false);
+  });
+  it("preselects the exact recipients and sends each ticked item's choice", () => {
+    const two = [
+      { choice: "exact" as const, sentence: "Always allow emails to a@acme.com" },
+      { choice: "domain" as const, sentence: "Always allow emails to anyone at acme.com" },
+    ];
+    expect(defaultChoice(two)).toBe("exact");
+    expect(defaultChoice([{ choice: "default", sentence: "x" }])).toBe("default");
+    expect(alwaysAllowBody(["i1", "i2", "i3"], { i1: true, i3: true }, { i1: "domain" })).toEqual([
+      { item_id: "i1", choice: "domain" },
+      { item_id: "i3", choice: "default" },
+    ]);
+  });
+  it("shows rules as their sentences, with how often they ran", () => {
+    const p = { id: "spr_1", app: "gmail", action: "GMAIL_SEND_EMAIL", created_at: null };
+    expect(permissionText({ ...p, sentence: "Emails to anyone at acme.com" })).toBe(
+      "Emails to anyone at acme.com",
+    );
+    expect(runsText(0)).toBe("");
+    expect(runsText(1)).toBe("Ran once this week");
+    expect(runsText(4)).toBe("Ran 4 times this week");
   });
 });
 
@@ -150,12 +175,16 @@ describe("client", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({ approve: true, selected: ["i1"], always_allow: ["i1"] });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
-    await revokePermission("p1", "gmail", "send_email");
+    const del = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", del);
+    await revokePermission("p1", "spr_1");
+    expect((del.mock.calls[0] as unknown as [string])[0]).toBe("/api/agents/p1/permissions/spr_1");
   });
 });
 
 describe("groupByAgent", () => {
   const perm = (agent_id: string, agent_name: string | null, action: string) => ({
+    id: `spr_${action}`,
     agent_id,
     agent_name,
     app: "gmail",

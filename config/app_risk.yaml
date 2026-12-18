@@ -63,3 +63,39 @@ overrides:
 # keeps the action's own risk (connections/sql_risk.py).
 sql_actions:
   SUPABASE_BETA_RUN_SQL_QUERY: query
+
+# Sends whose "always allow" is scoped to who they reach (connections/scopes.py): the args that
+# hold recipients, their kind (email or channel), and the words for the rule's sentence.
+recipients:
+  GMAIL_SEND_EMAIL: {kind: email, args: [recipient_email, cc, bcc, extra_recipients], noun: emails, to: to}
+  GMAIL_REPLY_TO_THREAD: {kind: email, args: [recipient_email, cc, bcc, extra_recipients], noun: emails, to: to}
+  SLACK_SEND_MESSAGE: {kind: channel, args: [channel], noun: messages, to: to channel}
+  SLACK_CHAT_POST_MESSAGE: {kind: channel, args: [channel], noun: messages, to: to channel}
+  GOOGLECALENDAR_CREATE_EVENT: {kind: email, args: [attendees], noun: events, to: with}
+  GOOGLECALENDAR_UPDATE_EVENT: {kind: email, args: [attendees], noun: events, to: with}
+
+# Sends whose recipients live elsewhere: the read that finds them, and whose rules they follow.
+# Composio has no "get draft" action, so the draft is found in a verbose list of drafts. When
+# no recipient can be found, the send asks.
+resolve_recipients:
+  GMAIL_SEND_DRAFT:
+    kind: email
+    read: GMAIL_LIST_DRAFTS
+    read_args: {verbose: true, max_results: 100}
+    id_arg: draft_id
+    rules_of: GMAIL_SEND_EMAIL
+
+# Sends whose recipients can't be told from their arguments: never always allowed.
+# Any send not listed in recipients or resolve_recipients is treated the same way.
+unscoped_sends:
+  - GOOGLECALENDAR_QUICK_ADD
+
+# The action to use instead, shown to agents by app_actions.
+prefer:
+  GOOGLECALENDAR_QUICK_ADD: GOOGLECALENDAR_CREATE_EVENT
+
+# Never offered as "anyone at <domain>": anyone can have an address there.
+free_mail_domains:
+  [gmail.com, googlemail.com, outlook.com, hotmail.com, live.com, msn.com, yahoo.com,
+   icloud.com, me.com, mac.com, aol.com, proton.me, protonmail.com, gmx.com, gmx.net,
+   zoho.com, yandex.com, mail.com, fastmail.com, hey.com]
