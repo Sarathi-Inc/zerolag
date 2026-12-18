@@ -15,12 +15,14 @@ from zerolag.builder.loop import ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
 from zerolag.connections.models import Connection
-from zerolag.evals.cases import EvalCase, SeedAgent
+from zerolag.evals.cases import EvalCase, SeedAgent, SeedSkill
 from zerolag.evals.scoring import Outcome
 from zerolag.generate.models import Build
 from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.metering import UsageEvent
 from zerolag.runtime.models import AgentRuntime
+from zerolag.skills import library
+from zerolag.skills.format import ParsedSkill
 
 DECLINE_MARKER = "I can't build that yet."
 # The builder's fixed failure sentences: the cap one carries the amount, so match its start.
@@ -138,6 +140,17 @@ async def _connect(app: FastAPI, user_id: str, apps: list[str]) -> None:
         await s.commit()
 
 
+async def _seed_skills(app: FastAPI, user_id: str, skills: list[SeedSkill]) -> None:
+    """The case's skills in the eval user's library, what list_skills reports."""
+    if not skills:
+        return
+    async with app.state.sessionmaker() as s:
+        for sk in skills:
+            parsed = ParsedSkill(name=sk.name, description=sk.description, body="Eval skill.")
+            await library.save(s, user_id, parsed, source="yours")
+        await s.commit()
+
+
 async def _seed_agents(app: FastAPI, user_id: str, agents: list[SeedAgent]) -> dict[str, str]:
     """The case's existing agents: a project with a plan, a ready build and (by default) a
     running deployment, which is what list_agents reports. Nothing calls them during a
@@ -175,6 +188,7 @@ async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
             r = await c.post("/api/auth/signup", json={"email": email, "password": PASSWORD})
             user_id = _ok(r)["id"]
             await _connect(app, user_id, case.connections)
+            await _seed_skills(app, user_id, case.skills)
             agent_names = await _seed_agents(app, user_id, case.agents)
 
             project = _ok(await c.post("/api/projects", json={"prompt": case.prompt}))

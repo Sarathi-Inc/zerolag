@@ -201,7 +201,7 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict
 
 # Builder tools whose results list the owner's whole account (all company knowledge, all
 # connected apps). On a collaborator's turn the model never sees an earlier turn's copy.
-_OWNER_LISTS = frozenset({"list_knowledge", "list_connections", "list_agents"})
+_OWNER_LISTS = frozenset({"list_knowledge", "list_connections", "list_agents", "list_skills"})
 LISTED_FOR_OWNER = "Listed earlier for the owner."
 
 
