@@ -46,7 +46,7 @@ from .tools import (
     browser_run_id,
     source_urls,
 )
-from .zltools import registry
+from .zltools import registry, skills_local
 
 PAST_LIMITS = frozenset({"finish", "write_note"})  # still run once a limit is reached
 MAX_CALLS_PER_TURN = 12  # tool calls run from one model turn (keeps step outputs small)
@@ -190,7 +190,10 @@ class Scope:
         notes = _as_dicts(await store.notes(task.id))
         turns = await store.exchanges(task.id, "turn", FULL_EXCHANGES)
         addendum, msgs = build_context(_task_text(task), plan, notes, turns)
-        return f"{_prompt(task).rstrip()}\n\n{addendum}{SYSTEM_SUFFIX}", msgs
+        return (
+            f"{_prompt(task).rstrip()}\n\n{addendum}{SYSTEM_SUFFIX}{current().tools.skills_text}",
+            msgs,
+        )
 
     async def finished(self, result: Any) -> None:
         await _end(self.task.id, "succeeded", result=result)
@@ -306,9 +309,14 @@ async def run_tool(scope: Scope, turn_id: int, key: str, index: int) -> dict[str
         if what := _marker(saved.messages):  # still waiting on it
             return {"ok": ok, "wait": what}
         return {"ok": ok}
-    out = await _call_tool(task, key, use, {t["name"] for t in _plan_tools(task)})
+    if name in skills_local.NAMES and (
+        await d.store.skill_calls(task.id, f"{scope.base}turn") >= skills_local.MAX_SKILL_CALLS
+    ):  # a run's skill calls: the research task's, or this batch item's
+        out = Outcome(ok=True, result={"text": skills_local.TOO_MANY}, called=False)
+    else:
+        out = await _call_tool(task, key, use, {t["name"] for t in _plan_tools(task)})
     content = json.dumps(out.result if out.ok else {"error": out.error}, ensure_ascii=False)
-    if len(content) > MAX_RESULT_CHARS:
+    if len(content) > MAX_RESULT_CHARS and name not in skills_local.NAMES:  # a skill's is whole
         content = content[:MAX_RESULT_CHARS] + TRUNCATED
     waiting = _waiting_on(str(use["name"]), out)
     await _exchange(task.id, key, use, out.ok, content, waiting=waiting)
@@ -595,7 +603,7 @@ def _plan_tools(task: Task) -> list[dict[str, Any]]:
         {"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
         for t in current_tools
         if t["name"] in allowed
-    ]
+    ] + current().tools.skill_specs  # the packed skills: always on, outside the plan's tools
 
 
 def _as_dicts(notes: list[TaskNote]) -> list[dict[str, Any]]:

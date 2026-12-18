@@ -92,6 +92,7 @@ async def agent(
     spec_changes=None,
     before_start=None,
     db="sqlite",
+    skills=None,
     **settings_kw,
 ):
     tools = copy.deepcopy(_c.TOOLS if tools is None else tools)
@@ -101,6 +102,7 @@ async def agent(
         {"prompt.md": _c.PROMPT},
         tmp_path / "pkg",
         tools=tools,
+        skills=skills,
     )
     main = _c.import_main(package)
     pkg = main.__name__.rpartition(".")[0]

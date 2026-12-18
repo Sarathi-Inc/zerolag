@@ -782,6 +782,19 @@ class TaskStore:
             ]
         return older + [m for _, m in newest]
 
+    async def skill_calls(self, task_id: str, prefix: str) -> int:
+        """How many `use_skill` / `skill_file` calls the tool exchanges saved under step keys
+        starting with `prefix` hold (a research task's, or one batch item's)."""
+        msgs = TaskTurn.messages
+        async with self.sessions() as s:
+            q = select(func.count()).where(
+                TaskTurn.task_id == task_id,
+                TaskTurn.step_key.like(prefix + "%"),
+                msgs["kind"].as_string() == "tool",
+                msgs[("tool_use", "name")].as_string().in_(("use_skill", "skill_file")),
+            )
+            return int((await s.execute(q)).scalar_one())
+
     async def set_plan(self, task_id: str, items: list[dict[str, Any]]) -> None:
         """Replace the plan: to-do items `{text, status}`."""
         async with self.sessions.begin() as s:

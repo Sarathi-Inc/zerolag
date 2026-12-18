@@ -41,6 +41,7 @@ SOURCES = {
     "search.py": "search.py",
     "registry.py": "registry.py",
     "knowledge_local.py": "knowledge_local.py",
+    "skills_local.py": "skills_local.py",
 }
 # Package-only files (no Zerolag original): the package marker and the Settings shim.
 LOCAL = {"__init__.py", "config.py"}
@@ -82,6 +83,7 @@ EXPECTED: dict[str, set[str]] = {
         "default_embedder", "search_snapshot", "pack_snapshot", "snapshot_dir",
         "_knowledge_search",
     },
+    "skills_local.py": {"specs", "section", "load", "_dir", "_block", "_listed", "_find", "use", "file"},
 }  # fmt: skip
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

@@ -17,7 +17,7 @@ from .model import Model, ModelError
 from .schema import check as check_schema
 from .settings import Settings
 from .store import UNEXPECTED, Run, Store, check_input, log_line, new_run_id
-from .tools import SYSTEM_SUFFIX, RunState, ToolAdapter, run_loop
+from .tools import RunState, ToolAdapter, run_loop, system_suffix
 
 log = logging.getLogger("agent.runs")
 
@@ -39,7 +39,7 @@ class Runner(Store):
         self.output_format = output.get("format", "text")
         self.output_schema = output.get("schema")
         json_part = self._json_instruction() if self.output_format == "json" else ""
-        tools_part = SYSTEM_SUFFIX if self.tools.specs else ""
+        tools_part = system_suffix(self.tools)
         self.system = settings.prompt + tools_part + json_part
 
     async def _delete_user_extra(self, session: AsyncSession, user_id: str) -> int:
