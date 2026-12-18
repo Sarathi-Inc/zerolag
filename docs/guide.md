@@ -720,7 +720,8 @@ employee; a token belongs to you.
   which continues on the same thread as a new task.
 - **Expiry and revoke:** an expired or revoked token is refused at once. Revoking cancels its
   tasks still waiting to start; tasks already running carry on.
-- **Limits:** 60 requests a minute and 20 new tasks an hour per token. Outside work has its own
+- **Limits:** 60 requests a minute and 20 new tasks an hour per token (a use token's calls to a
+  deployed agent have no minute limit: see Use tokens). Outside work has its own
   per-minute budget, separate from your own, so the two don't crowd each other out.
 - **Spend** counts toward the agents' share of your daily cap. Approval cards, Work and Delegate
   history say "From outside · <token name>".
@@ -844,14 +845,17 @@ curl -s http://localhost:8000/employees/<slug>/v1/tasks -H "Authorization: Beare
 
 - An agent deployed before use tokens existed answers "Redeploy this agent once so tokens can
   call it." Redeploy it once. Without `ZEROLAG_SECRET_KEY` set, tokens can't
-  call agents at all.
+  call agents at all, and asking for a use token is refused ("Use tokens need Zerolag's secret
+  key to be set.").
 - A token for another agent, or without `use`, gets "That token isn't valid." A use token can't
   build, deploy or read through `/v1`.
 - On an employee address a use token sees only its own tasks and can't set a `webhook_url`; poll
   the task or follow its events.
-- **Spend:** calls to a deployed agent count against your daily cap like calls with the agent's own
-  key, not against the token's cap. Employee tasks count against the token's cap and yours, like
-  any token's tasks.
+- **Spend and limits:** calls to a deployed agent behave like calls with the agent's own key: they
+  count against your daily cap (the owner's), not against the token's cap, and have no per-minute
+  limit (each is still in the token's log). Employee tasks count against the token's cap and
+  yours, and keep the token's limits (60 requests a minute, shared with its `/v1` and `/mcp`
+  calls), like any token's tasks.
 
 ### Connecting apps and autonomy from a token
 
@@ -863,9 +867,9 @@ the answer's `link` opens the Connections page, where you sign in to the app or 
 request then completes with that connection (`result.connection`: id, app, name). A connection
 never changes which apps an agent may use: that changes only through its plan, in a builder turn.
 
-Your own app's address must be public: Zerolag refuses private, local and odd-port addresses, and
-hosted Zerolag can't reach your private network. Give it a public HTTPS endpoint, or self-host
-Zerolag next to the app.
+Your own app's address must be public on every install, hosted or self-hosted: Zerolag refuses
+private, local and odd-port addresses, so it never reaches a private network. Give the app a public
+HTTPS endpoint.
 
 `PUT /v1/agents/{id}/autonomy` with `{"mode": "earned" | "suggest" | "off"}` sets how an agent
 improves. Suggest and off are direct; `earned` (letting it release by itself) is a request when
