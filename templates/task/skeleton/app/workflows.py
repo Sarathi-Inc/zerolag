@@ -44,6 +44,7 @@ from .tools import (
     Outcome,
     approval_id,
     browser_run_id,
+    neutralise,
     source_urls,
 )
 from .zltools import registry, skills_local
@@ -316,8 +317,10 @@ async def run_tool(scope: Scope, turn_id: int, key: str, index: int) -> dict[str
     else:
         out = await _call_tool(task, key, use, {t["name"] for t in _plan_tools(task)})
     content = json.dumps(out.result if out.ok else {"error": out.error}, ensure_ascii=False)
-    if len(content) > MAX_RESULT_CHARS and name not in skills_local.NAMES:  # a skill's is whole
-        content = content[:MAX_RESULT_CHARS] + TRUNCATED
+    if name not in skills_local.NAMES:  # a skill's is whole, and is the one with `<skill`
+        if len(content) > MAX_RESULT_CHARS:
+            content = content[:MAX_RESULT_CHARS] + TRUNCATED
+        content = neutralise(content)
     waiting = _waiting_on(str(use["name"]), out)
     await _exchange(task.id, key, use, out.ok, content, waiting=waiting)
     await add(scope, started, tool_calls=int(out.called), cost=out.cost_usd)
@@ -406,6 +409,7 @@ async def job_poll(
     content = json.dumps(result, ensure_ascii=False)
     if len(content) > MAX_RESULT_CHARS:
         content = content[:MAX_RESULT_CHARS] + TRUNCATED
+    content = neutralise(content)
     record = {k: v for k, v in saved.messages.items() if k != "wait"}
     record["content"] = content
     record["ok"] = result.get("status") == "done"

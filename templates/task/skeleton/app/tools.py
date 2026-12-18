@@ -444,12 +444,20 @@ async def _use(
         state.made += 1
     state.calls.append(_traced(block, out, int((time.monotonic() - started) * 1000)))
     content = json.dumps(out.result if out.ok else {"error": out.error}, ensure_ascii=False)
-    if len(content) > MAX_RESULT_CHARS and block["name"] not in SKILL_NAMES:  # a skill's is whole
-        content = content[:MAX_RESULT_CHARS] + TRUNCATED
+    if block["name"] not in SKILL_NAMES:  # a skill's is whole, and is the one with `<skill`
+        if len(content) > MAX_RESULT_CHARS:
+            content = content[:MAX_RESULT_CHARS] + TRUNCATED
+        content = neutralise(content)
     result: dict[str, Any] = {"type": "tool_result", "tool_use_id": block["id"], "content": content}
     if not out.ok:
         result["is_error"] = True
     return result
+
+
+def neutralise(content: str) -> str:
+    """A tool result's JSON with `<` escaped (a valid JSON escape), so data from the web, the
+    knowledge or an app can't pass for a `<skill>` block, which only a skill's own result is."""
+    return content.replace("<", "\\u003c")
 
 
 def approval_id(result: Any) -> str | None:

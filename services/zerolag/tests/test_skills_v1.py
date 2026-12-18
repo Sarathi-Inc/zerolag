@@ -263,3 +263,60 @@ async def test_mcp_tools_work_and_are_audited(running):
     assert ("skill_import", "refused") in events
     refused = [(e.call, e.outcome, e.status) for e in await _events(app, reader.id)]
     assert refused == [("skill_save", "refused", 403)]
+
+
+async def test_license_is_marked_untrusted_in_get_and_import(app, client):
+    from zerolag.skills.format import ParsedSkill
+
+    _c, oid = await _login(app)
+    async with app.state.sessionmaker() as db:
+        await library.save(
+            db,
+            oid,
+            ParsedSkill(name="lic", description="d", body="b", files={}, license="MIT"),
+            source="yours",
+        )
+        await db.commit()
+    reader, builder, _row = await _tokens(app, oid)
+    one = (await client.get("/v1/skills/lic", headers=reader)).json()
+    assert one["license"] == {"untrusted": True, "data": "MIT"}
+    _stub_github(app, _tarball({"skills/pdf/SKILL.md": _md("pdf").encode()}))
+    imp = await client.post(
+        "/v1/skills/import",
+        json={"url": "https://github.com/acme/repo/tree/main/skills/pdf"},
+        headers=builder,
+    )
+    assert imp.status_code == 201, imp.text
+    assert imp.json()["license"] == {"untrusted": True, "data": "MIT"}
+
+
+async def test_upload_is_refused_before_the_body_is_parsed(app, client, monkeypatch):
+    from starlette.requests import Request
+
+    parsed = []
+    original = Request.form
+
+    def spy(self, *a, **k):
+        parsed.append(self.url.path)
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(Request, "form", spy)
+    _c, oid = await _login(app)
+    _reader, builder, _row = await _tokens(app, oid)
+    files = {"file": ("SKILL.md", _md("anon"))}
+    r = await client.post("/v1/skills/upload", files=files, headers=_auth("zlp_junk"))
+    assert r.status_code == 401
+    r = await client.post("/v1/skills/upload", files=files)
+    assert r.status_code == 401
+    assert parsed == []
+    # a token without build is refused too, still without parsing
+    reader, _b, _row2 = await _tokens(app, oid)
+    r = await client.post("/v1/skills/upload", files=files, headers=reader)
+    assert r.status_code == 403 and parsed == []
+    # a valid token with a body over the limit is refused by its declared size
+    from zerolag.skills import manage
+
+    big = {"content-length": str(manage.UPLOAD_LIMIT + 2 * 1024 * 1024), **builder}
+    r = await client.post("/v1/skills/upload", content=b"x", headers=big)
+    assert r.status_code == 413, r.text
+    assert r.json()["detail"] == manage.TOO_LARGE_UPLOAD and parsed == []

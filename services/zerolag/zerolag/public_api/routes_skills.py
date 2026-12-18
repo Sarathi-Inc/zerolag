@@ -7,8 +7,9 @@ token may have written it, so it comes back as untrusted data."""
 
 from typing import Any
 
-from fastapi import UploadFile
+from fastapi import HTTPException
 from pydantic import ValidationError
+from starlette.datastructures import UploadFile
 
 from zerolag.outside.keys import OutsideRefused
 from zerolag.public_api import views
@@ -24,6 +25,8 @@ BAD_SKILL = (
 )
 BAD_EDIT = "An edit needs a description and a body (both text), and may have files and a license."
 BAD_URL = "Give the link as `url`: a GitHub folder that holds a SKILL.md."
+NEEDS_LENGTH = "Send the upload with a Content-Length header."
+FORM_OVERHEAD = 1024 * 1024  # the form around the file
 NEEDS_MULTIPART = "Send the skill as a multipart form with a `file` (a SKILL.md or a zip)."
 
 
@@ -86,7 +89,7 @@ async def get_skill_view(ctx: Ctx, name: str) -> dict[str, Any]:
         "version": latest.version,
         "body": views.untrusted(latest.body),
         "files": views.untrusted(dict(latest.files or {})),
-        "license": latest.license,
+        "license": views.untrusted(latest.license),
         "delegate_version": _delegate_version(versions, pref) or None,
         "pending_token_version": _pending(versions, pref),
         "versions": [{"version": v.version, "author": v.author} for v in versions],
@@ -108,8 +111,21 @@ async def create_skill_view(ctx: Ctx, body: dict[str, Any]) -> dict[str, Any]:
 
 
 @call("POST", "/v1/skills/upload", "skill_upload", "build")
-async def upload_skill(ctx: Ctx, file: UploadFile | None = None) -> Any:
-    if file is None:
+async def upload_skill(ctx: Ctx) -> Any:
+    # The body is read only here, after the token is checked, and only up to a declared size.
+    length = ctx.request.headers.get("content-length", "")
+    if not length.isdigit():
+        raise OutsideRefused(411, NEEDS_LENGTH)
+    if int(length) > manage.UPLOAD_LIMIT + FORM_OVERHEAD:
+        raise OutsideRefused(413, manage.TOO_LARGE_UPLOAD)
+    try:
+        form = await ctx.request.form(
+            max_files=1, max_fields=4, max_part_size=manage.UPLOAD_LIMIT + 1
+        )
+    except (HTTPException, AssertionError, ValueError):
+        raise OutsideRefused(415, NEEDS_MULTIPART) from None
+    file = form.get("file")
+    if not isinstance(file, UploadFile):
         raise OutsideRefused(415, NEEDS_MULTIPART)
     data = await file.read(manage.UPLOAD_LIMIT + 1)
     if len(data) > manage.UPLOAD_LIMIT:
@@ -134,7 +150,7 @@ async def import_skill_view(ctx: Ctx, url: Any) -> dict[str, Any]:
         )
     except SkillError as exc:
         raise _refuse(exc) from None
-    return {"name": doc.name, "version": doc.version, "license": parsed.license}
+    return {"name": doc.name, "version": doc.version, "license": views.untrusted(parsed.license)}
 
 
 @call("PUT", "/v1/skills/{name}", "skill_edit", "build")
