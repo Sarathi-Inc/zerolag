@@ -242,6 +242,7 @@ async def get_autonomy_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     view = await autonomy_routes._view(ctx.request, access.scope, project, plan)
     watch = view["watch"]
     return {
+        "mode": view["mode"],  # earned, suggest or off: what `PUT …/autonomy` takes
         # Earned autonomy reaches Automatic; Suggest and Off never act by themselves
         "level": "automatic"
         if view["mode"] == "earned" and view["standing"] == "automatic"

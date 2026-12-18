@@ -37,8 +37,11 @@ curl -s "$ZEROLAG_API/v1/me" "${H[@]}"
 ```
 
 `GET /v1/me` shows the token's permissions, reach, daily cap, what is left today,
-`confirm_risky` and expiry. Building needs `build`. If a call answers 403, the sentence names the
-permission it needs: tell the person; they change the token at {{studio}}/settings/personal-access.
+`confirm_risky` and expiry. Building needs `build`. The whole flow, from build to deploy to a use
+token for a backend, needs `build`, `deploy` and `admin` (for connections and autonomy); add `use`
+and `approve` only to try AI employee tasks and approvals. If a call answers 403, the sentence
+names the permission it needs: tell the person; they change the token at
+{{studio}}/settings/personal-access.
 
 MCP instead of curl: the server is `{{api_base}}/mcp` (streamable HTTP) with the header
 `Authorization: Bearer ${ZEROLAG_TOKEN}`. Its tools mirror the calls below (`start_agent`,
@@ -69,7 +72,8 @@ Over HTTP, `GET /v1/capabilities` gives the same as JSON. If the person asks for
   30 seconds for up to 10 minutes, or wait until they say they answered. Its `status`:
   `pending` (waiting), `approving`, `approved` (done; see `result`), `declined`, `expired` (after
   7 days), `stale` (the agent changed since: ask again) or `failed` (read `error`). Only the
-  person answers requests, in Zerolag. You can't, and must not try.
+  person answers requests, in Zerolag. You can't, and must not try. A use-token request is the
+  exception: read it only with the script in the zerolag-connect skill.
 - **429.** Wait the `Retry-After` seconds. A token starts at most 10 builder turns an hour.
 - **Errors** are `{"detail": "<plain sentence>"}`. Show the sentence to the person as it is.
 
@@ -82,9 +86,10 @@ One build at a time: finish or stop one agent before you start another.
    new:
 
 ```bash
-curl -s -X POST "$ZEROLAG_API/v1/agents" "${H[@]}" -H 'Idempotency-Key: refund-helper-1' \
-  -d '{"message": "An agent that answers refund questions from our returns policy"}'
+resp=$(curl -s -X POST "$ZEROLAG_API/v1/agents" "${H[@]}" -H 'Idempotency-Key: refund-helper-1' \
+  -d '{"message": "An agent that answers refund questions from our returns policy"}')
 # 202: {"agent": {"id": "prj_…"}, "turn": {"id": "…", "status": "queued", …}}
+AGENT=$(jq -r .agent.id <<<"$resp"); TURN=$(jq -r .turn.id <<<"$resp")
 ```
 
 3. Poll the turn: `GET /v1/agents/$AGENT/turns/$TURN`. A turn is `queued`, `running`, then
@@ -94,8 +99,8 @@ curl -s -X POST "$ZEROLAG_API/v1/agents" "${H[@]}" -H 'Idempotency-Key: refund-h
 4. If there is a `question`, ask the person, then send their answer as the next message:
 
 ```bash
-curl -s -X POST "$ZEROLAG_API/v1/agents/$AGENT/messages" "${H[@]}" \
-  -d '{"message": "Only for orders from the last 30 days"}'      # 202 with a new turn
+TURN=$(curl -s -X POST "$ZEROLAG_API/v1/agents/$AGENT/messages" "${H[@]}" \
+  -d '{"message": "Only for orders from the last 30 days"}' | jq -r .id)   # 202: the new turn
 ```
 
    The builder works on one turn per agent at a time: "The builder is busy with this agent."
@@ -109,9 +114,10 @@ curl -s -X POST "$ZEROLAG_API/v1/agents/$AGENT/messages" "${H[@]}" \
 curl -s -X POST "$ZEROLAG_API/v1/agents/$AGENT/plan/approve" "${H[@]}" -d '{"model_tier": "standard"}'
 ```
 
-   `model_tier` is optional: `small` or `standard`. An AI employee's plan goes live at once,
-   and a plan that adds a send, change, delete or pay action, connected-app tools or the browser,
-   becomes a request (see above) while confirmations are on.
+   `model_tier` is optional: `small` or `standard`. With confirmations on, approving an AI
+   employee's plan is always a request (it goes live at once), and so is approving any plan
+   that adds a send, change, delete or pay action, connected-app tools or the browser. Handle
+   it as above.
 7. Follow the build with `GET /v1/agents/$AGENT`: `status` goes `building`, then `ready` or
    `build_failed` (`build.error` says why). Builds take a few minutes. An AI employee has no
    build: approving its plan turns it on.
@@ -145,20 +151,21 @@ Tests, previews and feedback never need a request: nothing live changes.
 - Change an agent: send the builder a message, as above, show the new plan, and approve only
   after the person's yes.
 - Improve from feedback: `POST /v1/agents/$AGENT/improvements` (202 with an id), then poll
-  `GET /v1/agents/$AGENT/improvements/latest` until `status` is `review` (or `failed`). Show the
-  person its `summary`. Then, as they choose,
+  `GET /v1/agents/$AGENT/improvements/latest` until `status` is no longer `running`: `review`
+  (it waits for a decision), or `failed`, `approved` or `discarded` (nothing more to do). For
+  `review`, show the person its `summary`. Then, as they choose,
   `POST /v1/agents/$AGENT/improvements/$IMPROVEMENT/keep` (send `{"accept_warnings": true}` only
   if they accepted the warnings the refusal listed) or
   `POST /v1/agents/$AGENT/improvements/$IMPROVEMENT/discard` (optional `{"reason": "…"}`).
-- Versions: `GET /v1/agents/$AGENT/versions`. Go back with
+- Versions: `GET /v1/agents/$AGENT/versions`. Ask the person first, then go back with
   `POST /v1/agents/$AGENT/versions/revert` and `{"version": 3}`.
 - Keep and revert become requests when they would change a live AI employee or redeploy a
   running agent.
 
 ## Teams and hand-offs
 
-An AI employee can ask the person's other agents for help. Its "Can ask" list is set with
-`PUT /v1/agents/$AGENT/can-ask` and `{"member_ids": ["prj_…"]}` (a request when the employee is
+An AI employee can ask the person's other agents for help. Ask the person first, then set its
+"Can ask" list with `PUT /v1/agents/$AGENT/can-ask` and `{"member_ids": ["prj_…"]}` (a request when the employee is
 active). For a team, ask the builder in plain words ("a lead that hands invoices to my billing
 agent"); the lead's plan names its members, reusing agents the token reaches and drafting the
 missing ones, and approving the lead approves its drafted members too. The token sees and
@@ -177,6 +184,6 @@ Go through this list with the person and say what you found:
 - **Spending cap:** the token's daily cap and what is left today.
 - **Confirmations:** "Confirm risky actions" is still on.
 - **Apps and actions:** each agent's apps and the actions it may take, from its plan.
-- **Autonomy:** each agent's improvement mode (`GET /v1/agents/$AGENT/autonomy`).
+- **Autonomy:** each agent's `mode` and `level` (`GET /v1/agents/$AGENT/autonomy`).
 - **Connections:** the apps it uses are connected (`GET /v1/connections`).
 - **Deploy state:** what is live, what is a draft (`GET /v1/agents/$AGENT/deployment`).

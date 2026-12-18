@@ -177,8 +177,13 @@ async def test_get_improvement(app, client):
 async def test_get_autonomy(app, client):
     _oid, pid, h = await _setup(app)
     body = (await client.get(f"/v1/agents/{pid}/autonomy", headers=h)).json()
-    assert set(body) == {"level", "available", "watch"}
-    assert (body["level"], body["available"], body["watch"]) == ("suggest", True, None)
+    assert set(body) == {"mode", "level", "available", "watch"}
+    assert (body["mode"], body["level"], body["available"], body["watch"]) == (
+        "earned",  # a new agent earns its autonomy, asking before each release until Automatic
+        "suggest",
+        True,
+        None,
+    )
 
 
 CALLS = [
@@ -320,4 +325,4 @@ async def test_autonomy_automatic(app, client):
         s.add(AgentAutonomy(project_id=pid, owner_id=oid, mode="earned", standing="automatic"))
         await s.commit()
     body = (await client.get(f"/v1/agents/{pid}/autonomy", headers=h)).json()
-    assert body["level"] == "automatic"
+    assert (body["mode"], body["level"]) == ("earned", "automatic")
