@@ -213,35 +213,41 @@ async def is_outside_delegate(db: AsyncSession, token_id: str | None) -> bool:
     return purpose == OUTSIDE_DELEGATE
 
 
-async def _is_token_task_job(db: AsyncSession, token_id: str | None) -> bool:
-    """True if `token_id` is the model token of a job that runs a personal token's task."""
+async def _personal_token_of(db: AsyncSession, token_id: str | None) -> str | None:
+    """The personal token a job's model token serves (its task's), if any. Every model token a
+    job is issued, the reissued ones included, carries it."""
     if token_id is None:
-        return False
-    return bool(await db.scalar(select(_token_task_job(token_id))))
+        return None
+    return await db.scalar(select(ModelToken.personal_token_id).where(ModelToken.id == token_id))
 
 
-def _token_task_job(token_id: Any) -> Any:
-    """A job serving a personal token's task (the job holds the token from its start, before
-    the task records the job) runs on the model token `token_id`."""
-    from zerolag.assistant.models import AssistantJob
-
-    return exists().where(
-        AssistantJob.token_id == token_id, AssistantJob.personal_token_id.is_not(None)
+def _card_of_personal_token(personal_token_id: Any = None) -> Any:
+    """The card was asked on a model token serving a personal token's task (that one token's
+    when `personal_token_id` is given)."""
+    served = (
+        ModelToken.personal_token_id.is_not(None)
+        if personal_token_id is None
+        else ModelToken.personal_token_id == personal_token_id
     )
+    return exists().where(ModelToken.id == Approval.token_id, served)
 
 
 async def _same_caller(db: AsyncSession, token_id: str | None) -> Any:
     """Which pending cards a new request may share. Every Delegate job has the Assistant's
     agent id, so a Delegate outside job's card is its token's alone: it shares only its own
     token's cards, and no other request is merged onto one. A personal token's task's card is
-    its job's alone the same way: its app may answer it (`token_decide`), so no routine's or
-    other caller's ask may join it, and it joins none."""
-    if await is_outside_delegate(db, token_id) or await _is_token_task_job(db, token_id):
+    that personal token's alone the same way (the caller narrows it to one agent): its app may
+    answer it (`token_decide`), so no routine's or other caller's ask may join it, and it joins
+    none. It is keyed on the model token rows, so a job whose model token was reissued still
+    finds its own card."""
+    if await is_outside_delegate(db, token_id):
         return Approval.token_id == token_id
+    if (personal := await _personal_token_of(db, token_id)) is not None:
+        return _card_of_personal_token(personal)
     outside_card = exists().where(
         ModelToken.id == Approval.token_id, ModelToken.purpose == OUTSIDE_DELEGATE
     )
-    return ~outside_card & ~_token_task_job(Approval.token_id)
+    return ~outside_card & ~_card_of_personal_token()
 
 
 async def _handoff_of(db: AsyncSession, owner_id: str, token_id: str | None) -> str | None:

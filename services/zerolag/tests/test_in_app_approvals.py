@@ -20,6 +20,7 @@ from test_outside_keys import _signed_in, _user_id
 from test_outside_routes import _auth
 from test_outside_tasks import _task, _until, running_app, settings
 
+from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantStep
 from zerolag.autonomy import collect
 from zerolag.connections import approvals as svc
@@ -28,6 +29,7 @@ from zerolag.connections.models import Approval, ApprovalItem
 from zerolag.outside import intake, keys, tokens
 from zerolag.outside import tasks as ot
 from zerolag.outside.models import PersonalToken, TokenEvent
+from zerolag.proxy.tokens import ModelToken, issue_token
 
 OWNER = "owner@example.com"
 SENDS = {"app": "gmail", "action": SEND, "args": {"to": "asha@client.com", "body": "Overdue."}}
@@ -454,5 +456,21 @@ async def test_a_token_tasks_card_is_never_shared_with_another_ask(running_app, 
         assert other != card["id"]
         assert await ask("ptk_routine_model_token") == other  # others still share theirs
         assert await ask(job.token_id) == card["id"]
+        # The runtime replaces the job's model token (a restart, or every 50 minutes): the job
+        # still finds its own card, and a routine's ask still doesn't join it.
+        jobs._rt.tokens.pop(job.id, None)
+        await jobs._identity(app, job.id)
+        async with app.state.sessionmaker() as db:
+            reissued = await db.get(AssistantJob, job.id)
+            new_token = await db.get(ModelToken, reissued.token_id)
+        assert new_token.id != job.token_id and new_token.personal_token_id == token.id
+        assert await ask(new_token.id) == card["id"]
+        assert await ask(None) == other  # an ask with no model token is not the token's
+        async with app.state.sessionmaker() as db:
+            _plain, routine = await issue_token(
+                db, owner, "employee", "Employee job", agent_id=employee.project_id
+            )
+            await db.commit()
+        assert await ask(routine.id) == other
     finally:
         await c.aclose()
