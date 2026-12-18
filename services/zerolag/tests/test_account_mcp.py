@@ -57,7 +57,10 @@ BUILD_TOOLS = [
     *["start_improvement", "keep_improvement", "discard_improvement", "revert_version"],
     "set_can_ask",
 ]
-DEPLOY_TOOLS = ["deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"]
+DEPLOY_TOOLS = [
+    *["deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"],
+    "request_use_token",
+]
 ANY_TOOLS = ["whoami", "list_requests", "get_request"]  # every live token
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]
 USE_TOOLS = [*EMPLOYEE_TOOLS, *ANY_TOOLS]  # `use` alone doesn't imply `read`

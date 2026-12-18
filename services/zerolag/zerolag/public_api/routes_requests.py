@@ -1,6 +1,6 @@
 """`/v1` calls a token makes about its own confirmation requests: list them and read one.
 Any live token may; it sees only its own. Answering one is the owner's, in Zerolag: no `/v1`
-call decides a request."""
+call decides a request. Reading one that holds a secret (a use token) shows it this once."""
 
 from typing import Any
 
@@ -46,4 +46,8 @@ async def get_request_view(ctx: Ctx, request_id: str) -> dict[str, Any]:
         raise OutsideRefused(404, requests.NOT_FOUND)
     await ctx.db.refresh(r)  # after the expiry update
     setattr(ctx.request.state, STATE_PROJECT, r.project_id)
-    return await requests.view(ctx.db, r)
+    secret = await requests.take_secret(ctx.db, r, ctx.request.app.state.settings)
+    shown = await requests.view(ctx.db, r)
+    if secret is not None:  # shown this once: the call's commit records that before it answers
+        shown["result"] = secret
+    return shown

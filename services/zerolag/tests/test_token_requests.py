@@ -260,7 +260,9 @@ async def test_a_token_cant_decide(app, client, rec):
         f"/v1/requests/{rid}/decision", json={"approve": True}, headers=_auth(plain)
     )
     assert r.status_code == 404
-    assert not [k for k in core.CALLS if k[0] != "GET" and "request" in k[1]]
+    # (asking for a use token, `POST …/tokens/requests`, makes a request; it answers none)
+    assert not [k for k in core.CALLS if k[0] != "GET" and k[1].startswith("/v1/requests")]
+    assert not [k for k in core.CALLS if "decision" in k[1]]
     assert not [t for t in account_mcp.TOOL_PERMISSIONS if "decide" in t or "answer" in t]
     # the owner route refuses a bearer, even beside a session
     for headers in (_auth(plain), {"x-api-key": "zle_x"}):

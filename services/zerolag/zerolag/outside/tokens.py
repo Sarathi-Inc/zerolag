@@ -38,6 +38,7 @@ BAD_EXPIRY = "Choose an expiry in the future, at most a year away."
 TOO_MANY_AGENTS = "A token can reach at most 200 agents by name. Choose all instead."
 BAD_CAP = "Choose a daily spending cap from $0.50 up to your own daily cap."
 BAD_NAME = "Give the token a name of 1 to 60 characters on one line."
+REQUESTER_GONE = "The token that asked for this one was revoked."
 
 
 def clean_name(name: str) -> str:
@@ -112,10 +113,49 @@ async def create(
     return token, plaintext
 
 
+async def create_use_token(
+    db: AsyncSession,
+    owner_id: str,
+    *,
+    project_id: str,
+    name: str,
+    daily_cap_usd: Decimal,
+    expires_at: datetime,
+    requested_by_id: str,
+    approve: bool = False,
+    settings: Settings | None = None,
+) -> tuple[PersonalToken, str]:
+    """A use token for a backend (`use`, plus `approve` when asked; the one agent), made when
+    the owner approves `requested_by_id`'s request, and its plaintext. Its cap is at most the
+    asking token's; its expiry at most a year away (as every token's). Revoking the asking
+    token later leaves this one live."""
+    requester = await db.get(PersonalToken, requested_by_id)
+    if requester is None or requester.owner_id != owner_id or requester.revoked_at is not None:
+        raise OutsideRefused(409, REQUESTER_GONE)
+    if Decimal(daily_cap_usd) > requester.daily_cap_usd:
+        raise OutsideRefused(422, BAD_CAP)
+    token, plaintext = await create(
+        db,
+        owner_id,
+        name=name,
+        permissions=["use", "approve"] if approve else ["use"],
+        all_agents=False,
+        project_ids=[project_id],
+        daily_cap_usd=daily_cap_usd,
+        confirm_risky=True,
+        expires_at=expires_at,
+        settings=settings,
+    )
+    token.requested_by_id = requester.id
+    await db.flush()
+    return token, plaintext
+
+
 async def revoke(db: AsyncSession, settings: Any, owner_id: str, token_id: str) -> None:
     """Revoke a token: its queued tasks end `cancelled` (no webhook), its pending
     confirmation requests `declined` and its queued builder turns `failed`, all in the
-    caller's transaction. Tasks and turns already running carry on. The token's row is
+    caller's transaction. Tasks and turns already running carry on, and use tokens it asked
+    for stay live (they may serve a backend). The token's row is
     locked first: a request or a turn being made meanwhile (`still_live`) waits, then is
     refused."""
     from zerolag.builder import turns  # lazy: import cycles

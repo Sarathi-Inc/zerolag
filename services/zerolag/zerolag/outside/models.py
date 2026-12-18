@@ -61,7 +61,8 @@ class EmployeeKey(Base):
 class PersonalToken(Base):
     """The owner's own token (`zlp_…`) for Zerolag's MCP server: shown once, stored hashed,
     always expiring. It holds `permissions` over the owner's own agents (all, or the chosen
-    `project_ids`), and may spend up to `daily_cap_usd` a day."""
+    `project_ids`), and may spend up to `daily_cap_usd` a day. A use token (`use`, one agent)
+    made for a backend names the token that asked for it (`requested_by_id`)."""
 
     __tablename__ = "personal_tokens"
     __table_args__ = (Index("ix_personal_tokens_owner_id", "owner_id"),)
@@ -79,6 +80,10 @@ class PersonalToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # a use token: the token that asked for it (revoking that one leaves this one live)
+    requested_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("personal_tokens.id", ondelete="SET NULL"), default=None
+    )
 
 
 class TokenEvent(Base):

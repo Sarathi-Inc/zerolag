@@ -8,8 +8,14 @@ the deploy history, as the Studio's own button). With it off they run at once an
 the token's ("token" in the deploy history). Pausing and resuming are always direct.
 
 A deploy never rotates the agent's key and no answer, request or result ever holds one (nor a
-long-running agent's webhook secret): both stay with the owner in the Studio."""
+long-running agent's webhook secret): both stay with the owner in the Studio.
 
+A token with `deploy` may also ask for a use token for one agent, for a backend: always a
+request. Once the owner approves, the new token's plaintext is kept sealed in the request's
+result and shown once, to the asking token only (`GET /v1/requests/{id}`)."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import docker.errors
@@ -18,13 +24,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
+from zerolag.assistant.runtime import seal
 from zerolag.builder.models import Project
 from zerolag.employees import routes as employee_routes
 from zerolag.employees.models import Employee
 from zerolag.handoffs import members
+from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.public_api import requests
-from zerolag.public_api.body import created
+from zerolag.public_api.body import created, json_body
 from zerolag.public_api.core import Ctx, Requested, agent, call
 from zerolag.runtime import deploy
 from zerolag.runtime.models import AgentRuntime
@@ -39,6 +47,15 @@ NOT_AN_EMPLOYEE = "Only an AI employee can be paused or resumed."
 ALWAYS_ON = "An AI employee is always on: pause or resume it instead."
 NOT_DEPLOYED = "This agent isn't deployed."
 OFFLINE = ("none", "stopped")  # deployed statuses with nothing to take offline
+USE_TOKEN = "request_use_token"
+USE_TOKEN_DAYS = (30, 90, 365)
+USE_TOKEN_DEFAULT_DAYS = 90
+BAD_USE_TOKEN = (
+    'Send {"name": …} and optionally "expires_in_days", "daily_cap_usd" and "approve" '
+    "(true or false)."
+)
+BAD_USE_EXPIRY = "Choose 30, 90 or 365 days for the token to expire."
+BAD_USE_CAP = "Choose a daily spending cap from $0.50 up to this token's own cap."
 
 
 async def _employee(db: AsyncSession, project_id: str) -> Employee | None:
@@ -238,5 +255,102 @@ async def resume_employee_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return await _set_status(ctx, project_id, "active")
 
 
+# --- use tokens for backends -------------------------------------------------------------
+
+
+def _expires_in(days: Any) -> int:
+    if days is None:
+        return USE_TOKEN_DEFAULT_DAYS
+    if isinstance(days, bool) or days not in USE_TOKEN_DAYS:
+        raise OutsideRefused(422, BAD_USE_EXPIRY)
+    return int(days)
+
+
+def _use_cap(cap: Any, most: Decimal) -> Decimal:
+    """The asked cap (the asking token's own when none), from $0.50 up to `most`."""
+    if cap is None:
+        return most
+    if isinstance(cap, bool) or not isinstance(cap, int | float | str):
+        raise OutsideRefused(422, BAD_USE_CAP)
+    try:
+        amount = Decimal(str(cap))
+    except InvalidOperation:
+        raise OutsideRefused(422, BAD_USE_CAP) from None
+    if not amount.is_finite() or amount < tokens.MIN_CAP or amount > most:
+        raise OutsideRefused(422, BAD_USE_CAP)
+    return amount.quantize(Decimal("0.01"))
+
+
+@call("POST", "/v1/agents/{project_id}/tokens/requests", USE_TOKEN, "deploy")
+async def request_use_token(ctx: Ctx, project_id: str) -> Any:
+    body = await json_body(ctx.request, BAD_USE_TOKEN)
+    return await request_use_token_view(
+        ctx,
+        project_id,
+        body.get("name"),
+        body.get("expires_in_days"),
+        body.get("daily_cap_usd"),
+        body.get("approve", False),
+    )
+
+
+async def request_use_token_view(
+    ctx: Ctx,
+    project_id: str,
+    name: Any,
+    expires_in_days: Any = None,
+    daily_cap_usd: Any = None,
+    approve: Any = False,
+) -> dict[str, Any]:
+    """Always a request (even with the token's confirmations off): the owner approves a new
+    token. Its plaintext is never in this answer."""
+    if not isinstance(name, str):
+        raise OutsideRefused(422, tokens.BAD_NAME)
+    if not isinstance(approve, bool):
+        raise OutsideRefused(422, BAD_USE_TOKEN)
+    cleaned = tokens.clean_name(name)
+    days = _expires_in(expires_in_days)
+    cap = _use_cap(daily_cap_usd, ctx.token.daily_cap_usd)
+    access = await agent(ctx, project_id)
+    project, db = access.project, ctx.db
+    agent_name = await members.name_of(db, ctx.owner.id, project.id)
+    what = "use and approve for" if approve else "use"
+    summary = f"A token for {cleaned} to {what} {agent_name}"
+    pin = {"requested_by": ctx.token.id}  # the asking token, never from the body
+    payload = {
+        "name": cleaned,
+        "expires_in_days": days,
+        "daily_cap_usd": str(cap),
+        "approve": approve,
+    }
+    raise Requested(await requests.create(db, ctx.token, USE_TOKEN, project, summary, pin, payload))
+
+
+async def _use_token_stale(db: AsyncSession, project: Project, pin: dict, payload: dict) -> bool:
+    return False  # it makes a new token: nothing about the agent can move on
+
+
+async def _make_use_token(
+    app: FastAPI, owner: User, project: Project, pin: dict, payload: dict
+) -> dict[str, Any]:
+    """The new token, committed; its plaintext only sealed in the request's result."""
+    settings = app.state.settings
+    async with app.state.sessionmaker() as db:
+        _token, plaintext = await tokens.create_use_token(
+            db,
+            owner.id,
+            project_id=project.id,
+            name=payload["name"],
+            daily_cap_usd=Decimal(payload["daily_cap_usd"]),
+            expires_at=datetime.now(UTC) + timedelta(days=int(payload["expires_in_days"])),
+            requested_by_id=pin["requested_by"],
+            approve=payload.get("approve") is True,
+            settings=settings,
+        )
+        await db.commit()
+    return {requests.SECRET: seal(plaintext, settings)}
+
+
 requests.register(DEPLOY, _deploy_as_owner, _deploy_stale)
+requests.register(USE_TOKEN, _make_use_token, _use_token_stale)
 requests.register(UNDEPLOY, _undeploy_as_owner, _undeploy_stale)

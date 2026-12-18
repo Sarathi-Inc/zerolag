@@ -16,6 +16,10 @@ runs outside any lock and the request ends `approved` or `failed`. A second answ
 
 A pending request expires after 7 days. Both are checked whenever requests are read or
 decided.
+
+A result may hold a secret (a use token's plaintext, sealed, as `{"token": …}`): every view
+shows only `{"token_shown": false}`; `take_secret` hands it to the requesting token once and
+leaves `{"token_shown": true}`.
 """
 
 import logging
@@ -119,6 +123,39 @@ def _iso(dt: datetime | None) -> str | None:
     return None if dt is None else dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+SECRET = "token"  # a result's sealed secret
+SHOWN = {"token_shown": True}
+
+
+def _shown_result(result: dict | None) -> dict | None:
+    """A result as any view shows it: a secret not yet taken is only said to be there."""
+    if isinstance(result, dict) and SECRET in result:
+        return {"token_shown": False}
+    return result
+
+
+async def take_secret(db: AsyncSession, r: TokenRequest, settings: Any) -> dict | None:
+    """The request's secret as `{"token": plaintext}`, once: the row is locked and its result
+    becomes `{"token_shown": true}` in the caller's transaction (commit it before answering).
+    None when it holds none (or it was taken already). Only the requesting token's own read
+    calls this."""
+    from zerolag.assistant.runtime import unseal  # lazy: keeps this module light
+
+    locked = await db.scalar(
+        select(TokenRequest)
+        .where(TokenRequest.id == r.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    result = locked.result_json if locked is not None else None
+    if locked is None or not isinstance(result, dict) or SECRET not in result:
+        return None
+    plaintext = unseal(result[SECRET], settings)
+    locked.result_json = dict(SHOWN)
+    await db.flush()
+    return {SECRET: plaintext}
+
+
 def request_view(r: TokenRequest, name: str | None = None) -> dict[str, Any]:
     """The request as the token and the owner see it; `name` is the agent's shown name."""
     return {
@@ -129,7 +166,7 @@ def request_view(r: TokenRequest, name: str | None = None) -> dict[str, Any]:
         "status": r.status,
         "created_at": _iso(r.created_at),
         "decided_at": _iso(r.decided_at),
-        "result": r.result_json,
+        "result": _shown_result(r.result_json),
         "error": r.error,
     }
 

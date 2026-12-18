@@ -118,7 +118,14 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
         "build",
     ),
     **dict.fromkeys(
-        ("deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"), "deploy"
+        (
+            "deploy_agent",
+            "undeploy_agent",
+            "pause_employee",
+            "resume_employee",
+            "request_use_token",
+        ),
+        "deploy",
     ),
     "whoami": ANY,
     "list_requests": ANY,
@@ -761,6 +768,28 @@ def _deploy_tools(server: MCPServer, app: FastAPI) -> None:
     @server.tool(description="Resume a paused AI employee. " + AGENT_ID)
     async def resume_employee(agent_id: str) -> dict[str, Any]:
         return await _view(app, "resume_employee", v1_deploy.resume_employee_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Ask for a use token for this one agent, for a backend integration named `name` "
+            "(such as \"Billing backend\"): always a request the owner answers in Zerolag. "
+            "`expires_in_days` is 30, 90 (default) or 365; `daily_cap_usd` at most this "
+            "token's own cap (default); `approve` also lets it answer the agent's approvals. "
+            "Once approved, get_request shows the token once and never again: write it "
+            "straight into the integration's secret store, never print or commit it. "
+            + AGENT_ID
+        )
+    )  # fmt: skip
+    async def request_use_token(
+        agent_id: str,
+        name: str,
+        expires_in_days: int | None = None,
+        daily_cap_usd: float | None = None,
+        approve: bool = False,
+    ) -> dict[str, Any]:
+        view = v1_deploy.request_use_token_view
+        args = (agent_id, name, expires_in_days, daily_cap_usd, approve)
+        return await _view(app, "request_use_token", view, *args)
 
 
 def route(server: MCPServer) -> Route:
