@@ -264,7 +264,7 @@ class _Plan:
 
 def _sealed(key: str, settings: Any) -> str | None:
     """The key sealed for the proxy; None when Zerolag has no ZEROLAG_SECRET_KEY (the agent
-    deploys as before, and use tokens can't call it)."""
+    deploys as before; use tokens are refused with the proxy's secret-key sentence)."""
     try:
         return seal(key, settings)
     except ConnectionsError:

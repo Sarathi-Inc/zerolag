@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import httpx
 from sqlalchemy import select, update
-from test_agent_proxy import Agent
+from test_agent_proxy import Agent, agent
 from test_assistant_brain import Script
 from test_employees import _employee
 from test_memory_jobs import FINAL, _owner
@@ -40,6 +40,7 @@ SLUG = "refund-helper"
 RUNS = f"/agents/{SLUG}/v1/runs"
 BAD_TOKEN = {"detail": "That token isn't valid."}
 REDEPLOY = {"detail": "Redeploy this agent once so tokens can call it."}
+NO_SECRET_KEY = {"detail": "Tokens can't call agents until Zerolag has a secret key set."}
 NOT_FOUND = {"detail": "That AI employee wasn't found."}
 
 
@@ -395,5 +396,28 @@ async def test_without_a_secret_key_agents_deploy_and_tokens_are_refused(
     async with public_client(app) as pub:
         assert (await _run(pub, out["apiKey"])).status_code == 200
         r = await _run(pub, plaintext)
-        assert r.status_code == 409 and r.json() == REDEPLOY
+        assert r.status_code == 503 and r.json() == NO_SECRET_KEY
     await c.aclose()
+
+
+async def test_only_a_credential_starting_zlp_is_taken_for_a_token(app, agent):
+    """An agent key that merely holds "zlp_" goes on to the agent untouched; a token in any
+    shape other than one `Bearer zlp_…` is refused and never passed on."""
+    async with public_client(app) as pub:
+        for value in ("Bearer zla_abczlp_def", "Bearer zlp", "Basic zla_zlp_"):
+            r = await pub.get("/agents/echo/v1/runs", headers={"Authorization": value})
+            assert r.status_code == 200, (value, r.text)
+        assert [req.headers["authorization"] for req in agent.seen] == [
+            "Bearer zla_abczlp_def",
+            "Bearer zlp",
+            "Basic zla_zlp_",
+        ]
+        for headers in (
+            {"Authorization": "zlp_bare"},
+            {"Authorization": "Token zlp_x"},
+            {"Authorization": "bearer  zlp_x"},  # lower case, extra space: still a token
+            [("Authorization", "Bearer zla_x"), ("Authorization", "Bearer zlp_x")],
+        ):
+            r = await pub.get("/agents/echo/v1/runs", headers=headers)
+            assert r.status_code == 401 and r.json() == BAD_TOKEN, headers
+    assert len(agent.seen) == 3

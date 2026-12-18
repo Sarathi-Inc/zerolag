@@ -64,8 +64,8 @@ STATE_KEY = "outside_caller"  # scope["state"][STATE_KEY] holds the same caller
 
 
 def caller() -> Caller:
-    """The key (or use token) calling an employee's address right now. Raises LookupError outside a key-guarded call (a token's
-    call included)."""
+    """The key (or use token) calling an employee's address right now. Raises LookupError
+    outside a key-guarded call (a `/mcp` token's call included)."""
     found = CALLER.get()
     if isinstance(found, Caller):
         return found

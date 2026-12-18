@@ -6,7 +6,8 @@ agent), or the owner's use token.
   and reaches this agent (its owner's own) is swapped for the agent's own key (kept sealed,
   `AgentRuntime.agent_key_sealed`) before the request goes on; the token's minute limit applies
   and each call is in its audit log (`use_agent`). Any other `zlp_` is refused (401) with the
-  tokens' sentence; a deployment made before keys were sealed answers 409 until redeployed.
+  tokens' sentence; a deployment made before keys were sealed answers 409 until redeployed,
+  and without ZEROLAG_SECRET_KEY tokens can't call agents at all (503).
 
 - Requests: only an allowlist of headers is forwarded (never Zerolag's cookies); the
   upstream URL is the slug's own container plus a checked path; bodies are capped at 1 MB
@@ -67,6 +68,7 @@ SLOW_BODY_MESSAGE = "The request body took too long to arrive."
 TIMEOUT_MESSAGE = "The agent didn't answer in time."
 BUSY_MESSAGE = "This agent is busy — try again shortly."
 REDEPLOY_MESSAGE = "Redeploy this agent once so tokens can call it."
+NO_SECRET_KEY_MESSAGE = "Tokens can't call agents until Zerolag has a secret key set."
 USE_CALL = "use_agent"  # a use token's call, in its audit log
 
 FORWARD_REQUEST = (
@@ -365,6 +367,12 @@ async def _deployed(request: Request, slug: str) -> _Deployed | None:
     return _Deployed(container, project_id, owner_id, key_hash, key_sealed)
 
 
+def _credential(value: str) -> str:
+    """The credential part of an Authorization value (after its scheme, if it has one)."""
+    scheme, _, rest = value.strip().partition(" ")
+    return rest.strip() if rest.strip() else scheme
+
+
 def _bearer(request: Request) -> str | None:
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
     return value.strip() if scheme.lower() == "bearer" and value.strip() else None
@@ -392,9 +400,11 @@ async def _use_token_key(request: Request, agent: _Deployed, bearer: str) -> str
             raise OutsideRefused(401, tokens.BAD_TOKEN)
         if not routes._rate_ok(app, token.id):  # one count with the token's other calls
             raise OutsideRefused(429, TOO_FAST_TOKEN, RETRY_AFTER_S)
+        if not app.state.settings.zerolag_secret_key.get_secret_value():
+            raise OutsideRefused(503, NO_SECRET_KEY_MESSAGE)  # a redeploy wouldn't help
         try:
             key = unseal(agent.key_sealed, app.state.settings) if agent.key_sealed else None
-        except (ConnectionsError, ValueError):  # no secret key now, or another one
+        except (ConnectionsError, ValueError):  # sealed with another secret key
             key = None
         if not isinstance(key, str) or hash_token(key) != agent.key_hash:
             raise OutsideRefused(409, REDEPLOY_MESSAGE)
@@ -420,12 +430,11 @@ async def agent_proxy(slug: str, path: str, request: Request):
     if agent_path is None:
         return _error(404, NOT_DEPLOYED_MESSAGE)
     agent_key: str | None = None  # in place of a use token
-    if any(TOKEN_PREFIX in v for v in request.headers.getlist("authorization")):
+    given = request.headers.getlist("authorization")
+    if any(_credential(v).startswith(TOKEN_PREFIX) for v in given):
         # Only one well-formed `Bearer zlp_…`; a token is never passed on in any other shape.
         bearer = _bearer(request)
-        if len(request.headers.getlist("authorization")) != 1 or not (
-            bearer and bearer.startswith(TOKEN_PREFIX)
-        ):
+        if len(given) != 1 or not (bearer and bearer.startswith(TOKEN_PREFIX)):
             return _error(401, BAD_TOKEN)
         try:
             agent_key = await _use_token_key(request, agent, bearer)
