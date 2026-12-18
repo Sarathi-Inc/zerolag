@@ -1161,11 +1161,14 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0058"]
+    assert script.get_heads() == ["0062"]
     revisions = list(reversed(list(script.walk_revisions())))
-    for n, rev in enumerate(revisions, start=1):
-        assert rev.revision == f"{n:04d}"
-        assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
+    # 0059-0061 belong to plan 3 of building from your AI tool, which merges first; until
+    # then the chain skips them.
+    numbers = [n for n in range(1, 63) if n not in (59, 60, 61)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in numbers]
+    for n, rev in zip(numbers, revisions, strict=True):
+        assert rev.down_revision == (None if n == 1 else f"{numbers[numbers.index(n) - 1]:04d}")
 
     base = make_url(TEST_DB_URL)
     admin_url = base.set(database="postgres").render_as_string(hide_password=False)
