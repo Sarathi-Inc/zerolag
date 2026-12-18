@@ -111,3 +111,18 @@ def test_call_risk_other_sql_keeps_the_actions_risk(args):
 
 def test_call_risk_only_for_listed_sql_actions():
     assert call_risk("gmail", "GMAIL_SEND_EMAIL", "send", {"query": "select 1"}) == "send"
+
+
+@pytest.mark.parametrize(
+    "query,risk",
+    [
+        ("select 1", "read"),
+        ("insert into leads (a) values (1)", "write"),
+        ("insert into leads (a) values (1) on conflict (a) do update set a = 2", "write"),
+        ("update leads set a = 1 where id = 1", "write"),
+        ("update leads set a = 1", "delete"),
+        ("drop table leads", "delete"),
+    ],
+)
+def test_call_risk_sql_from_the_parse(query, risk):
+    assert call_risk("supabase", SQL, "delete", {"ref": "p", "query": query}) == risk

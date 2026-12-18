@@ -25,6 +25,17 @@ export interface ApprovalItem {
   editable?: boolean;
   /** a browser step's screenshot is fetched from the screenshot route */
   has_screenshot?: boolean;
+  /** why this became a card rather than running on its own (e.g. the daily limit) */
+  note?: string | null;
+  /** detail view: the rules "always allow" may save, each as its sentence (empty: none) */
+  always_allow_options?: AlwaysAllowOption[];
+  /** detail view: why this can't be always allowed, when that needs saying */
+  always_asks?: string | null;
+}
+
+export interface AlwaysAllowOption {
+  choice: "default" | "exact" | "domain";
+  sentence: string;
 }
 
 export interface Approval {
@@ -57,7 +68,7 @@ export interface Decision {
   selected?: string[];
   edits?: Record<string, Record<string, unknown>>;
   confirm_pay?: boolean;
-  always_allow?: string[];
+  always_allow?: (string | { item_id: string; choice: AlwaysAllowOption["choice"] })[];
   /** Why the person declined (declines only, at most DECLINE_REASON_MAX characters). */
   reason?: string;
 }
@@ -72,9 +83,17 @@ export function declineBody(reason: string): Decision {
 }
 
 export interface Permission {
+  /** the rule's id (revoke by it) */
+  id: string;
   app: string;
   action: string;
   created_at: string | null;
+  /** the rule as one sentence, e.g. "Inserts into leads" or "Emails to anyone at acme.com" */
+  sentence?: string;
+  /** how many actions it let run in the last 7 days */
+  runs_7d?: number;
+  /** an older rule that covers every recipient of a send */
+  broad?: boolean;
   /** set by the API when the action alone isn't readable (a saved login: its name, not its id) */
   label?: string | null;
 }
@@ -113,10 +132,23 @@ export function groupByAgent(perms: AgentPermission[]): PermissionGroup[] {
   }
   return groups;
 }
-export const revokePermission = (agentId: string, app: string, action: string) =>
-  api<void>(`/api/agents/${agentId}/permissions/${encodeURIComponent(app)}/${encodeURIComponent(action)}`, {
-    method: "DELETE",
-  });
+export const revokePermission = (agentId: string, ruleId: string) =>
+  api<void>(`/api/agents/${agentId}/permissions/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+/** How many app actions an agent may run without asking in 24 hours (0 to 2,000). */
+export const getAutoLimit = (agentId: string) =>
+  api<{ limit: number }>(`/api/agents/${agentId}/auto-limit`).then((r) => r.limit);
+export const setAutoLimit = (agentId: string, limit: number) =>
+  api<{ limit: number }>(`/api/agents/${agentId}/auto-limit`, { method: "PUT", body: { limit } }).then(
+    (r) => r.limit,
+  );
+export const AUTO_LIMIT_MAX = 2000;
+export const AUTO_LIMIT_LABEL = "Automatic actions per day";
+export const BROAD_HINT = "Remove and re-allow to narrow it.";
+/** "Ran once this week", "Ran 4 times this week", or nothing. */
+export function runsText(n: number | undefined): string {
+  if (!n) return "";
+  return n === 1 ? "Ran once this week" : `Ran ${n} times this week`;
+}
 
 export const EMPTY_PENDING = "Nothing is waiting for you.";
 export const EMPTY_PERMISSIONS = "Nothing is always allowed.";
@@ -227,16 +259,33 @@ export function itemTitle(item: Pick<ApprovalItem, "app" | "action">): string {
   return `${appName(item.app)} · ${actionName(item.action)}`;
 }
 /** A standing permission as a sentence: the API's label when it gives one. */
-export const permissionText = (p: Permission) => p.label || `${appName(p.app)} · ${actionName(p.action)}`;
+export const permissionText = (p: Permission) =>
+  p.sentence || p.label || `${appName(p.app)} · ${actionName(p.action)}`;
 export const screenshotUrl = (approvalId: string, itemId: string) =>
   `${B}/${approvalId}/items/${itemId}/screenshot`;
 
 export const isEditable = (item: ApprovalItem) =>
   item.editable !== false && item.risk !== "read" && !isBrowserItem(item) && !isKnowledgeItem(item);
 
-/** Always-allow is offered for writes and sends of an agent (never a developer token). */
-export const canAlwaysAllow = (approval: Pick<Approval, "agent_id">, item: Pick<ApprovalItem, "risk"> & Partial<Pick<ApprovalItem, "app">>) =>
-  approval.agent_id != null && !isBrowserItem(item) && !isKnowledgeItem(item) && (item.risk === "write" || item.risk === "send");
+/** Always-allow is offered when the API gives the item's rule options (an agent's write or
+ *  send that a rule can describe; never a developer token's). */
+export const canAlwaysAllow = (
+  approval: Pick<Approval, "agent_id">,
+  item: Pick<ApprovalItem, "always_allow_options">,
+) => approval.agent_id != null && (item.always_allow_options?.length ?? 0) > 0;
+
+/** The option preselected when there are two: the exact recipients (the narrower rule). */
+export const defaultChoice = (options: AlwaysAllowOption[]): AlwaysAllowOption["choice"] =>
+  (options.find((o) => o.choice === "exact") ?? options[0]).choice;
+
+/** The decision's `always_allow`: each ticked item with the option picked for it. */
+export function alwaysAllowBody(
+  chosen: string[],
+  always: Record<string, boolean>,
+  choices: Record<string, AlwaysAllowOption["choice"]>,
+): { item_id: string; choice: AlwaysAllowOption["choice"] }[] {
+  return chosen.filter((i) => always[i]).map((i) => ({ item_id: i, choice: choices[i] ?? "default" }));
+}
 
 export const selectionCount = (selected: Record<string, boolean>) =>
   Object.values(selected).filter(Boolean).length;

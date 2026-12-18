@@ -24,11 +24,12 @@ from zerolag.assistant.identity import assistant_project_id
 from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
 from zerolag.builder.models import Project
 from zerolag.config import Settings
-from zerolag.connections import approvals
+from zerolag.connections import approvals, scopes
 from zerolag.connections.approvals import ApprovalError
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.executor import RUNNABLE, run_approved
-from zerolag.connections.models import Approval, ApprovalItem, StandingPermission
+from zerolag.connections.models import AppCall, Approval, ApprovalItem, StandingPermission
+from zerolag.connections.risk import call_risk
 from zerolag.connections.service import connection_for, provider_for
 from zerolag.http import require_json
 from zerolag.memory.store import propose_correction
@@ -63,12 +64,18 @@ router = APIRouter(
 Owner = Annotated[User, Depends(current_user)]
 
 
+class AlwaysAllow(BaseModel):
+    item_id: str
+    choice: Literal["default", "exact", "domain"] = "default"
+
+
 class Decision(BaseModel):
     approve: bool
     selected: list[str] | None = Field(default=None, max_length=50)
     edits: dict[str, dict[str, Any]] | None = None
     confirm_pay: bool = False
-    always_allow: list[str] = Field(default_factory=list, max_length=50)
+    # Item ids (an older Studio: each item's first option) or {item_id, choice}.
+    always_allow: list[str | AlwaysAllow] = Field(default_factory=list, max_length=50)
     # Why the person declined; kept (encrypted) only on a decline.
     reason: str | None = Field(default=None, max_length=REASON_CHARS)
 
@@ -150,7 +157,23 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-def _item(item: ApprovalItem, settings, detail: bool) -> dict:
+def _rule_view(item: ApprovalItem, args: dict | None, agent: bool) -> dict:
+    """What the card offers instead of a plain "always allow": the options' sentences, or the
+    reason there are none. Only an agent's cards offer rules (never a dev token's)."""
+    if args is None or approvals.is_browser(item) or item.app == approvals.KNOWLEDGE_APP:
+        return {"always_allow_options": [], "always_asks": None}
+    risk = call_risk(item.app, item.action, item.risk, args)  # type: ignore[arg-type]
+    reason = scopes.blocked_reason(item.app, item.action, risk, args)
+    if not agent:
+        return {"always_allow_options": [], "always_asks": reason}
+    opts = scopes.options(item.app, item.action, risk, args)
+    return {
+        "always_allow_options": [{"choice": o.choice, "sentence": o.sentence} for o in opts],
+        "always_asks": None if opts else reason,
+    }
+
+
+def _item(item: ApprovalItem, settings, detail: bool, agent: bool = False) -> dict:
     out: dict[str, Any] = {
         "id": item.id,
         "position": item.position,
@@ -163,12 +186,14 @@ def _item(item: ApprovalItem, settings, detail: bool) -> dict:
         "status": item.status,
         "error": item.error,
         "has_screenshot": item.screenshot_ciphertext is not None,
+        "note": item.note,
     }
     if detail:
         try:
             out["args"] = approvals.item_args(item, settings)
         except (ConnectionsError, ValueError):
             out["args"] = None
+        out.update(_rule_view(item, out["args"], agent))
         try:
             out["result"] = approvals.item_result(item, settings)
         except (ConnectionsError, ValueError):
@@ -201,7 +226,7 @@ def _dto(
         "created_at": _iso(a.created_at),
         "expires_at": _iso(a.expires_at),
         "decided_at": _iso(a.decided_at),
-        "items": [_item(i, settings, detail) for i in a.items],
+        "items": [_item(i, settings, detail, a.agent_id is not None) for i in a.items],
         "remembers": a.id in remembering,
         "source": (sources or {}).get(a.id),
         # The collaborator who was testing when this was asked (null: the owner's own).
@@ -370,10 +395,11 @@ async def decide(
         )
         if body.approve and body.always_allow and a.status in RUNNABLE:
             chosen = {i.id for i in a.items if i.selected}
-            for item_id in body.always_allow:
-                if item_id not in chosen:
+            for pick in body.always_allow:
+                one = pick if isinstance(pick, AlwaysAllow) else AlwaysAllow(item_id=pick)
+                if one.item_id not in chosen:
                     raise ApprovalError(approvals.MSG_UNKNOWN_ITEM)
-                await approvals.grant_standing(db, user.id, item_id)
+                await approvals.grant_rule(db, user.id, one.item_id, one.choice, settings)
         # A saved-login request is answered here: approving it is the permission.
         await approvals.settle_login_requests(db, user.id, a, settings)
     except ApprovalError as exc:
@@ -415,15 +441,40 @@ async def _own_agent(db: AsyncSession, owner_id: str, agent_id: str) -> None:
         raise HTTPException(status_code=404, detail=MSG_NOT_YOURS)
 
 
-def _permission(r: StandingPermission, logins: dict[str, str]) -> dict[str, Any]:
-    p: dict[str, Any] = {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)}
+def _permission(
+    r: StandingPermission, logins: dict[str, str], runs: dict[str, int] | None = None
+) -> dict[str, Any]:
+    p: dict[str, Any] = {
+        "id": r.id,
+        "app": r.app,
+        "action": r.action,
+        "created_at": _iso(r.created_at),
+        "sentence": scopes.rule_sentence(r.app, r.action, approvals.as_scope(r)),
+        "runs_7d": (runs or {}).get(r.id, 0),
+        "broad": scopes.is_broad(r.action, r.scope_kind),  # type: ignore[arg-type]
+    }
     if r.app == approvals.BROWSER_APP and r.action.startswith(approvals.USE_LOGIN + ":"):
         # Studio shows this sentence, never the saved login's id.
         name = logins.get(r.action.split(":", 1)[1])
         p["label"] = (
             f"Use your website login “{name}”" if name else "Use a website login that was deleted"
         )
+        p["sentence"] = p["label"]
     return p
+
+
+async def _runs(db: AsyncSession, rows: list[StandingPermission]) -> dict[str, int]:
+    """How many calls each rule let run in the last 7 days."""
+    ids = [r.id for r in rows]
+    if not ids:
+        return {}
+    since = datetime.now(UTC) - timedelta(days=7)
+    found = await db.execute(
+        select(AppCall.rule_id, func.count())
+        .where(AppCall.rule_id.in_(ids), AppCall.created_at >= since)
+        .group_by(AppCall.rule_id)
+    )
+    return {rid: n for rid, n in found.all()}
 
 
 @router.get("/agents/{agent_id}/permissions")
@@ -437,7 +488,8 @@ async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
         )
     ).all()
     logins = await _login_names(db, user.id, rows)
-    return {"permissions": [_permission(r, logins) for r in rows]}
+    runs = await _runs(db, list(rows))
+    return {"permissions": [_permission(r, logins, runs) for r in rows]}
 
 
 @router.get("/permissions")
@@ -462,10 +514,11 @@ async def list_all_permissions(db: Db, user: Owner) -> dict:
         )
     ).all()
     logins = await _login_names(db, user.id, [r for r, _, _ in found])
+    runs = await _runs(db, [r for r, _, _ in found])
     out = []
     for r, title, kind in found:
         name = DELEGATE if kind == ASSISTANT_KIND else title
-        out.append({"agent_id": r.agent_id, "agent_name": name, **_permission(r, logins)})
+        out.append({"agent_id": r.agent_id, "agent_name": name, **_permission(r, logins, runs)})
     return {"permissions": out}
 
 
@@ -485,6 +538,40 @@ async def _login_names(db: AsyncSession, owner_id: str, rows: list) -> dict[str,
         )
     )
     return {pid: name for pid, name in found.all()}
+
+
+@router.delete("/agents/{agent_id}/permissions/{rule_id}", status_code=204)
+async def revoke_rule(agent_id: str, rule_id: str, db: Db, user: Owner) -> None:
+    await _own_agent(db, user.id, agent_id)
+    if not await approvals.revoke_rule(db, user.id, agent_id, rule_id):
+        raise HTTPException(status_code=404, detail=MSG_NO_PERMISSION)
+
+
+class AutoLimit(BaseModel):
+    limit: int = Field(ge=0, le=2000)
+
+
+MSG_BAD_LIMIT = "Choose a number from 0 to 2,000."
+
+
+@router.get("/agents/{agent_id}/auto-limit")
+async def get_auto_limit(agent_id: str, db: Db, user: Owner) -> dict:
+    await _own_agent(db, user.id, agent_id)
+    limit = await db.scalar(select(Project.auto_daily_limit).where(Project.id == agent_id))
+    return {"limit": limit if limit is not None else 200}
+
+
+@router.put("/agents/{agent_id}/auto-limit")
+async def set_auto_limit(agent_id: str, request: Request, db: Db, user: Owner) -> dict:
+    await _own_agent(db, user.id, agent_id)
+    try:
+        body = AutoLimit.model_validate(await request.json())
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=MSG_BAD_LIMIT) from exc
+    await db.execute(
+        update(Project).where(Project.id == agent_id).values(auto_daily_limit=body.limit)
+    )
+    return {"limit": body.limit}
 
 
 @router.delete("/agents/{agent_id}/permissions/{app_slug}/{action}", status_code=204)

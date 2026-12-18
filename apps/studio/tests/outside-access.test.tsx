@@ -160,6 +160,7 @@ describe("Knowledge-base approval items", () => {
     expect(itemTitle(k)).toContain("Knowledge base");
     expect(isEditable(k)).toBe(false);
     expect(canAlwaysAllow({ agent_id: "a" }, k)).toBe(false);
-    expect(canAlwaysAllow({ agent_id: "a" }, item({ app: "gmail", action: "send" }))).toBe(true);
+    const opts = [{ choice: "default" as const, sentence: "Always allow gmail: send" }];
+    expect(canAlwaysAllow({ agent_id: "a" }, { ...item({ app: "gmail", action: "send" }), always_allow_options: opts })).toBe(true);
   });
 });

@@ -17,9 +17,11 @@ import {
   actionName,
   agentSays,
   appName,
+  alwaysAllowBody,
   applyEdits,
   approveButton,
   canAlwaysAllow,
+  defaultChoice,
   decide,
   declineBody,
   expiresIn,
@@ -36,6 +38,7 @@ import {
   riskLabel,
   screenshotUrl,
   selectionCount,
+  type AlwaysAllowOption,
   type Approval,
   type ApprovalItem,
 } from "@/lib/approvals";
@@ -189,6 +192,7 @@ export function ApprovalCard({
   const [editing, setEditing] = useState(false);
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({});
   const [always, setAlways] = useState<Record<string, boolean>>({});
+  const [choices, setChoices] = useState<Record<string, AlwaysAllowOption["choice"]>>({});
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [declining, setDeclining] = useState(false);
@@ -263,7 +267,7 @@ export function ApprovalCard({
                 .filter(([itemId]) => chosen.includes(itemId))
                 .map(([itemId, e]) => [itemId, applyEdits(approval.items.find((i) => i.id === itemId)?.args ?? {}, e)]),
             ),
-            always_allow: chosen.filter((i) => always[i]),
+            always_allow: alwaysAllowBody(chosen, always, choices),
           }
         : declineBody(reason);
       await decide(approval.id, body);
@@ -341,6 +345,7 @@ export function ApprovalCard({
                 </div>
               </div>
               <div className={open ? "pl-7" : ""}>
+                {item.note ? <p className="mb-2 text-[13px] text-ink-3">{item.note}</p> : null}
                 {isBrowserItem(item) && !isLoginRequest(item) ? <BrowserStep approvalId={approval.id} item={item} /> : null}
                 <Rows
                   item={item}
@@ -350,13 +355,15 @@ export function ApprovalCard({
                 />
                 {item.label ? <p className="mt-2 text-xs text-muted">{agentSays(item.label)}</p> : null}
                 {open && selected[item.id] && canAlwaysAllow(approval, item) ? (
-                  <label className="mt-2 flex items-center gap-2 text-[13px] text-text">
-                    <Checkbox
-                      checked={!!always[item.id]}
-                      onCheckedChange={(v) => setAlways((a) => ({ ...a, [item.id]: v === true }))}
-                    />
-                    Always allow this for this agent
-                  </label>
+                  <AlwaysAllowChoice
+                    item={item}
+                    on={!!always[item.id]}
+                    choice={choices[item.id] ?? defaultChoice(item.always_allow_options ?? [])}
+                    onToggle={(v) => setAlways((a) => ({ ...a, [item.id]: v }))}
+                    onChoose={(c) => setChoices((x) => ({ ...x, [item.id]: c }))}
+                  />
+                ) : open && item.always_asks ? (
+                  <p className="mt-2 text-[13px] text-muted">{item.always_asks}</p>
                 ) : null}
                 {result ? (
                   <p
@@ -420,5 +427,50 @@ export function ApprovalCard({
         </div>
       ) : null}
     </article>
+  );
+}
+
+/** "Always allow" as the rule it saves: one sentence, or two choices (these recipients, or
+ *  anyone at their company's domain). */
+function AlwaysAllowChoice({
+  item,
+  on,
+  choice,
+  onToggle,
+  onChoose,
+}: {
+  item: ApprovalItem;
+  on: boolean;
+  choice: AlwaysAllowOption["choice"];
+  onToggle: (v: boolean) => void;
+  onChoose: (c: AlwaysAllowOption["choice"]) => void;
+}) {
+  const options = item.always_allow_options ?? [];
+  const one = options.length === 1;
+  return (
+    <div className="mt-2 flex flex-col gap-1.5">
+      <label className="flex items-center gap-2 text-[13px] text-text">
+        <Checkbox checked={on} onCheckedChange={(v) => onToggle(v === true)} />
+        {one ? `${options[0].sentence} for this agent` : "Always allow this for this agent"}
+      </label>
+      {on && !one ? (
+        <fieldset className="flex flex-col gap-1 pl-6">
+          <legend className="sr-only">What to always allow</legend>
+          {options.map((o) => (
+            <label key={o.choice} className="flex items-center gap-2 text-[13px] text-text">
+              <input
+                type="radio"
+                name={`always-${item.id}`}
+                value={o.choice}
+                checked={choice === o.choice}
+                onChange={() => onChoose(o.choice)}
+                className="accent-primary"
+              />
+              {o.sentence}
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
+    </div>
   );
 }

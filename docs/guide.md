@@ -504,7 +504,25 @@ the Assistant.
   checked every 5 minutes; each check is one Composio call). A routine never runs twice at once,
   and a restart runs a missed schedule once.
 - **Approvals:** anything that writes, sends, deletes or pays waits for an approval card in the
-  employee's chat (and the Approvals page). Reads need none.
+  employee's chat (and the Approvals page). Reads need none. "Always allow" on a card saves a
+  narrow rule, shown as one sentence, so the same kind of action runs on its own next time:
+  - **SQL (Supabase):** each query is checked with Postgres's own parser. A read runs at once.
+    An insert, or an update whose `WHERE` names rows (`id = 42`, `email IN (…)`), is a write
+    that can be always allowed for that table in that project. Deletes, structure or permission
+    changes, updates that don't name rows, and anything Zerolag can't fully check always ask,
+    and the card says why. (Triggers and functions in your own database can still do more than
+    the query shows; a limited database login per employee is the planned next step.)
+  - **Sends:** a rule covers who a message reaches: these exact addresses or channels, or
+    anyone at one company email domain (never a free-mail domain like gmail.com). A send to
+    anyone else asks. A Gmail draft follows the email rules once Zerolag finds its recipients;
+    sends whose recipients can't be told (Calendar quick add) are never always allowed, and
+    employees are told which action to use instead.
+  - **Other writes** are allowed per action, as before. Rules from before this change keep
+    working; old send rules read "… to anyone" until you remove and re-allow them.
+  - **Daily limit:** each agent may run at most 200 actions a day under its rules (0 to 2,000,
+    set per agent under **Approvals → Always allowed**); past it, cards come back with a note.
+    Delete and pay always ask, and a batch never runs an allowed action ahead of one waiting
+    for you.
 - **Chat:** each employee has a chat for questions plus one read-only thread per routine.
 - **Spend:** employee runs count toward the agents' share of your daily cap. Limits per run
   default to 150 tool calls, $3 and 60 minutes.

@@ -77,9 +77,15 @@ async def _connect(app, owner_id, agent_id=None):
         await s.commit()
 
 
-async def _make(app, owner_id, agent_id, *, risk="send", to="a@b.co", n=1) -> Approval:
+async def _make(app, owner_id, agent_id, *, risk="send", to="a@b.co", n=1, args=None) -> Approval:
     items = [
-        ItemIn("gmail", SEND, risk, {"to": to if i == 0 else f"{i}{to}", "body": "hi"}, f"Mail {i}")
+        ItemIn(
+            "gmail",
+            SEND,
+            risk,
+            args or {"to": to if i == 0 else f"{i}{to}", "body": "hi"},
+            f"Mail {i}",
+        )
         for i in range(n)
     ]
     async with app.state.sessionmaker() as s:
@@ -264,18 +270,39 @@ async def test_always_allow_only_write_and_send(app, fake):
         r = await c.post(f"/api/approvals/{pay.id}/decision", json={"approve": True})
         assert r.status_code == 400 and "Confirm the payment" in r.json()["detail"]
 
-        a = await _make(app, owner, agent)
-        (item,) = await _items(app, a.id)
+        # A send Zerolag can't tell the recipients of is never always allowed.
+        blind = await _make(app, owner, agent)
+        (item,) = await _items(app, blind.id)
         r = await c.post(
-            f"/api/approvals/{a.id}/decision", json={"approve": True, "always_allow": [item.id]}
+            f"/api/approvals/{blind.id}/decision",
+            json={"approve": True, "always_allow": [item.id]},
+        )
+        assert r.status_code == 400
+        assert r.json()["detail"] == (
+            "This can't be always allowed, because Zerolag can't tell who it reaches."
+        )
+
+        a = await _make(app, owner, agent, args={"recipient_email": "a@acme.com"})
+        (item,) = await _items(app, a.id)
+        detail = (await c.get(f"/api/approvals/{a.id}")).json()
+        assert detail["items"][0]["always_allow_options"] == [
+            {"choice": "exact", "sentence": "Always allow emails to a@acme.com"},
+            {"choice": "domain", "sentence": "Always allow emails to anyone at acme.com"},
+        ]
+        r = await c.post(
+            f"/api/approvals/{a.id}/decision",
+            json={"approve": True, "always_allow": [{"item_id": item.id, "choice": "domain"}]},
         )
         assert r.status_code == 200
         listed = (await c.get(f"/api/agents/{agent}/permissions")).json()["permissions"]
-        assert [(p["app"], p["action"]) for p in listed] == [("gmail", SEND)]
-        gone = await c.delete(f"/api/agents/{agent}/permissions/gmail/{SEND}")
+        assert [(p["app"], p["action"], p["sentence"], p["runs_7d"]) for p in listed] == [
+            ("gmail", SEND, "Emails to anyone at acme.com", 0)
+        ]
+        rule_id = listed[0]["id"]
+        gone = await c.delete(f"/api/agents/{agent}/permissions/{rule_id}")
         assert gone.status_code == 204
         assert (await c.get(f"/api/agents/{agent}/permissions")).json() == {"permissions": []}
-        assert (await c.delete(f"/api/agents/{agent}/permissions/gmail/{SEND}")).status_code == 404
+        assert (await c.delete(f"/api/agents/{agent}/permissions/{rule_id}")).status_code == 404
         async with app.state.sessionmaker() as s:
             assert (await s.scalars(select(StandingPermission))).all() == []
     finally:
@@ -547,5 +574,38 @@ async def test_an_outside_tasks_approval_names_the_key(app, fake):
         assert listed[plain.id]["source"] is None
         one = (await c.get(f"/api/approvals/{outside.id}")).json()
         assert one["source"] == "From outside · Zapier"
+    finally:
+        await c.aclose()
+
+
+async def test_auto_limit(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    try:
+        assert (await c.get(f"/api/agents/{agent}/auto-limit")).json() == {"limit": 200}
+        bad = await c.put(f"/api/agents/{agent}/auto-limit", json={"limit": 2001})
+        assert bad.status_code == 422
+        assert bad.json()["detail"] == "Choose a number from 0 to 2,000."
+        ok = await c.put(f"/api/agents/{agent}/auto-limit", json={"limit": 50})
+        assert ok.json() == {"limit": 50}
+        assert (await c.get(f"/api/agents/{agent}/auto-limit")).json() == {"limit": 50}
+        assert (await c.get("/api/agents/prj_nope/auto-limit")).status_code == 404
+    finally:
+        await c.aclose()
+
+
+async def test_old_studio_always_allow_list_of_ids_still_works(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    await _connect(app, owner, agent)
+    a = await _make(app, owner, agent, args={"recipient_email": "a@acme.com"})
+    (item,) = await _items(app, a.id)
+    try:
+        r = await c.post(
+            f"/api/approvals/{a.id}/decision", json={"approve": True, "always_allow": [item.id]}
+        )
+        assert r.status_code == 200
+        listed = (await c.get(f"/api/agents/{agent}/permissions")).json()["permissions"]
+        assert [p["sentence"] for p in listed] == ["Emails to a@acme.com"]
     finally:
         await c.aclose()

@@ -30,6 +30,7 @@ dependencies = [
   "zerolag-knowledge",
   "zerolag-ontology",
   "playwright>=1.65.3",
+  "pgparse>=1.0.3,<2",
 ]
 
 [tool.uv.sources]

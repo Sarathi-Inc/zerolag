@@ -3,14 +3,14 @@ take the "token" source, actor or trigger (never the owner's own, which Level 8 
 
 The downgrade records them as the owner's, as before.
 
-Revision ID: 0057
-Revises: 0056
+Revision ID: 0058
+Revises: 0057
 """
 
 from alembic import op
 
-revision = "0057"
-down_revision = "0056"
+revision = "0058"
+down_revision = "0057"
 branch_labels = None
 depends_on = None
 

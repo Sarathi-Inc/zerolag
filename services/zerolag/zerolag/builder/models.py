@@ -32,6 +32,7 @@ class Project(Base):
             name="ck_projects_status",
         ),
         CheckConstraint("kind IN ('agent','assistant')", name="ck_projects_kind"),
+        CheckConstraint("auto_daily_limit BETWEEN 0 AND 2000", name="ck_projects_auto_daily_limit"),
         # One Assistant per owner (its built-in agent row, created lazily).
         Index(
             "uq_projects_owner_id_assistant",
@@ -77,6 +78,8 @@ class Project(Base):
         ForeignKey("projects.id", ondelete="SET NULL"), index=True, default=None
     )
     team_key: Mapped[str | None] = mapped_column(String, default=None)
+    # How many app actions may run without asking (under "always allow" rules) in 24 hours.
+    auto_daily_limit: Mapped[int] = mapped_column(Integer, default=200, server_default=text("200"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
