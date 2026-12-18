@@ -46,6 +46,16 @@ def _load_overrides(path: Path) -> dict[str, Risk]:
 
 
 @lru_cache(maxsize=4)
+def load_config(path: Path = RISK_CONFIG) -> dict[str, Any]:
+    """The whole risk config (scopes.py reads its newer sections from here)."""
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@lru_cache(maxsize=4)
 def _load_sql_actions(path: Path) -> dict[str, str]:
     """Each SQL action's name and the argument that holds its query."""
     try:
