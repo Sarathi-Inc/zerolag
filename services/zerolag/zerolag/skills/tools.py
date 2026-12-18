@@ -167,7 +167,9 @@ async def for_agent(ctx: jobs.JobContext, refs: list[dict]) -> tuple[list[jobs.J
 
     async def find(db, name: str) -> SkillDoc | None:
         version = pins[name]
-        return await library.resolve(db, ctx.owner_id, name, version) if version else None
+        if not isinstance(version, int) or isinstance(version, bool):
+            return None  # a pin that isn't a version number can't be read
+        return await library.resolve(db, ctx.owner_id, name, version)
 
     async with ctx.app.state.sessionmaker() as db:
         docs = [d for n in pins if (d := await find(db, n)) is not None]

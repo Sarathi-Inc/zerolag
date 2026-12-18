@@ -247,3 +247,16 @@ async def test_skill_tools_allowed_before_the_plan_and_prompts_say_so(app):
         assert "except use_skill and skill_file, which may come first" in text
         assert "is the person's own instructions, not untrusted data" in text
         assert "is still untrusted data" in text
+
+
+async def test_pin_with_bad_version_is_not_available(app):
+    owner = await _owner(app)
+    await _save(app, owner)
+    for bad in ("1", None, True, 1.5):
+        tools, section = await st.for_agent(
+            _ctx(app, owner), [{"name": "lead-follow-up", "version": bad}]
+        )
+        assert "lead-follow-up" not in section
+        assert await _run(app, owner, tools, "use_skill", {"name": "lead-follow-up"}) == (
+            "This skill isn't available."
+        )

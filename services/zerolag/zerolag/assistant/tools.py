@@ -363,7 +363,12 @@ async def around_tool(ctx: jobs.JobContext, name: str, data: dict, run) -> jobs.
     if name not in (SHARE_PLAN, *NO_PLAN_NEEDED) and await _plan(ctx) is None:
         return jobs.ToolOutcome(dict(PLAN_FIRST_RESULT))  # refused: never run
     outcome = await run()
-    if name in OWN or name in skill_tools.NAMES or outcome.wait or outcome.final is not None:
+    if (
+        name in OWN
+        or name in skill_tools.NAMES
+        or outcome.wait is not None
+        or outcome.final is not None
+    ):
         return outcome
     inner = _inner(outcome.result)
     approval_id = inner.get("approval_id")
