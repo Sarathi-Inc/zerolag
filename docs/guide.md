@@ -709,6 +709,16 @@ and so does Can ask on an active AI employee; with it off they run at once. A ke
 the warnings it accepts. A token sets Can ask only as far as it reaches: members outside its reach
 stay on the list, and the answer doesn't name them.
 
+**Skills from a token.** A token with `read` lists and reads the account's skills (`GET /v1/skills`,
+`GET /v1/skills/{name}`; `/mcp`: `skills_list`, `skill_get`), the text as `{"untrusted": true, "data": …}`.
+With `build` it creates one (`POST /v1/skills`), uploads a SKILL.md or zip (`POST /v1/skills/upload`,
+multipart `file`), imports a GitHub folder (`POST /v1/skills/import`, `{"url": …}`) and adds a version
+to one (`PUT /v1/skills/{name}`; `/mcp`: `skill_save`, `skill_import`). The same limits and name rules
+as the Studio apply, and Zerolag's own skills can't be changed. A token never deletes a skill or turns
+on "Delegate can use". What it saves is the token's: a skill it creates starts with Delegate off, and
+Delegate keeps using the version you saved or accepted until you press "Use this version". Agents keep
+their pinned version. Adding a skill to an agent goes through a builder turn like any plan change.
+
 **What counts against the token.** Its daily cap counts the builder turns, builds, test runs,
 improvements, previews and tasks it starts. What it does is recorded as your AI tool's, never as
 your own: its feedback is never an anchor or an owner's correction, and an agent at Automatic

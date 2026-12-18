@@ -7,7 +7,6 @@ response is sent."""
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -18,43 +17,24 @@ from zerolag.assistant.routes import session_only
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.http import require_json
 from zerolag.outside.models import PersonalToken
-from zerolag.skills import library
-from zerolag.skills.fetch import fetch_github_folder
-from zerolag.skills.format import (
-    MAX_TOTAL_BYTES,
-    ParsedSkill,
-    SkillError,
-    parse_folder,
-    parse_zip,
+from zerolag.skills import library, manage
+from zerolag.skills.format import ParsedSkill, SkillError
+from zerolag.skills.manage import (
+    NO_FILE,
+    NO_SKILL,
+    STARTER_LOCKED,
+    TOO_LARGE_UPLOAD,
+    UPLOAD_LIMIT,
+    SkillEdit,
+    SkillIn,
 )
 from zerolag.skills.models import Skill, SkillPref, SkillVersion
-from zerolag.tools import public_fetch
 
-NO_SKILL = "There's no such skill in your library."
-STARTER_LOCKED = "Zerolag's skills can't be changed; copy it to make your own."
 NOT_IMPORTED = "This skill wasn't imported from a link, so there's nothing to check."
-NO_FILE = "Choose a SKILL.md or a zip to upload."
-UPLOAD_LIMIT = 5 * MAX_TOTAL_BYTES
-TOO_LARGE_UPLOAD = "This upload is too large."
 
 router = APIRouter(prefix="/api/skills", tags=["skills"], dependencies=[Depends(session_only)])
 Json = Depends(require_json)
 Owner = Annotated[User, Depends(current_user)]
-
-
-class SkillIn(BaseModel):
-    name: str = Field(max_length=200)
-    description: str = Field(max_length=2000)
-    body: str = Field(max_length=200_000)
-    files: dict[str, str] = Field(default_factory=dict)
-    license: str | None = Field(default=None, max_length=200)
-
-
-class SkillEdit(BaseModel):
-    description: str = Field(max_length=2000)
-    body: str = Field(max_length=200_000)
-    files: dict[str, str] = Field(default_factory=dict)
-    license: str | None = Field(default=None, max_length=200)
 
 
 class UrlIn(BaseModel):
@@ -75,20 +55,6 @@ class AcceptIn(BaseModel):
 
 def _iso(dt: datetime | None) -> str | None:
     return None if dt is None else dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
-def _build(
-    name: str, description: str, body: str, files: dict[str, str], lic: str | None
-) -> ParsedSkill:
-    """Run typed fields through the same parser a SKILL.md goes through, so every limit
-    and every sentence is the same."""
-    meta: dict[str, Any] = {"name": name.strip(), "description": description}
-    if lic:
-        meta["license"] = lic
-    head = yaml.safe_dump(meta, allow_unicode=True, default_flow_style=False, width=10**6)
-    folder: dict[str, bytes] = {"SKILL.md": f"---\n{head}---\n{body}".encode()}
-    folder.update({path: text.encode() for path, text in files.items()})
-    return parse_folder(folder)
 
 
 def _refuse(exc: SkillError, status: int = 422) -> HTTPException:
@@ -260,7 +226,9 @@ async def get_version(name: str, version: str, db: Db, owner: Owner) -> dict[str
 @router.post("", status_code=201, dependencies=[Json])
 async def create_skill(body: SkillIn, db: Db, owner: Owner) -> dict[str, Any]:
     try:
-        parsed = _build(body.name, body.description, body.body, body.files, body.license)
+        parsed = manage.build_parsed(
+            body.name, body.description, body.body, body.files, body.license
+        )
         existing = await library.get(db, owner.id, parsed.name)
         if existing is not None and existing.owner_id is not None:
             raise SkillError("You already have a skill with that name.")
@@ -281,27 +249,6 @@ async def require_multipart(request: Request, _user: Owner) -> None:
         raise HTTPException(413, TOO_LARGE_UPLOAD)
 
 
-def _taken(name: str) -> SkillError:
-    return SkillError(
-        f"You already have a skill called {name}. Rename it or delete the other one first."
-    )
-
-
-async def _check_collision(
-    db: Db, owner: User, parsed: ParsedSkill, *, source: str, url: str | None = None
-) -> None:
-    """A name you own is updated only by the same kind of save: an upload over a skill you
-    wrote, or an import from the same link. Anything else would overwrite another skill."""
-    existing = await library.get(db, owner.id, parsed.name)
-    if existing is None or existing.owner_id is None:
-        return  # new, or a reserved starter name (library.save refuses it)
-    if source == "yours" and existing.source == "yours":
-        return
-    if source == "imported" and existing.source == "imported" and existing.source_url == url:
-        return
-    raise _taken(parsed.name)
-
-
 @router.post("/upload", status_code=201, dependencies=[Depends(require_multipart)])
 async def upload_skill(file: UploadFile, db: Db, owner: Owner) -> dict[str, Any]:
     data = await file.read(UPLOAD_LIMIT + 1)
@@ -310,11 +257,8 @@ async def upload_skill(file: UploadFile, db: Db, owner: Owner) -> dict[str, Any]
     if not data:
         raise HTTPException(422, NO_FILE)
     try:
-        if (file.filename or "").lower().endswith(".zip") or data[:2] == b"PK":
-            parsed = parse_zip(data)
-        else:
-            parsed = parse_folder({"SKILL.md": data})
-        await _check_collision(db, owner, parsed, source="yours")
+        parsed = manage.parse_upload(data, file.filename)
+        await manage.check_collision(db, owner.id, parsed, source="yours")
         doc = await library.save(db, owner.id, parsed, source="yours")
     except SkillError as exc:
         await db.rollback()
@@ -324,13 +268,7 @@ async def upload_skill(file: UploadFile, db: Db, owner: Owner) -> dict[str, Any]
 
 
 async def _fetch(request: Request, url: str) -> ParsedSkill:
-    state = request.app.state
-    files = await fetch_github_folder(
-        url,
-        resolver=getattr(state, "tools_resolver", None) or public_fetch.system_resolver,
-        client_factory=getattr(state, "skills_http", None),
-    )
-    return parse_folder(files)
+    return await manage.fetch_parsed(request.app.state, url)
 
 
 @router.post("/import/preview", dependencies=[Json])
@@ -347,7 +285,7 @@ async def import_preview(body: UrlIn, request: Request, owner: Owner, db: Db) ->
 async def import_skill(body: UrlIn, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
     try:
         parsed = await _fetch(request, body.url)
-        await _check_collision(db, owner, parsed, source="imported", url=body.url.strip())
+        await manage.check_collision(db, owner.id, parsed, source="imported", url=body.url.strip())
         doc = await library.save(
             db, owner.id, parsed, source="imported", source_url=body.url.strip()
         )
@@ -387,7 +325,9 @@ async def check_update(name: str, request: Request, db: Db, owner: Owner) -> dic
 async def edit_skill(name: str, body: SkillEdit, db: Db, owner: Owner) -> dict[str, Any]:
     skill = await _own(db, owner, name)
     try:
-        parsed = _build(skill.name, body.description, body.body, body.files, body.license)
+        parsed = manage.build_parsed(
+            skill.name, body.description, body.body, body.files, body.license
+        )
         doc = await library.save(db, owner.id, parsed, source=skill.source)
     except SkillError as exc:
         await db.rollback()
@@ -404,7 +344,9 @@ async def copy_skill(name: str, body: CopyIn, db: Db, owner: Owner) -> dict[str,
         raise HTTPException(404, NO_SKILL)
     v = versions[0]
     try:
-        parsed = _build(body.new_name, v.description, v.body, dict(v.files or {}), v.license)
+        parsed = manage.build_parsed(
+            body.new_name, v.description, v.body, dict(v.files or {}), v.license
+        )
         if await library.get(db, owner.id, parsed.name) is not None:
             raise SkillError("You already have a skill with that name.")
         doc = await library.save(db, owner.id, parsed, source="yours")

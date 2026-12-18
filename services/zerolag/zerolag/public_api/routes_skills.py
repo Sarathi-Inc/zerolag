@@ -1,0 +1,162 @@
+"""`/v1` calls for the account's skills: list and read (`read`); create, upload (a SKILL.md or
+a zip), import from a GitHub link and edit (`build`). Each runs the Studio's own rules
+(`skills.manage`), saved as the token's: its version is authored "token", never moves what
+Delegate uses, and a skill a token creates starts with Delegate off. A token never deletes a
+skill or turns Delegate on, so those routes don't exist. Skill text is the owner's own, but a
+token may have written it, so it comes back as untrusted data."""
+
+from typing import Any
+
+from fastapi import UploadFile
+from pydantic import ValidationError
+
+from zerolag.outside.keys import OutsideRefused
+from zerolag.public_api import views
+from zerolag.public_api.body import created, json_body
+from zerolag.public_api.core import Ctx, call
+from zerolag.skills import library, manage
+from zerolag.skills.format import SkillError
+from zerolag.skills.routes import _delegate_version, _pending, _prefs, _versions
+
+BAD_SKILL = (
+    "A skill needs a name, a description and a body (all text), and may have files "
+    "(file names to text) and a license."
+)
+BAD_EDIT = "An edit needs a description and a body (both text), and may have files and a license."
+BAD_URL = "Give the link as `url`: a GitHub folder that holds a SKILL.md."
+NEEDS_MULTIPART = "Send the skill as a multipart form with a `file` (a SKILL.md or a zip)."
+
+
+def _refuse(exc: SkillError) -> OutsideRefused:
+    if isinstance(exc, manage.SkillMissing):
+        return OutsideRefused(404, str(exc))
+    if isinstance(exc, manage.SkillLocked):
+        return OutsideRefused(403, str(exc))
+    return OutsideRefused(422, str(exc))
+
+
+async def _saved(ctx: Ctx, work: Any) -> dict[str, Any]:
+    try:
+        doc = await work
+    except SkillError as exc:
+        raise _refuse(exc) from None
+    return {"name": doc.name, "version": doc.version}
+
+
+@call("GET", "/v1/skills", "skills_list", "read")
+async def list_skills(ctx: Ctx) -> dict[str, Any]:
+    return await list_skills_view(ctx)
+
+
+async def list_skills_view(ctx: Ctx) -> dict[str, Any]:
+    db, owner = ctx.db, ctx.owner.id
+    out = []
+    for skill in await library.visible(db, owner):
+        versions = await _versions(db, skill)
+        if not versions:
+            continue
+        out.append(
+            {
+                "name": skill.name,
+                "description": views.untrusted(skill.description),
+                "source": skill.source,
+                "version": versions[0].version,
+            }
+        )
+    return {"skills": out}
+
+
+@call("GET", "/v1/skills/{name}", "skill_get", "read")
+async def get_skill(ctx: Ctx, name: str) -> dict[str, Any]:
+    return await get_skill_view(ctx, name)
+
+
+async def get_skill_view(ctx: Ctx, name: str) -> dict[str, Any]:
+    db = ctx.db
+    skill = await library.get(db, ctx.owner.id, name)
+    versions = await _versions(db, skill) if skill is not None else []
+    if skill is None or not versions:
+        raise OutsideRefused(404, manage.NO_SKILL)
+    pref = (await _prefs(db, ctx.owner.id)).get(skill.id)
+    latest = versions[0]
+    return {
+        "name": skill.name,
+        "description": views.untrusted(latest.description),
+        "source": skill.source,
+        "version": latest.version,
+        "body": views.untrusted(latest.body),
+        "files": views.untrusted(dict(latest.files or {})),
+        "license": latest.license,
+        "delegate_version": _delegate_version(versions, pref) or None,
+        "pending_token_version": _pending(versions, pref),
+        "versions": [{"version": v.version, "author": v.author} for v in versions],
+    }
+
+
+@call("POST", "/v1/skills", "skill_create", "build")
+async def create_skill(ctx: Ctx) -> Any:
+    body = await json_body(ctx.request, BAD_SKILL)
+    return created(await create_skill_view(ctx, body), 201)
+
+
+async def create_skill_view(ctx: Ctx, body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        given = manage.SkillIn(**body)
+    except (ValidationError, TypeError):
+        raise OutsideRefused(422, BAD_SKILL) from None
+    return await _saved(ctx, manage.create(ctx.db, ctx.owner.id, given, token_id=ctx.token.id))
+
+
+@call("POST", "/v1/skills/upload", "skill_upload", "build")
+async def upload_skill(ctx: Ctx, file: UploadFile | None = None) -> Any:
+    if file is None:
+        raise OutsideRefused(415, NEEDS_MULTIPART)
+    data = await file.read(manage.UPLOAD_LIMIT + 1)
+    if len(data) > manage.UPLOAD_LIMIT:
+        raise OutsideRefused(413, manage.TOO_LARGE_UPLOAD)
+    work = manage.upload(ctx.db, ctx.owner.id, data, file.filename, token_id=ctx.token.id)
+    return created(await _saved(ctx, work), 201)
+
+
+@call("POST", "/v1/skills/import", "skill_import", "build")
+async def import_skill(ctx: Ctx) -> Any:
+    body = await json_body(ctx.request, BAD_URL)
+    return created(await import_skill_view(ctx, body.get("url")), 201)
+
+
+async def import_skill_view(ctx: Ctx, url: Any) -> dict[str, Any]:
+    if not isinstance(url, str) or not url.strip() or len(url) > 500:
+        raise OutsideRefused(422, BAD_URL)
+    state = ctx.request.app.state
+    try:
+        doc, parsed = await manage.import_link(
+            ctx.db, ctx.owner.id, state, url, token_id=ctx.token.id
+        )
+    except SkillError as exc:
+        raise _refuse(exc) from None
+    return {"name": doc.name, "version": doc.version, "license": parsed.license}
+
+
+@call("PUT", "/v1/skills/{name}", "skill_edit", "build")
+async def edit_skill(ctx: Ctx, name: str) -> dict[str, Any]:
+    body = await json_body(ctx.request, BAD_EDIT)
+    return await edit_skill_view(ctx, name, body)
+
+
+async def edit_skill_view(ctx: Ctx, name: str, body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        given = manage.SkillEdit(**body)
+    except (ValidationError, TypeError):
+        raise OutsideRefused(422, BAD_EDIT) from None
+    return await _saved(ctx, manage.edit(ctx.db, ctx.owner.id, name, given, token_id=ctx.token.id))
+
+
+async def save_skill_view(ctx: Ctx, body: dict[str, Any]) -> dict[str, Any]:
+    """`/mcp`'s skill_save: a new version when the account has a skill of that name (a
+    Zerolag one is refused), else a new skill."""
+    name = body.get("name")
+    existing = await library.get(ctx.db, ctx.owner.id, name) if isinstance(name, str) else None
+    if existing is None:
+        return await create_skill_view(ctx, body)
+    rest = {k: v for k, v in body.items() if k != "name"}
+    return await edit_skill_view(ctx, existing.name, rest)
