@@ -119,12 +119,12 @@ describe("personal tokens", () => {
     expect(reachWords(token({ all_agents: false, project_ids: ["x", "y"] }), { x: "Sales helper" })).toBe("Sales helper, An agent");
     expect(reachWords(token({ all_agents: false, project_ids: [] }), {})).toBe("No agents");
   });
-  it("offers four permissions with the agreed words", () => {
-    expect(OFFERED_PERMISSIONS.map((p) => p.value)).toEqual(["read", "read:sensitive", "use", "delegate"]);
+  it("offers five permissions with the agreed words", () => {
+    expect(OFFERED_PERMISSIONS.map((p) => p.value)).toEqual(["read", "read:sensitive", "build", "use", "delegate"]);
     expect(OFFERED_PERMISSIONS[1].description).toBe(
       "Read details — also allowed actions and custom app addresses. Never secret values.",
     );
-    expect(OFFERED_PERMISSIONS[3].description).toBe(
+    expect(OFFERED_PERMISSIONS[4].description).toBe(
       "Delegate — ask Delegate. It can act across your account; actions still wait for your approval.",
     );
   });
@@ -221,5 +221,15 @@ describe("outside Delegate threads", () => {
     expect(own).toContain("Ask for a change");
     expect(out).not.toContain("Ask for a change");
     expect(out).toContain("From outside · Claude Code");
+  });
+});
+
+describe("build and risky confirmation", () => {
+  it("offers build and a confirmation checkbox that is on by default", () => {
+    expect(OFFERED_PERMISSIONS.map((o) => o.value)).toContain("build");
+    const out = renderToStaticMarkup(createElement(CreateTokenForm, { agents: [], busy: false, onCreate: () => {} }));
+    expect(out).toContain("Build — start agents, talk to their builder, approve plans, run tests and improvements. Risky and live changes wait for you.");
+    expect(out).toMatch(/aria-describedby="token-risky-d" checked=""/);
+    expect(out).not.toContain("will happen without asking you");
   });
 });

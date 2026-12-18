@@ -12,6 +12,7 @@ import {
   NAME_MAX,
   OFFERED_PERMISSIONS,
   REVOKE_TOKEN_CONFIRM,
+  RISKY_OFF_WARNING,
   TOKEN_SHOWN_ONCE,
   canCreate,
   defaultCap,
@@ -196,6 +197,7 @@ export function CreateTokenForm({ agents, busy, onCreate, ownerCap = null }: Cre
   const cap = typedCap ?? defaultCap(ownerCap);
   const [expiry, setExpiry] = useState<"30" | "90" | "date">("90");
   const [date, setDate] = useState("");
+  const [confirmRisky, setConfirmRisky] = useState(true);
   const ready = canCreate({ name, permissions, all, chosen, cap, expiry, date, ownerCap });
   const reach = needsReach(permissions);
   return (
@@ -210,7 +212,7 @@ export function CreateTokenForm({ agents, busy, onCreate, ownerCap = null }: Cre
           all_agents: reach && all,
           project_ids: reach && !all ? chosen : [],
           daily_cap_usd: Number(cap).toFixed(2),
-          confirm_risky: true,
+          confirm_risky: confirmRisky,
           ...expiryFields(expiry, date),
         });
       }}
@@ -278,10 +280,10 @@ export function CreateTokenForm({ agents, busy, onCreate, ownerCap = null }: Cre
       </div>
       <div className="flex flex-col gap-1">
         <label className="flex items-center gap-2 text-[15px]">
-          <input type="checkbox" checked disabled aria-describedby="token-risky-d" readOnly /> Confirm risky actions in Zerolag
+          <input type="checkbox" checked={confirmRisky} onChange={(e) => setConfirmRisky(e.target.checked)} aria-describedby="token-risky-d" /> Confirm risky actions in Zerolag
         </label>
-        <p id="token-risky-d" className="ml-6 text-[13px] text-muted">
-          Deploying and other risky actions will wait for you here.
+        <p id="token-risky-d" className={confirmRisky ? "ml-6 text-[13px] text-muted" : "ml-6 text-[13px] text-danger"}>
+          {confirmRisky ? "Deploying and other risky actions will wait for you here." : RISKY_OFF_WARNING}
         </p>
       </div>
       <fieldset className="flex flex-col gap-1.5">
