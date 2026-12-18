@@ -56,7 +56,7 @@ async def activate(
     changed kind also starts its cursor afresh. Dropped routines are deleted (their threads
     and runs stay). The chat thread is created once and each routine gets its own thread.
     The employee's versions follow (`_sync_version`), credited to `actor` (who approved
-    the plan: "owner" or "collaborator"); closing an improvement made stale by a
+    the plan: "owner", "collaborator" or "token"); closing an improvement made stale by a
     new plan version is the caller's job, after commit."""
     plan = await load_plan(db, project.id, prd_version)
     owner_id, agent_id = project.owner_id, project.id
@@ -121,8 +121,12 @@ async def _sync_version(
         )
     else:
         return
-    # the new version is the one its jobs use from now (the deploy history)
-    await history.record_live(db, employee.project_id, employee.owner_id, made.number, None, actor)
+    # the new version is the one its jobs use from now (the deploy history, which knows the
+    # owner's side and the agent's own moves: a personal token's approval is the owner's side)
+    moved_by = "agent" if actor == "agent" else "owner"
+    await history.record_live(
+        db, employee.project_id, employee.owner_id, made.number, None, moved_by
+    )
 
 
 def _limits(routine: Routine) -> dict[str, Any] | None:
