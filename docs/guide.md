@@ -673,22 +673,39 @@ background: `POST /v1/agents` starts an agent (it honours `Idempotency-Key`), `P
 /v1/agents/{id}/messages` answers 202 with a turn, and `GET /v1/agents/{id}/turns/{turn}` shows
 how it is going. A token can start at most 10 builder turns an hour, and a Studio turn and a
 token's turn never run at once on one agent. Messages a token sent show in the builder chat as
-"From outside · {token name}".
+"From outside · {token name}". A new agent isn't started while the token's daily cap (or yours)
+is reached.
 
 `POST /v1/agents/{id}/plan/approve` approves the plan. A safe plan is approved at once. With
 "Confirm risky actions" on, a plan becomes a confirmation request when it is for an AI employee
-(it goes live at once), or adds sending, posting, deleting or paying, all actions of an app,
-connected-app tools or the browser. A team lead's request also pins its members' plans.
+(it goes live at once), or when it adds a write, send, delete or pay action (an action Zerolag
+doesn't know counts as a write), all actions of an app, connected-app tools or the browser. A team
+lead's request also pins its members' plans.
 
-Tests, feedback and previews are always direct. Improvements (start, keep, discard), revert and
-Can ask also work from a token. Keep and revert become requests when they would change a live AI
-employee or redeploy a running agent, and so does Can ask on an active AI employee. A keep
-request names the warnings it accepts.
+Tests, feedback and previews are always direct. Feedback takes `run_id`, `rating`, an optional
+`correction` and `origin` (test or activity; chat or routine for an AI employee), the same name as
+the MCP tool's (`/v1` still reads `from` when `origin` is absent). Improvements (start, keep,
+discard), revert and Can ask also work from a token. With "Confirm risky actions" on, keep and
+revert become requests when they would change a live AI employee or redeploy a running agent,
+and so does Can ask on an active AI employee; with it off they run at once. A keep request names
+the warnings it accepts. A token sets Can ask only as far as it reaches: members outside its reach
+stay on the list, and the answer doesn't name them.
+
+**What counts against the token.** Its daily cap counts the builder turns, builds, test runs,
+improvements, previews and tasks it starts. What it does is recorded as your AI tool's, never as
+your own: its feedback is never an anchor or an owner's correction, and an agent at Automatic
+asks you before releasing a change it shaped (its feedback, saved tests or a version it built). A
+request you approve runs as you.
+
+**Not yet.** The builder's list of your agents isn't limited to the token's reach, and members a
+team lead's plan drafts aren't added to the token's reach (both planned for the next plan).
 
 **Confirmation requests.** The token reads its own with `GET /v1/requests` and `GET
 /v1/requests/{id}`. Only you, signed in, answer them, on the Approvals page under "From your AI
-tools". A request that is out of date (the agent changed since) can only be declined. Requests
-expire after 7 days. Revoking a token declines its pending requests and stops its queued turns.
+tools". A request that is out of date (the agent changed since it asked) ends stale when you
+approve it: decline it and ask again. Requests expire after 7 days. Revoking a token declines its
+pending requests and stops its queued turns; a request or turn it was making as you revoked it is
+refused.
 
 ## Memory
 
