@@ -6,6 +6,7 @@ from zerolag.public_api import (  # noqa: F401  (register their calls)
     routes_agents,
     routes_build,
     routes_change,
+    routes_deploy,
     routes_meta,
     routes_requests,
     routes_try,

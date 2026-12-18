@@ -2,8 +2,9 @@
 personal token. With `use`: `list_employees`, `ask_employee`; with `delegate`: `ask_delegate`
 and `reply`; with either: `get_task` (a task this token started) and `cancel_task` (without
 `use`, only its Delegate tasks); with `read`: the `/v1`
-read calls under their `/v1` names (`list_agents` … `list_connections`), each answering exactly
-what the `/v1` call does (the same `_view`); and `whoami` (`/v1/me`) for any live token.
+read calls under their `/v1` names (`list_agents` … `get_deployment`), each answering exactly
+what the `/v1` call does (the same `_view`); with `build` and `deploy`: those calls, the same
+way; and `whoami` (`/v1/me`) for any live token.
 Streamable HTTP, stateless, JSON answers, like an employee's own MCP surface
 (`outside/mcp.py`), on the same intake and task views.
 
@@ -46,6 +47,7 @@ from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_agents as v1_agents
 from zerolag.public_api import routes_build as v1_build
 from zerolag.public_api import routes_change as v1_change
+from zerolag.public_api import routes_deploy as v1_deploy
 from zerolag.public_api import routes_meta as v1_meta
 from zerolag.public_api import routes_requests as v1_requests
 from zerolag.public_api import routes_try as v1_try
@@ -83,6 +85,7 @@ READ_TOOLS = (
     "list_approvals",
     "get_usage",
     "list_connections",  # details only with read:sensitive, as on /v1
+    "get_deployment",
 )
 USE_OR_DELEGATE = ("use", "delegate")  # a task's own tools: an employee's or Delegate's
 TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
@@ -113,6 +116,9 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
             "set_can_ask",
         ),
         "build",
+    ),
+    **dict.fromkeys(
+        ("deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"), "deploy"
     ),
     "whoami": ANY,
     "list_requests": ANY,
@@ -381,6 +387,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
 
     _read_tools(server, app)
     _build_tools(server, app)
+    _deploy_tools(server, app)
 
     # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(
@@ -707,6 +714,53 @@ def _change_tools(server: MCPServer, app: FastAPI) -> None:
     )  # fmt: skip
     async def set_can_ask(agent_id: str, member_ids: list[str]) -> dict[str, Any]:
         return await _view(app, "set_can_ask", v1_change.set_can_ask_view, agent_id, member_ids)
+
+
+def _deploy_tools(server: MCPServer, app: FastAPI) -> None:
+    """The `/v1` deploy calls (`get_deployment` needs `read`, the rest `deploy`). No answer
+    holds the agent's key."""
+
+    @server.tool(
+        description=(
+            "The agent's deployment: its status (none, deploying, running, failed, stopped), "
+            "its addresses (REST, MCP, A2A), when it went live, the version it serves and the "
+            "last error. " + AGENT_ID
+        )
+    )
+    async def get_deployment(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "get_deployment", v1_deploy.get_deployment_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Deploy the agent's current version (its key stays the same), in the background: "
+            "poll get_deployment. It may become a request the owner answers in Zerolag (poll "
+            "it with get_request). " + AGENT_ID
+        )
+    )
+    async def deploy_agent(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "deploy_agent", v1_deploy.deploy_agent_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Take a deployed agent offline. It may become a request the owner answers in "
+            "Zerolag. " + AGENT_ID
+        )
+    )
+    async def undeploy_agent(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "undeploy_agent", v1_deploy.undeploy_agent_view, agent_id)
+
+    @server.tool(
+        description=(
+            "Pause an AI employee: new routine runs stop, running ones finish, and work it "
+            "does for other agents stops. " + AGENT_ID
+        )
+    )
+    async def pause_employee(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "pause_employee", v1_deploy.pause_employee_view, agent_id)
+
+    @server.tool(description="Resume a paused AI employee. " + AGENT_ID)
+    async def resume_employee(agent_id: str) -> dict[str, Any]:
+        return await _view(app, "resume_employee", v1_deploy.resume_employee_view, agent_id)
 
 
 def route(server: MCPServer) -> Route:

@@ -44,7 +44,7 @@ DELEGATE_TOOLS = ["ask_delegate", "reply"]
 READ_TOOLS = [
     "list_agents", "get_agent", "get_plan", "list_versions", "list_tests", "list_feedback",
     "get_improvement", "get_autonomy", "list_runs", "get_run", "list_tasks", "get_task_detail",
-    "list_approvals", "get_usage", "list_connections",
+    "list_approvals", "get_usage", "list_connections", "get_deployment",
 ]  # fmt: skip
 TASK_TOOLS = ["get_task", "cancel_task"]  # `use` or `delegate`
 BUILD_TOOLS = [
@@ -57,6 +57,7 @@ BUILD_TOOLS = [
     *["start_improvement", "keep_improvement", "discard_improvement", "revert_version"],
     "set_can_ask",
 ]
+DEPLOY_TOOLS = ["deploy_agent", "undeploy_agent", "pause_employee", "resume_employee"]
 ANY_TOOLS = ["whoami", "list_requests", "get_request"]  # every live token
 ALL_TOOLS = [*EMPLOYEE_TOOLS, *DELEGATE_TOOLS, *ANY_TOOLS, *READ_TOOLS]
 USE_TOOLS = [*EMPLOYEE_TOOLS, *ANY_TOOLS]  # `use` alone doesn't imply `read`
@@ -467,6 +468,7 @@ async def test_tool_and_route_agree(running, client, agent_runs):
             ("list_approvals", {}, "/v1/approvals"),
             ("get_usage", {}, "/v1/usage"),
             ("list_connections", {}, "/v1/connections"),
+            ("get_deployment", {"agent_id": pid}, f"/v1/agents/{pid}/deployment"),
         ]
         assert {name for name, _a, _p in calls} == {"whoami", *READ_TOOLS}
         async with session(app, plain) as mcp:
@@ -494,7 +496,10 @@ async def test_tool_and_route_agree(running, client, agent_runs):
 def test_tool_permissions_cover_every_tool():
     from zerolag.outside import account_mcp
 
-    assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS) | set(BUILD_TOOLS)
+    assert set(account_mcp.TOOL_PERMISSIONS) == set(ALL_TOOLS) | set(BUILD_TOOLS) | set(
+        DEPLOY_TOOLS
+    )
+    assert {account_mcp.TOOL_PERMISSIONS[t] for t in DEPLOY_TOOLS} == {"deploy"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in BUILD_TOOLS} == {"build"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in READ_TOOLS} == {"read"}
     assert {account_mcp.TOOL_PERMISSIONS[t] for t in EMPLOYEE_TOOLS[:2]} == {"use"}
