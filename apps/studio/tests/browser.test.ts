@@ -78,7 +78,8 @@ describe("approval card browser variant", () => {
   it("has no Edit and no Always allow", () => {
     expect(isEditable(step())).toBe(false);
     expect(canAlwaysAllow({ agent_id: "a1" }, step())).toBe(false);
-    expect(canAlwaysAllow({ agent_id: "a1" }, step({ app: "gmail" }))).toBe(true);
+    const opts = [{ choice: "default" as const, sentence: "Always allow gmail: send email" }];
+    expect(canAlwaysAllow({ agent_id: "a1" }, { ...step({ app: "gmail" }), always_allow_options: opts })).toBe(true);
   });
   it("points at the screenshot route and confirms payment", () => {
     expect(screenshotUrl("ap1", "i1")).toBe("/api/approvals/ap1/items/i1/screenshot");
@@ -96,9 +97,9 @@ describe("saved-login requests and permissions", () => {
     expect(itemTitle({ app: "gmail", action: "send_email" })).toBe("Gmail · Send email");
   });
   it("shows the API's label for a permission, never the saved login's id", () => {
-    const login = { app: "browser", action: "use_login:brp_123", created_at: null, label: "Use your website login “Shop”" };
+    const login = { id: "spr_1", app: "browser", action: "use_login:brp_123", created_at: null, label: "Use your website login “Shop”" };
     expect(permissionText(login)).toBe("Use your website login “Shop”");
-    expect(permissionText({ app: "gmail", action: "send_email", created_at: null })).toBe("Gmail · Send email");
+    expect(permissionText({ id: "spr_2", app: "gmail", action: "send_email", created_at: null })).toBe("Gmail · Send email");
   });
 });
 
