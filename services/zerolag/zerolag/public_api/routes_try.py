@@ -8,9 +8,7 @@ import json
 import re
 from typing import Any
 
-from fastapi import Request
-from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,8 +16,8 @@ from zerolag.builder.models import Project
 from zerolag.feedback.routes import EMPLOYEE_ORIGINS, FeedbackBody
 from zerolag.feedback.routes import rate_run as studio_rate_run
 from zerolag.outside.keys import OutsideRefused
-from zerolag.outside.routes import _headers
 from zerolag.public_api import views
+from zerolag.public_api.body import created, json_body
 from zerolag.public_api.core import Ctx, agent, call
 from zerolag.runtime import preview
 from zerolag.versions import cases as saved
@@ -45,23 +43,6 @@ def _id_ok(value: Any) -> bool:
     return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
 
 
-async def _json_body(request: Request, sentence: str) -> dict[str, Any]:
-    """The request's JSON object body (an empty one is `{}`)."""
-    if not (await request.body()).strip():
-        return {}
-    try:
-        body = await request.json()
-    except ValueError:
-        raise OutsideRefused(422, sentence) from None
-    if not isinstance(body, dict):
-        raise OutsideRefused(422, sentence)
-    return body
-
-
-def _created(body: dict[str, Any], status: int) -> JSONResponse:
-    return JSONResponse(jsonable_encoder(body), status_code=status, headers=_headers())
-
-
 def _data(response: Response) -> Any:
     """What a Studio preview route answered: its JSON, or a sentence when the agent failed."""
     if response.status_code >= 400:
@@ -77,8 +58,8 @@ def _data(response: Response) -> Any:
 
 @call("POST", "/v1/agents/{project_id}/tests", "add_test", "build")
 async def add_test(ctx: Ctx, project_id: str) -> Any:
-    body = await _json_body(ctx.request, BAD_CASE)
-    return _created(await add_test_view(ctx, project_id, body.get("case")), 201)
+    body = await json_body(ctx.request, BAD_CASE)
+    return created(await add_test_view(ctx, project_id, body.get("case")), 201)
 
 
 async def add_test_view(ctx: Ctx, project_id: str, case: Any) -> dict[str, Any]:
@@ -102,7 +83,7 @@ def _case_body(case: Any) -> version_routes.CaseBody:
 
 @call("PUT", "/v1/agents/{project_id}/tests/{case}", "edit_test", "build")
 async def edit_test(ctx: Ctx, project_id: str, case: str) -> dict[str, Any]:
-    body = await _json_body(ctx.request, BAD_CASE)
+    body = await json_body(ctx.request, BAD_CASE)
     return await edit_test_view(ctx, project_id, case, body.get("case"))
 
 
@@ -136,8 +117,8 @@ def _version(value: Any) -> int | None:
 
 @call("POST", "/v1/agents/{project_id}/tests/runs", "run_tests", "build")
 async def run_tests(ctx: Ctx, project_id: str) -> Any:
-    body = await _json_body(ctx.request, BAD_VERSION)
-    return _created(await run_tests_view(ctx, project_id, body.get("version")), 202)
+    body = await json_body(ctx.request, BAD_VERSION)
+    return created(await run_tests_view(ctx, project_id, body.get("version")), 202)
 
 
 async def run_tests_view(ctx: Ctx, project_id: str, version: Any = None) -> dict[str, Any]:
@@ -187,12 +168,12 @@ async def get_test_run_view(ctx: Ctx, project_id: str, run_id: str) -> dict[str,
 
 @call("POST", "/v1/agents/{project_id}/feedback", "give_feedback", "build")
 async def give_feedback(ctx: Ctx, project_id: str) -> Any:
-    body = await _json_body(ctx.request, BAD_FEEDBACK)
+    body = await json_body(ctx.request, BAD_FEEDBACK)
     view = await give_feedback_view(
         ctx, project_id, body.get("run_id"), body.get("rating"), body.get("correction"),
         body.get("from"),
     )  # fmt: skip
-    return _created(view, 201)
+    return created(view, 201)
 
 
 async def give_feedback_view(
@@ -245,7 +226,7 @@ async def start_preview_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/preview/runs", "preview_run", "build")
 async def preview_run(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    body = await _json_body(ctx.request, BAD_INPUT)
+    body = await json_body(ctx.request, BAD_INPUT)
     return await preview_run_view(ctx, project_id, body.get("input"))
 
 
@@ -264,7 +245,7 @@ async def preview_run_view(ctx: Ctx, project_id: str, text: Any) -> dict[str, An
 
 @call("POST", "/v1/agents/{project_id}/preview/messages", "preview_chat", "build")
 async def preview_chat(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    body = await _json_body(ctx.request, BAD_CHAT)
+    body = await json_body(ctx.request, BAD_CHAT)
     return await preview_chat_view(
         ctx, project_id, body.get("message"), body.get("conversation_id")
     )

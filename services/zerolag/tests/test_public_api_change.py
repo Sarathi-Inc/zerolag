@@ -28,6 +28,7 @@ from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
 from zerolag.handoffs import members
+from zerolag.improve import gate
 from zerolag.improve.models import Improvement
 from zerolag.outside.models import TokenEvent, TokenRequest
 from zerolag.runtime import deploy
@@ -60,14 +61,14 @@ def deploys(monkeypatch) -> list[dict]:
     return calls
 
 
-async def _deployed(app, pid: str, build_id: str | None) -> None:
+async def _deployed(app, pid: str, build_id: str | None, status: str = "running") -> None:
     async with app.state.sessionmaker() as s:
         owner = (await s.get(Project, pid)).owner_id
         s.add(
             AgentRuntime(
                 project_id=pid,
                 owner_id=owner,
-                deployed_status="running",
+                deployed_status=status,
                 deployed_build_id=build_id,
                 slug="x",
             )
@@ -125,7 +126,7 @@ async def test_keep_on_a_deployed_agent_is_a_request_and_approving_releases(
     async with app.state.sessionmaker() as s:
         row = await s.get(TokenRequest, req["id"])
         assert row.pin_json == {"improvement": iid, "base": v2.number}
-        assert row.payload_json == {"accept_warnings": True}
+        assert row.payload_json == {"accept_warnings": True, "accepted": []}
         event = await s.scalar(select(TokenEvent))
     assert event.outcome == "requested" and event.project_id == pid
     assert await _current(app, pid) == v2.number and deploys == []
@@ -435,3 +436,78 @@ async def test_change_tools_over_mcp(running, client):
         assert _error(r).endswith(": That agent wasn't found.")
         tools = {t.name for t in (await mcp.list_tools()).tools}
     assert {"start_improvement", "keep_improvement", "discard_improvement"} <= tools
+
+
+# --- fix round 1 -------------------------------------------------------------------------
+
+SAME = ({"a": True, "b": False, "c": False}, {"a": True, "b": False, "c": False})
+
+
+async def test_a_keep_request_names_the_warnings_it_accepts(app, client, monkeypatch, deploys):
+    c, oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch, SAME)
+    await _deployed(app, pid, v2.build_id)
+    _t, plain = await _make(app, oid, permissions=["build"])
+    h = _auth(plain)
+    r = await client.post(_keep(pid, iid), headers=h)  # warnings not accepted
+    assert r.status_code == 409
+    assert r.json()["detail"] == (
+        "This proposal has warnings: it doesn't fix a failing test. Approve again to accept them."
+    )
+    r = await client.post(_keep(pid, iid), json={"accept_warnings": True}, headers=h)
+    assert r.status_code == 202, r.text
+    name = await _name(app, oid, pid)
+    warning = gate.RULE_TEXT["gain"]
+    assert r.json()["request"]["summary"] == (
+        f"Keep the improvement to {name}, accepting: {warning}"
+    )
+    listed = (await c.get("/api/token-requests")).json()["requests"][0]
+    assert listed["summary"].endswith(f"accepting: {warning}")
+    assert listed["changes"] == [warning]
+    r = await c.post(DECIDE.format(listed["id"]), json={"approve": True})
+    assert r.json()["status"] == "approved", r.json()
+    assert await _current(app, pid) == v2.number + 1
+
+
+async def test_a_keep_without_warnings_shows_no_changes(app, client, monkeypatch, deploys):
+    c, oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    await _deployed(app, pid, v2.build_id)
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_keep(pid, iid), json={"accept_warnings": True}, headers=_auth(plain))
+    assert r.status_code == 202, r.text
+    listed = (await c.get("/api/token-requests")).json()["requests"][0]
+    assert listed["summary"] == f"Keep the improvement to {await _name(app, oid, pid)}"
+    assert listed["changes"] is None
+
+
+async def test_a_stopped_agents_keep_runs_at_once(app, client, monkeypatch, deploys):
+    _c, oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    await _deployed(app, pid, v2.build_id, status="stopped")
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_keep(pid, iid), headers=_auth(plain))
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == v2.number + 1 and deploys == []
+
+
+async def test_a_stopped_agents_revert_runs_at_once(app, client, deploys):
+    _c, oid = await _login(app)
+    pid, _b1, b2, _versions = await _two_versions_with_files(app, oid)
+    await _deployed(app, pid, b2, status="stopped")
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_revert(pid), json={"version": 1}, headers=_auth(plain))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"version": 1} and deploys == []
+
+
+async def test_a_paused_employees_keep_is_a_request(app, client, monkeypatch):
+    fake = FakeReplays({"a": True, "b": False}, {"a": True, "b": True})
+    c, oid, employee, _stages = await _employee_setup(app, monkeypatch, fake)
+    pid = employee.project_id
+    body = await _improve_employee(c, pid)
+    async with app.state.sessionmaker() as s:
+        (await s.get(Employee, employee.id)).status = "paused"
+        await s.commit()
+    _t, plain = await _make(app, oid, permissions=["build"])
+    r = await client.post(_keep(pid, body["id"]), headers=_auth(plain))
+    assert r.status_code == 202, r.text
+    assert r.json()["request"]["call"] == "keep_improvement"
+    assert await _current(app, pid) == 1

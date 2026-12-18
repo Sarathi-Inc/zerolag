@@ -22,15 +22,15 @@ from zerolag.employees.models import Employee
 from zerolag.generate.build import build_running, busy_message
 from zerolag.handoffs import members
 from zerolag.handoffs.members import CanAskError, Member
-from zerolag.improve import gate
+from zerolag.improve import gate, improver
 from zerolag.improve import release as release_mod
 from zerolag.improve import routes as improve_routes
 from zerolag.improve.models import Improvement
 from zerolag.improve.start import Refused as ImproveRefused
 from zerolag.outside.keys import OutsideRefused
 from zerolag.public_api import requests
+from zerolag.public_api.body import created, json_body
 from zerolag.public_api.core import AGENT_NOT_FOUND, Ctx, Requested, agent, call, request_for
-from zerolag.public_api.routes_try import _created, _json_body
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import AgentAccess
@@ -43,7 +43,7 @@ REVERT = "revert_version"
 CAN_ASK = "set_can_ask"
 IMPROVEMENT_NOT_FOUND = "That improvement wasn't found."
 BAD_KEEP = "`accept_warnings` must be true or false."
-BAD_REASON = "The reason must be text of at most 300 characters."
+BAD_REASON = f"The reason must be text of at most {improver.MAX_REASON:,} characters."
 BAD_VERSION = "The version must be a whole number of 1 or more."
 BAD_MEMBERS = "`member_ids` must be a list of agent ids."
 
@@ -102,7 +102,7 @@ async def _improvement(db: AsyncSession, project: Project, iid: str) -> Improvem
 
 @call("POST", "/v1/agents/{project_id}/improvements", "start_improvement", "build")
 async def start_improvement(ctx: Ctx, project_id: str) -> Any:
-    return _created(await start_improvement_view(ctx, project_id), 202)
+    return created(await start_improvement_view(ctx, project_id), 202)
 
 
 async def start_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
@@ -114,7 +114,7 @@ async def start_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 @call("POST", "/v1/agents/{project_id}/improvements/{improvement}/discard", "discard_improvement",
       "build")  # fmt: skip
 async def discard_improvement(ctx: Ctx, project_id: str, improvement: str) -> dict[str, Any]:
-    body = await _json_body(ctx.request, BAD_REASON)
+    body = await json_body(ctx.request, BAD_REASON)
     return await discard_improvement_view(ctx, project_id, improvement, body.get("reason"))
 
 
@@ -135,7 +135,7 @@ async def discard_improvement_view(
 
 @call("POST", "/v1/agents/{project_id}/improvements/{improvement}/keep", KEEP, "build")
 async def keep_improvement(ctx: Ctx, project_id: str, improvement: str) -> dict[str, Any]:
-    body = await _json_body(ctx.request, BAD_KEEP)
+    body = await json_body(ctx.request, BAD_KEEP)
     return await keep_improvement_view(
         ctx, project_id, improvement, body.get("accept_warnings", False)
     )
@@ -151,19 +151,29 @@ async def _keep(
     return {"version": out["current"], "notice": out.get("notice")}
 
 
-async def _refuse_keep_early(ctx: Ctx, project: Project, row: Improvement, accept: bool) -> None:
-    """What the release would refuse anyway, refused before any request is made."""
+def _warnings(settings: Any, row: Improvement) -> list[str]:
+    """The release check's warnings on the proposal, as the Studio words them (a Level 7
+    proposal, made before the gate, has none)."""
+    if row.gate_passed is None:
+        return []
+    _blocking, warnings = release_mod.gate_failed(row, release_mod.scorecard(settings, row))
+    return [gate.RULE_TEXT[w] for w in warnings]
+
+
+async def _refuse_keep_early(
+    ctx: Ctx, project: Project, row: Improvement, accept: bool
+) -> list[str]:
+    """What the release would refuse anyway, refused before any request is made. Returns the
+    warnings the keep accepts."""
     if row.status != "review":
         raise OutsideRefused(409, release_mod.NOT_IN_REVIEW)
-    card = release_mod.scorecard(ctx.request.app.state.settings, row)
+    settings = ctx.request.app.state.settings
+    card = release_mod.scorecard(settings, row)
     if (blocked := release_mod.blocked_sentence(row, card)) is not None:
         raise OutsideRefused(409, blocked)
-    _blocking, warnings = (
-        release_mod.gate_failed(row, card) if row.gate_passed is not None else ([], [])
-    )
+    warnings = _warnings(settings, row)
     if warnings and not accept:
-        listed = "; ".join(gate.RULE_TEXT[w] for w in warnings)
-        raise OutsideRefused(409, gate.GATE_WARNINGS.format(list=listed))
+        raise OutsideRefused(409, gate.GATE_WARNINGS.format(list="; ".join(warnings)))
     _refuse_busy(project)
     current = await versions_store.current_version(ctx.db, project.id)
     if current is None or current.id != row.base_version_id:
@@ -173,6 +183,7 @@ async def _refuse_keep_early(ctx: Ctx, project: Project, row: Improvement, accep
             )
         except ImproveRefused as e:
             raise _refused(e) from None
+    return warnings
 
 
 async def keep_improvement_view(
@@ -184,11 +195,14 @@ async def keep_improvement_view(
     project, db = access.project, ctx.db
     row = await _improvement(db, project, improvement_id)
     if await _goes_live(ctx, project):
-        await _refuse_keep_early(ctx, project, row, accept_warnings)
+        accepted = await _refuse_keep_early(ctx, project, row, accept_warnings)
         name = await members.name_of(db, ctx.owner.id, project.id)
         pin = {"improvement": row.id, "base": await _current_number(db, project.id)}
-        payload = {"accept_warnings": accept_warnings}
+        # the warnings it accepts, as the owner is shown them: nothing else is accepted
+        payload = {"accept_warnings": accept_warnings, "accepted": accepted}
         summary = f"Keep the improvement to {name}"
+        if accepted:
+            summary += f", accepting: {'; '.join(accepted)}"
         raise Requested(await requests.create(db, ctx.token, KEEP, project, summary, pin, payload))
     return await _keep(ctx.owner, access, ctx.request, row.id, accept_warnings)
 
@@ -201,6 +215,18 @@ async def _keep_stale(db: AsyncSession, project: Project, pin: dict, payload: di
     return await _current_number(db, project.id) != pin.get("base")
 
 
+def _accepted(payload: dict) -> list[str]:
+    accepted = payload.get("accepted")
+    return [w for w in accepted if isinstance(w, str)] if isinstance(accepted, list) else []
+
+
+async def _keep_changes(
+    db: AsyncSession, project: Project, pin: dict, payload: dict
+) -> list[str] | None:
+    """The release check's warnings the owner accepts by approving, if any."""
+    return _accepted(payload) or None
+
+
 async def _keep_as_owner(
     app: FastAPI, owner: User, project: Project, pin: dict, payload: dict
 ) -> dict[str, Any]:
@@ -208,8 +234,13 @@ async def _keep_as_owner(
         project = await db.get(Project, project.id)
         if project is None or await _keep_stale(db, project, pin, payload):
             raise OutsideRefused(409, requests.OUT_OF_DATE)
+        row = await db.get(Improvement, str(pin["improvement"]))
+        accepted = _accepted(payload)
+        assert row is not None  # not stale
+        if not set(_warnings(app.state.settings, row)) <= set(accepted):
+            raise OutsideRefused(409, requests.OUT_OF_DATE)  # a warning the owner wasn't shown
         access = _access(db, owner, project)
-        accept = payload.get("accept_warnings") is True
+        accept = payload.get("accept_warnings") is True and bool(accepted)
         done = await _keep(owner, access, request_for(app), str(pin["improvement"]), accept)
         await db.commit()
     return done
@@ -220,7 +251,7 @@ async def _keep_as_owner(
 
 @call("POST", "/v1/agents/{project_id}/versions/revert", REVERT, "build")
 async def revert_version(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    body = await _json_body(ctx.request, BAD_VERSION)
+    body = await json_body(ctx.request, BAD_VERSION)
     return await revert_version_view(ctx, project_id, body.get("version"))
 
 
@@ -326,7 +357,7 @@ async def _set_can_ask(
 
 @call("PUT", "/v1/agents/{project_id}/can-ask", CAN_ASK, "build")
 async def set_can_ask(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    body = await _json_body(ctx.request, BAD_MEMBERS)
+    body = await json_body(ctx.request, BAD_MEMBERS)
     return await set_can_ask_view(ctx, project_id, body.get("member_ids"))
 
 
@@ -374,6 +405,6 @@ async def _can_ask_as_owner(
         return await _set_can_ask(app, db, owner.id, project.id, ids)
 
 
-requests.register(KEEP, _keep_as_owner, _keep_stale)
+requests.register(KEEP, _keep_as_owner, _keep_stale, changes=_keep_changes)
 requests.register(REVERT, _revert_as_owner, _revert_stale)
 requests.register(CAN_ASK, _can_ask_as_owner, _can_ask_stale)
