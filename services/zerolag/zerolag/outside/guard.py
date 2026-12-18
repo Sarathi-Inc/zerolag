@@ -15,9 +15,10 @@ outside access on: GET only, no key, no body, no rate limit.
 
 With `mode="token"` (Zerolag's own MCP server at `/mcp`) there is no slug: the bearer is a
 personal token (`tokens.authenticate`, its last use committed) whose owner isn't disabled,
-the minute limit counts by the token's id, and the caller is a `TokenCaller`. Each mode takes
-only its own kind: an employee key on `/mcp`, or a personal token on `/employees/<slug>/…`, is
-refused (401).
+the minute limit counts by the token's id, and the caller is a `TokenCaller`. An employee key on
+`/mcp` is refused (401). On `/employees/<slug>/…` a use token (`use`, reaching that employee) is
+taken in a key's place (`keys.authenticate`): the caller is a `Caller` whose `key` is the token;
+any other personal token is refused (401).
 """
 
 from collections.abc import Awaitable, Callable, MutableMapping
@@ -48,7 +49,7 @@ WS_POLICY = 1008  # websocket close code: policy violation
 @dataclass(frozen=True)
 class Caller:
     employee: Employee
-    key: EmployeeKey
+    key: EmployeeKey | PersonalToken  # a use token in a key's place
     slug: str
 
 
@@ -63,7 +64,7 @@ STATE_KEY = "outside_caller"  # scope["state"][STATE_KEY] holds the same caller
 
 
 def caller() -> Caller:
-    """The key calling right now. Raises LookupError outside a key-guarded call (a token's
+    """The key (or use token) calling an employee's address right now. Raises LookupError outside a key-guarded call (a token's
     call included)."""
     found = CALLER.get()
     if isinstance(found, Caller):

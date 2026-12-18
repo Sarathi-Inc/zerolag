@@ -24,7 +24,7 @@ from test_employees import _employee, _plan
 from test_feedback_inbox import _add as _feedback
 from test_generate_build import _login, _project
 from test_memory_jobs import FINAL, _owner
-from test_outside_routes import BAD_KEY, NO_TASK, _assert_public_headers, _auth, _base
+from test_outside_routes import NO_TASK, _assert_public_headers, _auth, _base
 from test_outside_tasks import _task, _until, gate, running_app, settings
 from test_personal_tokens import _make as _make_token
 from test_public_api_activity import _connections, _spend, agent_runs
@@ -342,9 +342,12 @@ async def test_keys_and_tokens_dont_open_each_others_surfaces(running, client):
         r = await client.post("/mcp", json=LIST, headers=headers)
         assert (r.status_code, r.json()) == (401, {"detail": BAD_TOKEN}), bearer
         _assert_public_headers(r)
+    # On an employee's address only a use token that reaches it stands in for a key (plan 3,
+    # `test_use_token_addresses`); one that doesn't reach it is refused with the tokens' sentence.
+    _other, unreached = await _token(app, owner, ids=[], delegate=True)
     for path in ("/mcp", "/v1/tasks"):
-        r = await client.post(_base(employee) + path, json=LIST, headers=RPC | _auth(token_plain))
-        assert (r.status_code, r.json()) == (401, {"detail": BAD_KEY}), path
+        r = await client.post(_base(employee) + path, json=LIST, headers=RPC | _auth(unreached))
+        assert (r.status_code, r.json()) == (401, {"detail": BAD_TOKEN}), path
     # The token's own way in: the exact path, any method past the guard to the transport.
     r = await client.post("/mcp", json=LIST, headers=RPC | _auth(token_plain))
     assert r.status_code == 200, r.text

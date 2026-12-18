@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from zerolag.accounts.models import User
 from zerolag.employees.models import Employee
 from zerolag.outside import tasks as ot
+from zerolag.outside import tokens
 from zerolag.outside.keys import NOT_FOUND, OutsideRefused
 from zerolag.outside.models import EmployeeKey, EmployeeTask, PersonalToken
 from zerolag.outside.permissions import has
@@ -92,11 +93,7 @@ def _reaches(token: PersonalToken, employee: Employee | None) -> None:
     if employee is None:
         if not has(token, "delegate"):
             raise OutsideRefused(403, NO_DELEGATE)
-    elif (
-        employee.owner_id != token.owner_id
-        or not has(token, "use")
-        or not (token.all_agents or employee.project_id in (token.project_ids or []))
-    ):
+    elif not tokens.can_use(token, employee.owner_id, employee.project_id):
         raise OutsideRefused(404, NOT_FOUND)
 
 

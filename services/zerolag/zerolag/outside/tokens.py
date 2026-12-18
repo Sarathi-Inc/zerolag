@@ -22,7 +22,7 @@ from zerolag.config import Settings
 from zerolag.employees.models import Employee
 from zerolag.outside.keys import LAST_USED_EVERY, OutsideRefused
 from zerolag.outside.models import PersonalToken
-from zerolag.outside.permissions import normalise
+from zerolag.outside.permissions import has, normalise
 from zerolag.proxy.tokens import hash_token
 
 TOKEN_PREFIX = "zlp_"
@@ -210,6 +210,23 @@ async def authenticate(db: AsyncSession, bearer: str | None, now: datetime) -> P
     if token.last_used_at is None or now - token.last_used_at >= LAST_USED_EVERY:
         token.last_used_at = now
     return token
+
+
+def can_use(token: PersonalToken, owner_id: str, project_id: str) -> bool:
+    """Whether the token may use this agent (call it, or hand it tasks): it has `use`, and the
+    agent is its owner's own and in its reach."""
+    return (
+        has(token, "use")
+        and token.owner_id == owner_id
+        and (token.all_agents or project_id in (token.project_ids or []))
+    )
+
+
+async def owner_live(db: AsyncSession, token: PersonalToken) -> None:
+    """Refuses (401, the bad-token sentence) a token whose owner is gone or disabled."""
+    owner = await db.get(User, token.owner_id)
+    if owner is None or owner.disabled_at is not None:
+        raise OutsideRefused(401, BAD_TOKEN)
 
 
 async def reachable_projects(db: AsyncSession, token: PersonalToken) -> list[Project]:

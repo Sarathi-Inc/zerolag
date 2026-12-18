@@ -2,7 +2,7 @@
 the same address) and its public card at `/employees/<slug>/.well-known/agent-card.json`.
 
 One handler serves every employee: `KeyGuard` in front of the RPC route finds the employee
-and key from the slug and the bearer key, and each call reads that caller from its call
+and key (or use token) from the slug and the bearer, and each call reads that caller from its call
 context (put there by `_ContextBuilder`, from the guarded request's scope). A message is a
 task, through the same intake as REST; it is returned at once. Refusals inside a call are
 A2A errors with REST's sentences: an unknown task (or another key's) is `TaskNotFoundError`,
@@ -197,16 +197,32 @@ class EmployeeTaskHandler(RequestHandler):
         found = (context.state if context is not None else {}).get(STATE_KEY)
         return found if found is not None else caller()
 
-    async def _run[T](self, call: Awaitable[T]) -> T:
+    async def _run[T](
+        self,
+        call: Awaitable[T],
+        context: ServerCallContext | None = None,
+        name: str | None = None,
+    ) -> T:
+        """The call, its refusals as A2A errors. With `name`, a use token's call is recorded
+        in its audit log under that (`/mcp`'s) name before the answer."""
+        status = 500
         try:
-            return await call
+            answer = await call
+            status = 200
+            return answer
         except OutsideRefused as exc:
+            status = exc.status
             raise _error(exc) from None
         except A2AError:
+            status = 400
             raise
         except Exception as exc:  # noqa: BLE001  (its type only: a message may hold data)
             log.error("an A2A call failed: %s", type(exc).__name__)
             raise InternalError(UNEXPECTED) from None
+        finally:
+            if name is not None:
+                who = self._caller(context)
+                await routes.audited(self.app, who.key, name, who.employee, status)
 
     async def _view(self, task: EmployeeTask) -> A2ATask:
         return a2a_task(await ot.view(self.app, task))
@@ -238,13 +254,13 @@ class EmployeeTaskHandler(RequestHandler):
             task = await intake.start(self.app, who.employee, who.key, body, idem)
             return await self._view(task)
 
-        return await self._run(send())
+        return await self._run(send(), context, "ask_employee")
 
     async def on_get_task(self, params: GetTaskRequest, context: ServerCallContext) -> A2ATask:
         async def get() -> A2ATask:
             return await self._view(await self._own(context, params.id))
 
-        return await self._run(get())
+        return await self._run(get(), context, "get_task")
 
     async def on_cancel_task(
         self, params: CancelTaskRequest, context: ServerCallContext
@@ -255,7 +271,7 @@ class EmployeeTaskHandler(RequestHandler):
             task = await self._own(context, params.id)
             return await self._view(await ot.cancel(self.app, task))
 
-        return await self._run(cancel())
+        return await self._run(cancel(), context, "cancel_task")
 
     async def on_list_tasks(
         self, params: ListTasksRequest, context: ServerCallContext
@@ -296,7 +312,7 @@ class EmployeeTaskHandler(RequestHandler):
                     del view.artifacts[:]
             return ListTasksResponse(tasks=views, next_page_token=nxt or "", page_size=size)
 
-        return await self._run(page())
+        return await self._run(page(), context, "list_tasks")
 
     async def on_message_send_stream(
         self, params: SendMessageRequest, context: ServerCallContext

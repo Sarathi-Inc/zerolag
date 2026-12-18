@@ -7,7 +7,7 @@ time outside access is switched on and never changed after.
 import base64
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,9 @@ from zerolag.employees.names import employee_name
 from zerolag.outside.models import EmployeeKey
 from zerolag.proxy.tokens import hash_token
 from zerolag.runtime.models import slugify
+
+if TYPE_CHECKING:
+    from zerolag.outside.models import PersonalToken
 
 KEY_PREFIX = "zle_"
 SECRET_PREFIX = "whsec_"
@@ -135,10 +138,23 @@ async def rotate_webhook_secret(
 
 async def authenticate(
     db: AsyncSession, slug: str, bearer: str | None
-) -> tuple[Employee, EmployeeKey]:
+) -> tuple[Employee, "EmployeeKey | PersonalToken"]:
+    """The employee at `slug` (outside access on) and who calls it: one of its keys, or a
+    personal token with `use` that reaches it (a use token). A bad token is refused with the
+    tokens' sentence, a bad key with the keys'."""
+    from zerolag.outside import tokens  # lazy: tokens imports this module
+
     employee = await db.scalar(select(Employee).where(Employee.slug == slug))
     if employee is None or not employee.outside_enabled:
         raise OutsideRefused(404, NOT_FOUND)
+    if bearer and bearer.startswith(tokens.TOKEN_PREFIX):
+        token = await tokens.authenticate(db, bearer, datetime.now(UTC))
+        await tokens.owner_live(db, token)
+        if not tokens.can_use(token, employee.owner_id, employee.project_id):
+            raise OutsideRefused(401, tokens.BAD_TOKEN)
+        if employee.status == "paused":
+            raise OutsideRefused(409, PAUSED)
+        return employee, token
     key = None
     if bearer and bearer.startswith(KEY_PREFIX):
         key = await db.scalar(

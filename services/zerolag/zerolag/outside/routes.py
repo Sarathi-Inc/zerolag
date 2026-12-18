@@ -1,7 +1,9 @@
 """The public tasks API of an AI employee: `/employees/<slug>/…` on the API host.
 
-No Zerolag login applies here: an employee key (`Authorization: Bearer zle_…`) does, checked
-on every request (and every REAUTH_S on an open event stream). Its shape follows the `task`
+No Zerolag login applies here: an employee key (`Authorization: Bearer zle_…`) does, or the
+owner's use token (`zlp_…` with `use`, reaching this employee), checked on every request (and
+every REAUTH_S on an open event stream). A token's tasks are its own (as a key's are), it sends
+no webhook, and each of its calls is in its audit log (as on `/mcp`). Its shape follows the `task`
 template's, so a caller who knows one knows the other:
 
 - `GET /health` (no key): `{"ok": true}` while outside access is on.
@@ -33,14 +35,15 @@ from sqlalchemy import select
 from starlette.background import BackgroundTask
 
 from zerolag.employees.models import Employee
-from zerolag.outside import intake
+from zerolag.outside import audit, intake
 from zerolag.outside import tasks as ot
 from zerolag.outside.intake import (
     RETRY_AFTER_S,
     TOO_FAST,
+    TOO_FAST_TOKEN,
 )
 from zerolag.outside.keys import NOT_FOUND, OutsideRefused, authenticate
-from zerolag.outside.models import EmployeeKey, EmployeeTask, EmployeeTaskEvent
+from zerolag.outside.models import EmployeeKey, EmployeeTask, EmployeeTaskEvent, PersonalToken
 from zerolag.runtime.proxy import (
     BODY_TIMEOUT_S,
     CHALLENGE,
@@ -107,6 +110,24 @@ def _refused(exc: OutsideRefused) -> JSONResponse:
     return _error(exc.status, exc.sentence, exc.retry_after)
 
 
+Caller = EmployeeKey | PersonalToken
+
+
+async def audited(app: FastAPI, caller: Caller, call: str, employee: Employee, status: int) -> None:
+    """A use token's call is recorded in its audit log (named as `/mcp`'s), committed before
+    the answer; a key's isn't."""
+    if isinstance(caller, PersonalToken):
+        outcome = "done" if status < 400 else "refused" if status < 500 else "failed"
+        await audit.record_call(app, caller, call, outcome, status, employee.project_id)
+
+
+async def _answer(
+    app: FastAPI, caller: Caller, call: str, employee: Employee, answer: Response
+) -> Response:
+    await audited(app, caller, call, employee, answer.status_code)
+    return answer
+
+
 # --- who is asking ---------------------------------------------------------------------------
 
 
@@ -116,7 +137,7 @@ def _bearer(request: Request) -> str | None:
 
 
 async def _authenticate(app: FastAPI, slug: str, bearer: str | None):
-    """(employee, key), with the key's last use committed. Raises OutsideRefused."""
+    """(employee, key or use token), with its last use committed. Raises OutsideRefused."""
     if not SLUG.fullmatch(slug):
         raise OutsideRefused(404, NOT_FOUND)
     async with app.state.sessionmaker() as db:
@@ -141,11 +162,12 @@ def _rate_ok(app: FastAPI, key_id: str) -> bool:
     return True
 
 
-async def _caller(request: Request, slug: str) -> tuple[Employee, EmployeeKey]:
+async def _caller(request: Request, slug: str) -> tuple[Employee, Caller]:
     app = request.app
     employee, key = await _authenticate(app, slug, _bearer(request))
-    if not _rate_ok(app, key.id):
-        raise OutsideRefused(429, TOO_FAST, RETRY_AFTER_S)
+    if not _rate_ok(app, key.id):  # ids differ by prefix: one count with `/mcp`'s is safe
+        token = isinstance(key, PersonalToken)
+        raise OutsideRefused(429, TOO_FAST_TOKEN if token else TOO_FAST, RETRY_AFTER_S)
     return employee, key
 
 
@@ -202,30 +224,33 @@ async def create(slug: str, request: Request) -> Response:
     app = request.app
     try:
         employee, key = await _caller(request, slug)
+    except OutsideRefused as exc:
+        return _refused(exc)
+    try:
         idem = request.headers.get("idempotency-key") or None
         if idem is not None and len(idem) > MAX_IDEMPOTENCY_KEY:
             raise OutsideRefused(400, BAD_IDEMPOTENCY_KEY)
         body = await _body(request)
         task = await intake.start(app, employee, key, body, idem)
     except OutsideRefused as exc:
-        return _refused(exc)
-    return _json(await ot.view(app, task), 202)
+        return await _answer(app, key, "ask_employee", employee, _refused(exc))
+    return await _answer(app, key, "ask_employee", employee, _json(await ot.view(app, task), 202))
 
 
 async def page_tasks(
-    app: FastAPI, key: EmployeeKey, statuses: list[str] | None, size: int, cursor: str | None
+    app: FastAPI, key: Caller, statuses: list[str] | None, size: int, cursor: str | None
 ) -> tuple[list[EmployeeTask], str | None]:
-    """A page of this key's tasks, newest first, and the cursor of the next page (None on the
-    last). `cursor` is a task id of this key's from the page before; any other is refused."""
-    query = select(EmployeeTask).where(EmployeeTask.key_id == key.id)
+    """A page of this key's (or use token's) tasks, newest first, and the cursor of the next
+    page (None on the last). `cursor` is a task id of the caller's from the page before; any
+    other is refused."""
+    column = EmployeeTask.token_id if isinstance(key, PersonalToken) else EmployeeTask.key_id
+    query = select(EmployeeTask).where(column == key.id)
     if statuses:
         query = query.where(EmployeeTask.status.in_(statuses))
     async with app.state.sessionmaker() as db:
         if cursor:
             after = await db.scalar(
-                select(EmployeeTask.created_at).where(
-                    EmployeeTask.id == cursor, EmployeeTask.key_id == key.id
-                )
+                select(EmployeeTask.created_at).where(EmployeeTask.id == cursor, column == key.id)
             )
             if after is None:
                 raise OutsideRefused(400, BAD_CURSOR)
@@ -256,7 +281,10 @@ async def list_tasks(
 ) -> Response:
     app = request.app
     try:
-        _employee, key = await _caller(request, slug)
+        employee, key = await _caller(request, slug)
+    except OutsideRefused as exc:
+        return _refused(exc)
+    try:
         if status and status not in STATUSES:
             raise OutsideRefused(400, BAD_STATUS)
         try:
@@ -267,29 +295,37 @@ async def list_tasks(
             raise OutsideRefused(400, BAD_PAGE_LIMIT)
         page, next_cursor = await page_tasks(app, key, [status] if status else None, size, cursor)
     except OutsideRefused as exc:
-        return _refused(exc)
-    return _json({"tasks": [await ot.view(app, t) for t in page], "next_cursor": next_cursor})
+        return await _answer(app, key, "list_tasks", employee, _refused(exc))
+    answer = _json({"tasks": [await ot.view(app, t) for t in page], "next_cursor": next_cursor})
+    return await _answer(app, key, "list_tasks", employee, answer)
 
 
 @router.get(PREFIX + "/v1/tasks/{task_id}")
 async def get_task(slug: str, task_id: str, request: Request) -> Response:
+    app = request.app
     try:
-        _employee, key = await _caller(request, slug)
-        task = await intake.own_task(request.app, key, task_id)
+        employee, key = await _caller(request, slug)
     except OutsideRefused as exc:
         return _refused(exc)
-    return _json(await ot.view(request.app, task))
+    try:
+        task = await intake.own_task(app, key, task_id)
+    except OutsideRefused as exc:
+        return await _answer(app, key, "get_task", employee, _refused(exc))
+    return await _answer(app, key, "get_task", employee, _json(await ot.view(app, task)))
 
 
 @router.post(PREFIX + "/v1/tasks/{task_id}/cancel")
 async def cancel_task(slug: str, task_id: str, request: Request) -> Response:
     app = request.app
     try:
-        _employee, key = await _caller(request, slug)
-        task = await ot.cancel(app, await intake.own_task(app, key, task_id))
+        employee, key = await _caller(request, slug)
     except OutsideRefused as exc:
         return _refused(exc)
-    return _json(await ot.view(app, task))
+    try:
+        task = await ot.cancel(app, await intake.own_task(app, key, task_id))
+    except OutsideRefused as exc:
+        return await _answer(app, key, "cancel_task", employee, _refused(exc))
+    return await _answer(app, key, "cancel_task", employee, _json(await ot.view(app, task)))
 
 
 @router.get(PREFIX + "/v1/tasks/{task_id}/events")
@@ -297,6 +333,9 @@ async def task_events(slug: str, task_id: str, request: Request) -> Response:
     app = request.app
     try:
         employee, key = await _caller(request, slug)
+    except OutsideRefused as exc:
+        return _refused(exc)
+    try:
         task = await intake.own_task(app, key, task_id)
         raw = request.headers.get("last-event-id", "").strip()
         try:
@@ -304,14 +343,24 @@ async def task_events(slug: str, task_id: str, request: Request) -> Response:
         except ValueError:
             raise OutsideRefused(400, BAD_EVENT_ID) from None
     except OutsideRefused as exc:
-        return _refused(exc)
+        return await _answer(app, key, "get_task", employee, _refused(exc))
     release_key = _take(app.state.outside_key_streams, key.id, MAX_KEY_STREAMS)
     if release_key is None:
-        return _error(429, STREAMS_FULL, RETRY_AFTER_S)
+        return await _answer(
+            app, key, "get_task", employee, _error(429, STREAMS_FULL, RETRY_AFTER_S)
+        )
     release_employee = _take(app.state.outside_streams, employee.id, MAX_STREAMS)
     if release_employee is None:
         release_key()
-        return _error(429, STREAMS_FULL, RETRY_AFTER_S)
+        return await _answer(
+            app, key, "get_task", employee, _error(429, STREAMS_FULL, RETRY_AFTER_S)
+        )
+    try:
+        await audited(app, key, "get_task", employee, 200)
+    except BaseException:
+        release_employee()
+        release_key()
+        raise
 
     def release() -> None:  # once each, however often it is called
         release_employee()
