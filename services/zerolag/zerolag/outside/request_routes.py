@@ -28,6 +28,7 @@ async def signed_in_only(request: Request) -> None:
 
 
 OPEN = ("pending", "approving")
+CONNECTION_FIELDS = ("app", "kind", "label", "address")
 
 router = APIRouter(
     prefix="/api/token-requests",
@@ -60,6 +61,33 @@ async def list_requests(
             stmt.order_by(TokenRequest.created_at.desc(), TokenRequest.id.desc()).limit(LIMIT)
         )
     )
+    return {"requests": await _owner_views(db, rows)}
+
+
+@router.get("/{request_id}")
+async def get_request(request_id: str, db: Db, owner: Owner) -> dict[str, Any]:
+    """One request, any status, as the list shows it: the Connections page opens a connection
+    request with it. Another owner's is "not found"."""
+    await requests.expire(db, owner_id=owner.id)
+    row = await db.scalar(
+        select(TokenRequest).where(TokenRequest.id == request_id, TokenRequest.owner_id == owner.id)
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail=requests.NOT_FOUND)
+    (view,) = await _owner_views(db, [row])
+    return view
+
+
+def _connection(r: TokenRequest) -> dict[str, str] | None:
+    """What a connection request asks to connect: `{app}` for the catalogue, or `{kind, label,
+    address}` for the owner's own. Only those fields (a token can never send a key)."""
+    if r.call != requests.CONNECTION_CALL:
+        return None
+    payload = r.payload_json or {}
+    return {k: payload[k] for k in CONNECTION_FIELDS if isinstance(payload.get(k), str)}
+
+
+async def _owner_views(db: Db, rows: list[TokenRequest]) -> list[dict[str, Any]]:
     names = await requests.names(db, rows)
     token_ids = {r.token_id for r in rows if r.token_id}
     tokens: dict[str, str] = {}
@@ -78,9 +106,10 @@ async def list_requests(
                 "stale": r.status == "stale" or (pending and await requests.is_stale(db, r)),
                 # only requests still open get the checks: decided rows are history
                 "changes": await requests.changes(db, r) if r.status in OPEN else None,
+                "connection": _connection(r),
             }
         )
-    return {"requests": out}
+    return out
 
 
 @router.post("/{request_id}/decision")

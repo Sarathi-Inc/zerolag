@@ -463,3 +463,36 @@ async def test_admin_tools_over_mcp(running, client):
     async with session(app, reader) as mcp:
         tools = {t.name for t in (await mcp.list_tools()).tools}
     assert "request_connection" not in tools and "set_autonomy" not in tools
+
+
+# --- the Studio's view of a connection request ---------------------------------------------
+
+
+async def test_the_owner_sees_what_a_connection_request_asks_for_never_a_key(app, client):
+    c, _oid, pid, h = await _setup(app)
+    cat = (await client.post(_connect(pid), headers=h, json={"app": "gmail"})).json()
+    body = {"kind": "mcp", "label": "Docs", "address": "https://docs.example.com/mcp"}
+    own = (await client.post(_connect(pid), headers=h, json=body)).json()
+    r = await c.get(f"/api/token-requests/{cat['request']['id']}")
+    assert r.status_code == 200, r.text
+    assert r.json()["connection"] == {"app": "gmail"}
+    assert r.json()["token"] and r.json()["stale"] is False
+    r = await c.get(f"/api/token-requests/{own['request']['id']}")
+    assert r.json()["connection"] == body
+    listed = {x["id"]: x for x in (await c.get("/api/token-requests")).json()["requests"]}
+    assert listed[cat["request"]["id"]]["connection"] == {"app": "gmail"}
+    # a decided request still reads, with its state
+    await c.post(DECIDE.format(cat["request"]["id"]), json={"approve": False})
+    r = await c.get(f"/api/token-requests/{cat['request']['id']}")
+    assert (r.json()["status"], r.json()["connection"]) == ("declined", {"app": "gmail"})
+
+
+async def test_only_the_known_connection_fields_are_shown(app, client):
+    c, _oid, pid, h = await _setup(app)
+    rid = (await client.post(_connect(pid), headers=h, json={"app": "gmail"})).json()
+    async with app.state.sessionmaker() as s:  # as if more had been stored beside it
+        row = await s.get(TokenRequest, rid["request"]["id"])
+        row.payload_json = {**row.payload_json, "owner_answer": {"connection_id": "x"}, "z": 1}
+        await s.commit()
+    r = await c.get(f"/api/token-requests/{rid['request']['id']}")
+    assert r.json()["connection"] == {"app": "gmail"}

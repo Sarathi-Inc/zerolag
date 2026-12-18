@@ -414,6 +414,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             none.label("thread_id"),
             none.label("title"),
             none.label("notice_id"),
+            none.label("via"),
         )
         .join(Employee, Employee.project_id == AssistantJob.agent_id)
         .where(
@@ -430,6 +431,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             AssistantThread.id,
             AssistantThread.title,
             none,
+            none,
         )
         .join(AssistantThread, AssistantThread.id == latest.c.thread_id)
         .where(
@@ -438,14 +440,26 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             latest.c.ended_at >= since,
         ),
         select(
-            Improvement.finished_at, literal("proposal"), Improvement.project_id, none, none, none
+            Improvement.finished_at,
+            literal("proposal"),
+            Improvement.project_id,
+            none,
+            none,
+            none,
+            none,
         ).where(
             Improvement.owner_id == owner.id,
             Improvement.status.in_(PROPOSED),
             Improvement.finished_at >= since,
         ),
         select(
-            AgentChange.created_at, AgentChange.kind, AgentChange.project_id, none, none, none
+            AgentChange.created_at,
+            AgentChange.kind,
+            AgentChange.project_id,
+            none,
+            none,
+            none,
+            none,
         ).where(
             AgentChange.owner_id == owner.id,
             AgentChange.kind.in_(("version", "revert")),
@@ -470,6 +484,8 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             ),
             none,
             none,
+            # the app it was answered in ("{token} · {person}"), when not in Zerolag
+            Approval.decided_via,
         ).where(
             Approval.owner_id == owner.id,
             Approval.status.in_(DECIDED),
@@ -482,6 +498,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             none,
             Notice.title,
             Notice.id,
+            none,
         ).where(
             Notice.owner_id == owner.id,
             Notice.kind.not_in(NEEDS_NOTICES),
@@ -498,6 +515,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             events.c.thread_id,
             events.c.title,
             events.c.notice_id,
+            events.c.via,
         )
         .outerjoin(Project, (Project.id == events.c.agent_id) & (Project.owner_id == owner.id))
         .order_by(events.c.at.desc(), events.c.kind)
@@ -512,8 +530,9 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             "thread_id": thread_id,
             "title": title,
             "notice_id": notice_id,
+            "decided_via": via,
         }
-        for at, kind, agent_id, agent_name, thread_id, title, notice_id in rows.all()
+        for at, kind, agent_id, agent_name, thread_id, title, notice_id, via in rows.all()
     ]
     await _notice_details(db, items)
     return items

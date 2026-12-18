@@ -1,12 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { errorMessage } from "@/lib/api";
 import { relativeTime } from "@/lib/delegate";
 import {
   REQUEST_STATUS_WORDS,
+  connectionRequestHref,
   createPoller,
   decideTokenRequest,
+  isConnectionRequest,
   isOpenRequest,
   listOpenTokenRequests,
   type TokenRequest,
@@ -68,7 +71,12 @@ export function TokenRequestsView({
             ) : null}
             {r.status === "pending" ? (
               <div className="flex gap-2">
-                {r.stale ? null : (
+                {r.stale ? null : isConnectionRequest(r) ? (
+                  // connecting happens on the Connections page, where the person adds any key
+                  <Button size="sm" asChild>
+                    <Link href={connectionRequestHref(r.id)}>Open in Connections</Link>
+                  </Button>
+                ) : (
                   <Button size="sm" disabled={busy.has(r.id)} onClick={() => onDecide(r.id, true)}>
                     Approve
                   </Button>

@@ -9,11 +9,13 @@ import { listProjects } from "@/lib/data/agents";
 import { getUsageToday } from "@/lib/data/usage";
 import type { ProjectSummary } from "@/lib/data/types";
 import {
+  APPROVE_NEEDS_USE,
   NAME_MAX,
   OFFERED_PERMISSIONS,
   REVOKE_TOKEN_CONFIRM,
   RISKY_OFF_WARNING,
   TOKEN_SHOWN_ONCE,
+  approveWithoutUse,
   canCreate,
   defaultCap,
   capWords,
@@ -69,6 +71,7 @@ export function TokenList({
             <div className="min-w-0">
               <p className="truncate font-medium">{t.name}</p>
               <p className="text-[13px] text-muted">{permissionWords(t.permissions)}</p>
+              {t.requested_by ? <p className="text-[13px] text-muted">Requested by {t.requested_by}</p> : null}
               <p className="text-[13px] text-muted">
                 {reachWords(t, names)} · {capWords(t.daily_cap_usd)}
               </p>
@@ -230,6 +233,7 @@ export function CreateTokenForm({ agents, busy, onCreate, ownerCap = null }: Cre
             <span>{p.description}</span>
           </label>
         ))}
+        {approveWithoutUse(permissions) ? <p className="text-[13px] text-danger">{APPROVE_NEEDS_USE}</p> : null}
       </fieldset>
       <fieldset className="flex flex-col gap-1.5">
         <legend className="text-[13px] font-semibold text-text">Reaches</legend>

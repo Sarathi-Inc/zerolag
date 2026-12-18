@@ -798,3 +798,19 @@ async def test_needs_delegate_ok_skips_an_archived_task(app):
         await s.commit()
     (need,) = (await _home(c))["needs"]
     assert (need["oks"], need["thread_id"]) == (1, None)
+
+
+async def test_feed_names_the_app_an_approval_was_decided_in(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner, "Ava")
+    now = datetime.now(UTC)
+    in_app = _approval(owner, status="done", agent=agent, decided=now - timedelta(minutes=1))
+    in_app.decided_via = "Billing app · Priya"
+    here = _approval(owner, status="rejected", agent=agent, decided=now - timedelta(minutes=2))
+    here.dedupe_key += "-here"
+    await _add(app, in_app, here)
+    feed = [f for f in (await _home(c))["feed"] if f["kind"].startswith("approval_")]
+    assert [(f["kind"], f["decided_via"]) for f in feed] == [
+        ("approval_approved", "Billing app · Priya"),
+        ("approval_rejected", None),
+    ]

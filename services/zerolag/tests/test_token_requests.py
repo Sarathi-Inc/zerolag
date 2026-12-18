@@ -27,7 +27,7 @@ CALL = "test_change"
 VIEW_FIELDS = {
     "id", "call", "agent", "summary", "status", "created_at", "decided_at", "result", "error",
 }  # fmt: skip
-OWNER_FIELDS = VIEW_FIELDS | {"token", "stale", "changes"}
+OWNER_FIELDS = VIEW_FIELDS | {"token", "stale", "changes", "connection"}
 FAILED = "Something went wrong. Try again in a minute."
 
 
@@ -122,6 +122,10 @@ async def test_owner_lists_and_approves_as_the_owner(app, rec):
     assert listed["summary"] == "Revert the bot to version 2"
     assert listed["token"] == "Laptop" and listed["stale"] is False
     assert listed["changes"] == ["instructions"]
+    assert listed["connection"] is None  # only a connection request says what it connects
+    r = await c.get(f"{URL}/{rid}")  # one request, as listed
+    assert r.status_code == 200, r.text
+    assert r.json() == listed
     assert listed["decided_at"] is None and listed["result"] is None and listed["error"] is None
 
     r = await c.post(f"{URL}/{rid}/decision", json={"approve": True})
@@ -276,6 +280,8 @@ async def test_a_token_cant_decide(app, client, rec):
         assert r.json() == {"detail": "Answer requests in Zerolag, signed in."}
         r = await c.get(URL, headers=headers)
         assert r.status_code == 403
+        r = await c.get(f"{URL}/{rid}", headers=headers)
+        assert r.status_code == 403
     r = await client.post(f"{URL}/{rid}/decision", json={"approve": True}, headers=_auth(plain))
     assert r.status_code == 403
     assert (await _row(app, rid)).status == "pending" and rec.calls == []
@@ -290,6 +296,8 @@ async def test_another_owners_request_is_not_found(app, rec):
     assert r.status_code == 404 and r.json() == {"detail": requests.NOT_FOUND}
     assert requests.NOT_FOUND == "That request wasn't found."
     assert (await other.get(f"{URL}?status=all")).json()["requests"] == []
+    r = await other.get(f"{URL}/{rid}")
+    assert r.status_code == 404 and r.json() == {"detail": requests.NOT_FOUND}
     assert (await other.get("/api/approvals/count")).json() == {"pending": 0}
     assert (await _row(app, rid)).status == "pending" and rec.calls == []
     await c.aclose()
