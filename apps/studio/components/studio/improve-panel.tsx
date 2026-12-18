@@ -301,6 +301,8 @@ export function triggerText(trigger: string | undefined, collaborator = false): 
       return "Started by itself: a rule nobody needed for 90 days";
     case "collaborator":
       return "Started by a collaborator";
+    case "token":
+      return collaborator ? "Started from the owner's AI tool" : "Started from your AI tool";
     default:
       return collaborator ? "Started by the owner" : "Started by you";
   }

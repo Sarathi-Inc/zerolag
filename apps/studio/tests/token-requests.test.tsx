@@ -144,4 +144,33 @@ describe("poll cadence", () => {
     await settle();
     expect(lists).toEqual([]);
   });
+  it("a wake while an ask is on its way asks once more after it, in one chain", async () => {
+    const releases: ((l: TokenRequest[]) => void)[] = [];
+    const { p, timers, load } = rig({ load: () => new Promise((r) => releases.push(r)) });
+    p.start();
+    expect(load).toHaveBeenCalledTimes(1);
+    p.wake();
+    p.wake();
+    expect(load).toHaveBeenCalledTimes(1); // nothing alongside the ask on its way
+    releases[0]([req()]);
+    await settle();
+    expect(load).toHaveBeenCalledTimes(2); // the wake, right after
+    expect(timers).toEqual([]);
+    releases[1]([]);
+    await settle();
+    expect(timers.map((t) => t.ms)).toEqual([30_000]); // one timer: one chain
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it("a wake while hidden doesn't ask", async () => {
+    let hidden = false;
+    const { p, load, timers } = rig({ hidden: () => hidden });
+    p.start();
+    await settle();
+    expect(load).toHaveBeenCalledTimes(1);
+    hidden = true;
+    p.wake();
+    await settle();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(timers.length).toBe(1);
+  });
 });

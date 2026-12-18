@@ -51,7 +51,8 @@ export const POLL_IDLE_MS = 30_000;
 export const pollDelay = (openCount: number) => (openCount > 0 ? POLL_BUSY_MS : POLL_IDLE_MS);
 
 /** Asks for the open requests one at a time: the next ask is scheduled only after the last
- *  finished, a hidden page doesn't ask, and an answer that started before `bump()` is dropped
+ *  finished (one chain: a `wake()` while an ask is on its way asks again right after it, never
+ *  alongside), a hidden page doesn't ask, and an answer that started before `bump()` is dropped
  *  (so a card just decided can't come back). */
 export function createPoller(o: {
   load: () => Promise<TokenRequest[]>;
@@ -66,8 +67,15 @@ export function createPoller(o: {
   let stopped = false;
   let timer: unknown = null;
   let count = 0;
+  let inflight = false;
+  let wakeAfter = false;
   const next = () => {
     if (stopped) return;
+    if (wakeAfter) {
+      wakeAfter = false;
+      void tick();
+      return;
+    }
     timer = schedule(tick, pollDelay(count));
   };
   const tick = async () => {
@@ -75,30 +83,35 @@ export function createPoller(o: {
     if (stopped) return;
     if (o.isHidden()) return next();
     const mine = gen;
+    inflight = true;
     try {
       const l = await o.load();
-      if (stopped || mine !== gen) return next();
-      count = l.length;
-      o.onList(l);
+      if (!stopped && mine === gen) {
+        count = l.length;
+        o.onList(l);
+      }
     } catch {
       // keep what is shown; try again later
+    } finally {
+      inflight = false;
     }
     next();
   };
   return {
     start: () => void tick(),
-    /** Asks now, when nothing is already scheduled to (a page that became visible). */
+    /** Asks now (a page that became visible); while an ask is on its way, right after it. */
     wake: () => {
       if (stopped || o.isHidden()) return;
+      if (inflight) {
+        wakeAfter = true;
+        return;
+      }
       if (timer != null) cancel(timer);
       void tick();
     },
     /** Drops answers still on their way. */
     bump: () => {
       gen += 1;
-    },
-    setCount: (n: number) => {
-      count = n;
     },
     stop: () => {
       stopped = true;

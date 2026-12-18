@@ -55,7 +55,15 @@ export type PoolFilter = "all" | CasePool;
 /** Where a saved test came from, in words ("a collaborator" for someone the agent is shared with).
  *  `collaborator`: the reader is one, so the owner's own tests read "the owner". */
 export const caseSourceText = (source: string, collaborator = false) =>
-  source === "collaborator" ? "a collaborator" : source === "owner" && collaborator ? "the owner" : source;
+  source === "collaborator"
+    ? "a collaborator"
+    : source === "token"
+      ? collaborator
+        ? "the owner's AI tool"
+        : "your AI tool"
+      : source === "owner" && collaborator
+        ? "the owner"
+        : source;
 
 export const POOL_LABEL: Record<CasePool, string> = { learn: "Learn", hidden: "Hidden", core: "Core" };
 

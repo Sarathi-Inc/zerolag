@@ -61,6 +61,11 @@ export const BY_ITSELF = "by itself";
 /** Said of a change someone the agent is shared with made. */
 export const BY_COLLABORATOR = "by a collaborator";
 
+/** Said of a change the owner's AI tool made with a personal token (to the owner, then to a
+ *  collaborator). */
+export const BY_YOUR_TOOL = "from your AI tool";
+export const BY_OWNERS_TOOL = "from the owner's AI tool";
+
 /** Said, to a collaborator, of a change the owner made. */
 export const BY_OWNER = "by the owner";
 
@@ -68,6 +73,7 @@ export const BY_OWNER = "by the owner";
  *  owner reading their own). A collaborator is never "you": the server doesn't say which. */
 export function changeLineText(c: Pick<ChangeLine, "summary" | "actor">, when: string, collaborator = false): string {
   if (c.actor === "collaborator") return `${c.summary} · ${BY_COLLABORATOR} · ${when}`;
+  if (c.actor === "token") return `${c.summary} · ${collaborator ? BY_OWNERS_TOOL : BY_YOUR_TOOL} · ${when}`;
   if (c.actor !== "agent" && collaborator) return `${c.summary} · ${BY_OWNER} · ${when}`;
   return `${c.summary} · ${when}`;
 }

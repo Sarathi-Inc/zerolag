@@ -61,6 +61,10 @@ export const whoText = (i: Pick<FeedbackItem, "source">, collaborator = false) =
       ? "Left by a rollback"
       : i.source === "collaborator"
         ? "A collaborator"
+        : i.source === "token"
+          ? collaborator
+            ? "The owner's AI tool"
+            : "Your AI tool"
         : i.source === "handoff"
           ? "Sent back by another agent"
           : "A user";
