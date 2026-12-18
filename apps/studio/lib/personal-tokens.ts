@@ -78,6 +78,8 @@ export interface TokenEvent {
   call: string;
   agent: string | null;
   outcome: string;
+  /** Who decided an approval in the token's app, or a minute's agent calls ("30 calls"). */
+  detail?: string | null;
   at: string | null;
 }
 export interface TokenEventPage {

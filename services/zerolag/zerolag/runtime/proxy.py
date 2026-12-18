@@ -383,7 +383,8 @@ async def _use_token_key(request: Request, agent: _Deployed, bearer: str) -> str
     any token that isn't live, lacks `use` or doesn't reach this agent; 409 when the
     deployment has no sealed key yet. Like the agent's own key, no per-minute limit applies
     here (spend still meets the owner's daily cap). Its last use is committed, and every call
-    of a live token is recorded (`use_agent`) before the answer."""
+    of a live token is recorded (`use_agent`) before the answer, a minute's `done` calls as one
+    row (`audit.record_call(coalesce=True)`)."""
     # Lazy: the outside package imports this module.
     from zerolag.assistant.runtime import unseal
     from zerolag.connections.crypto import ConnectionsError
@@ -411,7 +412,7 @@ async def _use_token_key(request: Request, agent: _Deployed, bearer: str) -> str
         project_id = agent.project_id if yours else None
         await audit.record_call(app, token, USE_CALL, "refused", exc.status, project_id)
         raise
-    await audit.record_call(app, token, USE_CALL, "done", 200, agent.project_id)
+    await audit.record_call(app, token, USE_CALL, "done", 200, agent.project_id, coalesce=True)
     return key
 
 

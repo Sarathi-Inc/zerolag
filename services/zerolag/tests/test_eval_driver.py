@@ -271,3 +271,44 @@ async def test_a_case_seeds_its_agents_as_the_owners(app) -> None:
     assert by_id["agent-team"].expect.team is True
     assert by_id["team-reuses-existing"].expect.team_reuses == ["Copydesk"]
     assert by_id["team-outside-declines"].expect.outcome == "decline"
+
+
+async def test_a_token_case_holds_its_conversation_over_v1(app, upstream_mock, monkeypatch) -> None:
+    """`via_token`: the case's prompt starts the agent on `/v1` with a personal token, each
+    question is answered with a token message, and the person's messages are the token's."""
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from sqlalchemy import select
+    from test_builder_loop import QUESTION as ASKED
+    from test_builder_loop import Script, _msg, prd_input, text, tool
+
+    from zerolag.builder.models import Project
+    from zerolag.builder.turns import VIA
+    from zerolag.evals import driver
+    from zerolag.evals.driver import TOKEN_NAME, run_case
+    from zerolag.outside.models import PersonalToken
+
+    monkeypatch.setattr(driver, "TURN_POLL_S", 0.01)
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    by_id = {c.id: c for c in load_cases(CASE_FILE)}
+    case = by_id["token-driven-faq"]
+    assert case.via_token and case.prompt == by_id["hr-leave-faq"].prompt
+    assert case.expect == by_id["hr-leave-faq"].expect
+    Script(
+        upstream_mock,
+        _msg([text("Who will use it?"), tool("ask_question", ASKED)]),
+        _msg([tool("submit_prd", prd_input())]),
+    )
+    outcome = await run_case(app, case, build=False)
+    assert (outcome.kind, outcome.turns, outcome.error) == ("plan", 2, None)
+    async with app.state.sessionmaker() as s:
+        [project] = (await s.scalars(select(Project).where(Project.prompt == case.prompt))).all()
+        token = await s.scalar(
+            select(PersonalToken).where(PersonalToken.owner_id == project.owner_id)
+        )
+    assert token.name == TOKEN_NAME and "build" in token.permissions
+    people = [m for m in project.messages if m["role"] == "user"]
+    assert len(people) == 2 and {m.get("via") for m in people} == {VIA.format(name=TOKEN_NAME)}

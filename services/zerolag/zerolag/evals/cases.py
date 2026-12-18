@@ -75,6 +75,9 @@ class EvalCase(_Strict):
     # Skills the eval user has in their library before the conversation starts.
     skills: list[SeedSkill] = []
     build: bool = False
+    # Driven by a personal token on `/v1` (start_agent, send_builder_message, get_turn), as
+    # someone's own AI tool would, instead of the Studio's session routes.
+    via_token: bool = False
     expect: Expect
 
 

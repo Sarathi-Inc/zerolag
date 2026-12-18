@@ -118,6 +118,7 @@ export function TokenActivity({ tokenId }: { tokenId: string }) {
             <li key={i} className="text-muted">
               <span className="font-mono text-text">{ev.call}</span>
               {ev.agent ? ` · ${ev.agent}` : ""} · {ev.outcome}
+              {ev.detail ? ` · ${ev.detail}` : ""}
               {ev.at ? ` · ${whenWords(ev.at)}` : ""}
             </li>
           ))}

@@ -114,12 +114,12 @@ async def ask_employee(
 
 
 async def get_task(app: FastAPI, token: PersonalToken, task_id: str) -> dict[str, Any]:
-    return await ot.view(app, await _own_task(app, token, task_id))
+    return await ot.view(app, await _own_task(app, token, task_id), for_token=True)
 
 
 async def cancel_task(app: FastAPI, token: PersonalToken, task_id: str) -> dict[str, Any]:
     task = await ot.cancel(app, await _own_task(app, token, task_id))
-    return await ot.view(app, task)
+    return await ot.view(app, task, for_token=True)
 
 
 async def ask_delegate(app: FastAPI, token: PersonalToken, input: Any) -> Started:

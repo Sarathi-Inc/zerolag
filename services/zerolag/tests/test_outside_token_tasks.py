@@ -34,7 +34,7 @@ from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.connections.approval_routes import _sources
 from zerolag.employees import spec as employee_spec
 from zerolag.employees.models import Employee
-from zerolag.outside import intake, tokens
+from zerolag.outside import intake, token_use, tokens
 from zerolag.outside import tasks as ot
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.models import EmployeeTask, PersonalToken
@@ -308,6 +308,24 @@ async def test_approval_cards_name_the_token(krunning):
     approval, _item = await _card(app, waiting.thread_id)
     async with app.state.sessionmaker() as db:
         assert await _sources(db, [approval]) == {approval.id: "From outside · Claude Code"}
+
+
+async def test_token_task_views_wrap_approval_titles_and_key_views_dont(krunning):
+    """The agent wrote an approval's title: /v1 and /mcp (personal tokens) get it wrapped as
+    untrusted data; employee-key REST, A2A and webhooks keep the plain string."""
+    app = krunning
+    employee, token = await _token_employee(app, KB_PLAN)
+    Script(app, [PLAN], [_write()], [FINAL])
+    task = await intake.start(app, employee, token, {"input": "Save the Acme note."}, None)
+    waiting = await _until(app, task.id, "waiting")
+    shown = await token_use.get_task(app, token, task.id)
+    title = 'Save "Acme" to Clients'
+    assert shown["approvals"] == [
+        {"title": {"untrusted": True, "data": title}, "decision": "pending"}
+    ]
+    assert shown["approval"]["title"] == {"untrusted": True, "data": title}
+    plain = await ot.view(app, waiting)
+    assert plain["approvals"] == [{"title": title, "decision": "pending"}]
 
 
 async def test_work_recent_tasks_and_delegate_history_name_the_token(running_app):
