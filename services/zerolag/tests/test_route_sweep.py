@@ -491,6 +491,44 @@ async def _create_notice(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_org_invite(client: httpx.AsyncClient):
+    r = await client.post(
+        "/api/organisation/invites", json={"email": "invitee@example.com", "role": "member"}
+    )
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/organisation")).json()["invites"]
+        assert rid in [i["id"] for i in listed]
+
+    return rid, verify
+
+
+async def _org_member(client: httpx.AsyncClient):
+    rid = (await client.get("/api/auth/me")).json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        members = (await client_a.get("/api/organisation")).json()["members"]
+        assert [m["user_id"] for m in members] == [rid]
+
+    return rid, verify
+
+
+async def _org_department(client: httpx.AsyncClient):
+    deps = (await client.get("/api/organisation")).json()["departments"]
+    name = f"Sales {len(deps)}"  # each setup call needs a new name
+    r = await client.post("/api/organisation/departments", json={"name": name})
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        deps = (await client_a.get("/api/organisation")).json()["departments"]
+        assert (rid, name) in [(d["id"], d["name"]) for d in deps]
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -553,6 +591,10 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"start_url": "https://example.com/login"}}
     if path.endswith("/outside/keys") and method == "POST":
         return {"json": {"name": "B's key"}}
+    if path.startswith("/api/organisation/members/") and method == "PATCH":
+        return {"json": {"role": "member"}}
+    if path.startswith("/api/organisation/departments/") and path.endswith("/members"):
+        return {"json": {"user_ids": []}}
     if path.endswith("/can-ask") and method == "PUT":
         return {"json": {"member_ids": []}}
     if method == "PUT":
@@ -565,6 +607,14 @@ def _attempt(method: str, path: str) -> dict:
 # (method, path) -> async setup(client_of_user_A) -> (resource id, async verify(client_A))
 # verify asserts A's resource is intact after B's attempt.
 ISOLATION_CASES: dict[tuple[str, str], Callable] = {
+    ("DELETE", "/api/organisation/invites/{invite_id}"): _create_org_invite,
+    ("POST", "/api/organisation/invites/{invite_id}/accept"): _create_org_invite,
+    ("POST", "/api/organisation/invites/{invite_id}/decline"): _create_org_invite,
+    ("PATCH", "/api/organisation/members/{user_id}"): _org_member,
+    ("DELETE", "/api/organisation/members/{user_id}"): _org_member,
+    ("PATCH", "/api/organisation/departments/{department_id}"): _org_department,
+    ("DELETE", "/api/organisation/departments/{department_id}"): _org_department,
+    ("PUT", "/api/organisation/departments/{department_id}/members"): _org_department,
     ("DELETE", "/api/model-tokens/{id}"): _create_token,
     ("GET", "/api/projects/{project_id}"): _create_project,
     ("POST", "/api/projects/{project_id}/messages"): _create_project,

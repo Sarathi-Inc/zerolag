@@ -35,6 +35,7 @@ EVERYONE_FIXED = (
 )
 NOT_IN_ORG = "Everyone here must be in your organisation."
 BAD_DEPARTMENT_NAME = "A department name must be 1 to 60 characters."
+BAD_ORG_NAME = "An organisation name must be 1 to 80 characters."
 NOT_FOUND = "Not found"
 
 
@@ -56,6 +57,17 @@ async def create_personal_org(db: AsyncSession, user: User) -> Organisation:
     await db.flush()
     db.add(OrgMember(org_id=org.id, user_id=user.id, role="admin", joined_at=now))
     db.add(Department(org_id=org.id, name=EVERYONE, is_default=True, created_at=now))
+    await db.flush()
+    return org
+
+
+async def rename_organisation(db: AsyncSession, by: User, name: str) -> Organisation:
+    m = await _admin(db, by)
+    name = name.strip()
+    if not 1 <= len(name) <= 80:
+        raise OrgError(422, BAD_ORG_NAME)
+    org = await db.get(Organisation, m.org_id)
+    org.name = name
     await db.flush()
     return org
 
