@@ -7,6 +7,7 @@ import { useTheme } from "next-themes";
 import {
   Blocks,
   BookOpen,
+  Building2,
   Bot,
   Brain,
   House,
@@ -278,6 +279,7 @@ export function SidebarBody({
         {item("/skills", "Skills", Layers)}
         {item("/memory", "Memory", Brain, waitingMemories)}
         {item("/connections", "Connections", Blocks)}
+        {item("/organisation", "Organisation", Building2)}
       </nav>
       <div className="mt-auto flex flex-col gap-3">
         <SpendMeter collapsed={collapsed} active={isActive(pathname, "/usage")} onNavigate={onNavigate} />

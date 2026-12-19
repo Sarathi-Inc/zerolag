@@ -371,11 +371,16 @@ work and nothing it started goes live.
 
 ---
 
-## Level 10 — Organisations, departments and sharing (planned)
+## Level 10 — Organisations, departments and sharing (in progress)
 
-> Added 2026-12-17 (owner decision); comes after Level 9 is built. Design not written yet: it
-> starts from the decisions below. Called **departments** (not teams) so it never clashes with
-> Level 9's teams of agents.
+> Added 2026-12-17 (owner decision); comes after Level 9 is built. Called **departments** (not
+> teams) so it never clashes with Level 9's teams of agents.
+
+**Status:** design approved 2026-12-18
+(`docs/superpowers/specs/2026-12-18-level10-organisations-design.md`). Plan 1 (organisations,
+roles, invites, departments, the one access check and its route sweep, the Organisation page) built
+2026-12-19, not merged yet. Nothing is shared yet: sharing is plan 2; budget and platform admin
+come in a later plan.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default
@@ -408,9 +413,15 @@ work and nothing it started goes live.
 - Encryption at rest for memory and knowledge (approach decided in the design: search needs
   readable text).
 
-**Open, for the design:** who pays (an organisation budget with per-person caps is proposed),
-department admins, read-only versus editable sharing, whose login a shared app connection acts
-as, who approves a shared employee's actions.
+**Settled in the design (owner, 2026-12-18)**
+- Who pays: the platform admin sets each organisation's daily total; the organisation admin divides
+  it into per-person shares; both limits apply, and usage counts against whoever ran it.
+- Department admins: none for now; departments are only for sharing.
+- Sharing is either use (colleagues find and use it) or edit (named co-editors, who pay for their
+  own builder turns). Only the owner deletes. Shared memory facts are read-only to others.
+- A shared app connection names what it allows (read only, draft or act). Actions on it wait for
+  the owner, or a named approver, and the log names who did it and in whose name.
+- Admins manage members, departments and money, never other people's private work.
 
 ---
 

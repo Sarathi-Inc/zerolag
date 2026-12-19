@@ -1,11 +1,17 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { ApiError, redirectToSignIn } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { browserZone, me, setTimezone, zoneToSet, type Me } from "@/lib/data/auth";
 
 const SessionContext = createContext<Me | null>(null);
+const RefreshContext = createContext<() => Promise<void>>(async () => {});
+
+/** Fetches `me` again (after joining or leaving an organisation, say). */
+export function useRefreshSession(): () => Promise<void> {
+  return useContext(RefreshContext);
+}
 
 /** The signed-in user. Only valid below SessionGuard. */
 export function useSession(): Me {
@@ -22,6 +28,9 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<Me | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const refresh = useCallback(async () => {
+    setUser(await me());
+  }, []);
   useEffect(() => {
     let live = true;
     me()
@@ -62,5 +71,9 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) return <div className="min-h-screen" aria-busy="true" />;
-  return <SessionContext.Provider value={user}>{children}</SessionContext.Provider>;
+  return (
+    <SessionContext.Provider value={user}>
+      <RefreshContext.Provider value={refresh}>{children}</RefreshContext.Provider>
+    </SessionContext.Provider>
+  );
 }
