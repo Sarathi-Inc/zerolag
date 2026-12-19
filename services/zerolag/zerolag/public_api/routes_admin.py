@@ -124,7 +124,21 @@ def _custom(body: dict[str, Any]) -> dict[str, str]:
     return {"kind": kind, "label": label, "address": address}
 
 
-@call("POST", "/v1/agents/{project_id}/connections/requests", CONNECT, "admin")
+REQUEST_CONNECTION_BODY = {
+    "app": "text, up to 100 characters: a catalogue app's id; or send kind, label and address",
+    "kind": "http or mcp: your own app's kind (with label and address, never with app)",
+    "label": "text, 1 to 80 characters: your own app's name",
+    "address": "text, up to 2,000 characters: your own app's public address, with no key in it",
+}
+
+
+@call(
+    "POST",
+    "/v1/agents/{project_id}/connections/requests",
+    CONNECT,
+    "admin",
+    body=REQUEST_CONNECTION_BODY,
+)
 async def request_connection(ctx: Ctx, project_id: str) -> dict[str, Any]:
     """Ask the owner to connect an app for the agent; it always waits for them."""
     body = await json_body(ctx.request, BAD_CONNECT)
@@ -201,7 +215,12 @@ async def _set(request: Any, access: AgentAccess, mode: str) -> dict[str, Any]:
     return _answer(await autonomy_routes.set_autonomy(request, access, body))
 
 
-@call("PUT", "/v1/agents/{project_id}/autonomy", AUTONOMY, "admin")
+SET_AUTONOMY_BODY = {
+    "mode": "earned, suggest or off",
+}
+
+
+@call("PUT", "/v1/agents/{project_id}/autonomy", AUTONOMY, "admin", body=SET_AUTONOMY_BODY)
 async def set_autonomy(ctx: Ctx, project_id: str) -> dict[str, Any]:
     """Change how much the agent may change by itself; earned autonomy waits for you."""
     body = await json_body(ctx.request, BAD_MODE)

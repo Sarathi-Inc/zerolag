@@ -55,6 +55,8 @@ catch_all_router = APIRouter(include_in_schema=False)
 class Call:
     name: str
     permission: str | tuple[str, ...]  # a tuple: any one of them will do
+    # the body's fields, each with a short description (type, limits, optional); None: no body
+    body: dict[str, str] | None = None
 
 
 CALLS: dict[tuple[str, str], Call] = {}
@@ -205,11 +207,19 @@ async def _run(
         return answer
 
 
-def call(method: str, path: str, name: str, permission: str | tuple[str, ...]):
+def call(
+    method: str,
+    path: str,
+    name: str,
+    permission: str | tuple[str, ...],
+    body: dict[str, str] | None = None,
+):
     """Declares `method path` (the full path, `/v1/…`) as the call `name`, needing
     `permission` (one of `permissions.PERMISSIONS`, a tuple of them where any one will do, or
-    "any"). The handler takes `ctx: Ctx` first; its other parameters are FastAPI's (path and
-    query), as on any route."""
+    "any"). `body` names the fields the handler reads from its body, each with a short
+    description for the public reference (a test keeps it to what the handler reads). The
+    handler takes `ctx: Ctx` first; its other parameters are FastAPI's (path and query), as on
+    any route."""
     if not path.startswith(PREFIX + "/"):
         raise ValueError(f"a /v1 call's path starts with {PREFIX}/: {path!r}")
     given = permission if isinstance(permission, tuple) else (permission,)
@@ -236,7 +246,7 @@ def call(method: str, path: str, name: str, permission: str | tuple[str, ...]):
         endpoint.__signature__ = sig.replace(  # type: ignore[attr-defined]
             parameters=[request_param, *rest], return_annotation=Response
         )
-        CALLS[key] = Call(name=name, permission=permission)
+        CALLS[key] = Call(name=name, permission=permission, body=body)
         router.add_api_route(
             path[len(PREFIX) :],
             endpoint,

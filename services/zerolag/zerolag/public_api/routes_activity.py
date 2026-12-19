@@ -150,7 +150,7 @@ async def get_task_detail_view(ctx: Ctx, project_id: str, task: str) -> dict[str
 
 @call("GET", "/v1/approvals", "list_approvals", "read")
 async def list_approvals(ctx: Ctx) -> dict[str, Any]:
-    """The approvals waiting for you across the agents this token reaches."""
+    """Recent approvals, waiting or decided, across the agents this token reaches."""
     return await list_approvals_view(ctx)
 
 

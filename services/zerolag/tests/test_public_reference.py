@@ -2,10 +2,14 @@
 own tables (the `/v1` calls, the confirmation requests, the MCP tools, the permissions and the
 skills index), the same bytes for everyone."""
 
+import ast
+import inspect
 import re
+import textwrap
 from pathlib import Path
 
 import httpx
+from pydantic import BaseModel
 from test_personal_tokens import _make as _make_token
 
 from zerolag.outside import permissions
@@ -13,6 +17,7 @@ from zerolag.outside.account_mcp import TOOL_PERMISSIONS
 from zerolag.public_api import reference
 from zerolag.public_api import requests as token_requests
 from zerolag.public_api.core import CALLS
+from zerolag.public_api.core import router as v1_router
 
 PATH = "/api/docs/reference"
 PW = "correct-horse-battery"
@@ -47,7 +52,11 @@ async def test_every_v1_call_appears_once_with_its_permission(client):
         assert c["summary"], f"{c['name']} has no summary"
         assert c["summary"] == c["summary"].strip() and "\n" not in c["summary"]
         assert c["confirm"] in ("always", "when_confirmations_on", "never")
-        assert c["request"] is None or isinstance(c["request"], dict)
+        assert c["request"] == declared.body
+        assert set(c) == {
+            "name", "method", "path", "permission", "summary", "request", "confirm",
+            "confirm_note",
+        }  # fmt: skip
     by_name = {c["name"]: c for c in calls}
     assert by_name["get_task"]["permission"] == ["use", "delegate"]  # any one of them
     assert by_name["whoami"]["permission"] == "any"
@@ -62,6 +71,13 @@ async def test_confirm_follows_the_requests_table(client):
     assert calls[token_requests.CONNECTION_CALL]["confirm"] == "always"
     assert calls["pause_employee"]["confirm"] == "never"
     assert calls["list_agents"]["confirm"] == "never"
+    noted = {n for n, c in calls.items() if c["confirm_note"] is not None}
+    assert noted == {
+        "approve_plan", "keep_improvement", "revert_version", "set_autonomy", "set_can_ask",
+    }  # fmt: skip
+    for name in noted:
+        note = calls[name]["confirm_note"]
+        assert note[0].isupper() and note.endswith(".") and "\n" not in note
 
 
 def test_every_kind_of_request_is_in_the_confirm_table():
@@ -69,7 +85,10 @@ def test_every_kind_of_request_is_in_the_confirm_table():
     assert set(reference.CONFIRM) == set(token_requests.EXECUTORS)
     names = {c.name for c in CALLS.values()}
     assert set(reference.CONFIRM) <= names
-    assert set(reference.CONFIRM.values()) <= {"always", "when_confirmations_on"}
+    assert {mode for mode, _note in reference.CONFIRM.values()} <= {
+        "always",
+        "when_confirmations_on",
+    }
 
 
 async def test_every_mcp_tool_appears(client):
@@ -95,6 +114,7 @@ def test_permission_copy_matches_the_studio_token_page():
     rows = re.findall(
         r'value:\s*"([^"]+)",\s*label:\s*"[^"]*",\s*description:\s*"((?:[^"\\]|\\.)*)"', text
     )
+    assert rows, "no permission rows parsed from personal-tokens.ts: did OFFERED_PERMISSIONS move?"
     assert dict(rows) == reference.DESCRIPTIONS
     assert list(reference.DESCRIPTIONS) == list(permissions.PERMISSIONS)
 
@@ -128,3 +148,90 @@ async def test_same_bytes_signed_in_and_nothing_of_the_account(app, client):
         assert leak not in text
     if secret is not None and secret.get_secret_value():
         assert secret.get_secret_value() not in text
+
+
+# --- each call's declared body is what its handler reads --------------------------------
+
+
+def _handlers() -> dict[tuple[str, str], object]:
+    out = {}
+    for route in v1_router.routes:
+        for method in route.methods:
+            out[(method, route.path)] = route.endpoint.__wrapped__
+    return out
+
+
+def _resolve(fn, node):
+    """The object a call's target names in `fn`'s module, or None."""
+    scope = fn.__globals__
+    if isinstance(node, ast.Name):
+        return scope.get(node.id)
+    if isinstance(node, ast.Attribute):
+        base = _resolve(fn, node.value)
+        return getattr(base, node.attr, None) if base is not None else None
+    return None
+
+
+def _ours(obj) -> bool:
+    return inspect.isfunction(obj) and obj.__module__.startswith("zerolag.public_api")
+
+
+def _read_keys(fn, seen: set) -> set[str]:
+    """The body fields `fn` reads, and every `/v1` helper it calls: `body.get("x")`,
+    `body["x"]`, `form.get("x")`, string `frozenset`s (literal or a module constant), and the
+    fields of a model built from `**body`."""
+    if fn in seen:
+        return set()
+    seen.add(fn)
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    keys: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            target = node.func
+            if (
+                isinstance(target, ast.Attribute)
+                and target.attr == "get"
+                and isinstance(target.value, ast.Name)
+                and target.value.id in ("body", "form")
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+            ):
+                keys.add(node.args[0].value)
+            if isinstance(target, ast.Name) and target.id == "frozenset" and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Set):
+                    keys |= {e.value for e in arg.elts if isinstance(e, ast.Constant)}
+            found = _resolve(fn, target)
+            if (
+                inspect.isclass(found)
+                and issubclass(found, BaseModel)
+                and any(isinstance(k.value, ast.Name) and k.value.id == "body" and k.arg is None
+                        for k in node.keywords)
+            ):  # fmt: skip
+                keys |= set(found.model_fields)
+            if _ours(found):
+                keys |= _read_keys(found, seen)
+        elif (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "body"
+            and isinstance(node.slice, ast.Constant)
+        ):
+            keys.add(node.slice.value)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            value = fn.__globals__.get(node.id)
+            if isinstance(value, frozenset) and value and all(isinstance(v, str) for v in value):
+                keys |= value
+    return keys
+
+
+def test_each_calls_declared_body_is_what_its_handler_reads():
+    for key, handler in _handlers().items():
+        declared = CALLS[key]
+        read = _read_keys(handler, set())
+        given = set(declared.body or {})
+        assert read == given, (
+            f"{declared.name}: its handler reads {sorted(read)}, the call declares {sorted(given)}"
+        )
+        for field, description in (declared.body or {}).items():
+            assert description and description.strip() == description, (declared.name, field)

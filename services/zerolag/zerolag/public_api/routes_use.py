@@ -44,7 +44,13 @@ async def list_employees(ctx: Ctx) -> dict[str, Any]:
     return {"employees": [e.model_dump() for e in entries]}
 
 
-@call("POST", "/v1/employees/{employee}/tasks", "ask_employee", "use")
+ASK_EMPLOYEE_BODY = {
+    "input": "text, 1 to 8,000 characters: the task",
+    "data": "optional JSON object, up to 256 KB: data for the task",
+}
+
+
+@call("POST", "/v1/employees/{employee}/tasks", "ask_employee", "use", body=ASK_EMPLOYEE_BODY)
 async def ask_employee(ctx: Ctx, employee: str) -> JSONResponse:
     """Give an AI employee a task; actions still wait for approval."""
     body = await _body(ctx, BAD_TASK, frozenset({"input", "data"}))
@@ -67,7 +73,12 @@ async def cancel_task(ctx: Ctx, task_id: str) -> dict[str, Any]:
     return await use.cancel_task(ctx.request.app, ctx.token, task_id)
 
 
-@call("POST", "/v1/delegate", "ask_delegate", "delegate")
+ASK_DELEGATE_BODY = {
+    "input": "text, 1 to 8,000 characters: what Delegate should do",
+}
+
+
+@call("POST", "/v1/delegate", "ask_delegate", "delegate", body=ASK_DELEGATE_BODY)
 async def ask_delegate(ctx: Ctx) -> JSONResponse:
     """Ask Delegate to do something across your account."""
     body = await _body(ctx, BAD_DELEGATE, frozenset({"input"}))
@@ -75,9 +86,14 @@ async def ask_delegate(ctx: Ctx) -> JSONResponse:
     return created(started.model_dump(), 202)
 
 
-@call("POST", "/v1/tasks/{task_id}/reply", "reply", "delegate")
+REPLY_BODY = {
+    "answer": "text, 1 to 8,000 characters: your answer",
+}
+
+
+@call("POST", "/v1/tasks/{task_id}/reply", "reply", "delegate", body=REPLY_BODY)
 async def reply(ctx: Ctx, task_id: str) -> JSONResponse:
-    """Answer a question a Delegate task is waiting on."""
+    """Answer the question a task this token started is waiting on."""
     body = await _body(ctx, BAD_REPLY, frozenset({"answer"}))
     started = await use.reply(ctx.request.app, ctx.token, task_id, body.get("answer"))
     return created(started.model_dump(), 202)

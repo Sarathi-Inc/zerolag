@@ -58,7 +58,12 @@ def _data(response: Response) -> Any:
 # --- saved tests -------------------------------------------------------------------------
 
 
-@call("POST", "/v1/agents/{project_id}/tests", "add_test", "build")
+ADD_TEST_BODY = {
+    "case": "object: the test as the Test tab saves it (its input and checks)",
+}
+
+
+@call("POST", "/v1/agents/{project_id}/tests", "add_test", "build", body=ADD_TEST_BODY)
 async def add_test(ctx: Ctx, project_id: str) -> Any:
     """Save a test for the agent."""
     body = await json_body(ctx.request, BAD_CASE)
@@ -84,7 +89,12 @@ def _case_body(case: Any) -> version_routes.CaseBody:
         raise OutsideRefused(422, BAD_CASE) from None
 
 
-@call("PUT", "/v1/agents/{project_id}/tests/{case}", "edit_test", "build")
+EDIT_TEST_BODY = {
+    "case": "object: the test's new content, as the Test tab saves it",
+}
+
+
+@call("PUT", "/v1/agents/{project_id}/tests/{case}", "edit_test", "build", body=EDIT_TEST_BODY)
 async def edit_test(ctx: Ctx, project_id: str, case: str) -> dict[str, Any]:
     """Change one of the agent's saved tests."""
     body = await json_body(ctx.request, BAD_CASE)
@@ -119,7 +129,12 @@ def _version(value: Any) -> int | None:
     return value
 
 
-@call("POST", "/v1/agents/{project_id}/tests/runs", "run_tests", "build")
+RUN_TESTS_BODY = {
+    "version": "optional whole number, 1 or more (default the current version)",
+}
+
+
+@call("POST", "/v1/agents/{project_id}/tests/runs", "run_tests", "build", body=RUN_TESTS_BODY)
 async def run_tests(ctx: Ctx, project_id: str) -> Any:
     """Run the agent's saved tests on its current version or the one given."""
     body = await json_body(ctx.request, BAD_VERSION)
@@ -172,7 +187,16 @@ async def get_test_run_view(ctx: Ctx, project_id: str, run_id: str) -> dict[str,
 # --- feedback ----------------------------------------------------------------------------
 
 
-@call("POST", "/v1/agents/{project_id}/feedback", "give_feedback", "build")
+GIVE_FEEDBACK_BODY = {
+    "run_id": "text: the run's id (up to 128 letters, digits, - or _)",
+    "rating": "up or down",
+    "correction": "optional text, up to 2,000 characters: what the answer should have been",
+    "origin": "optional: test or activity for an agent, chat or routine for an AI employee",
+    "from": "optional: the older name for origin, read only when origin is absent",
+}
+
+
+@call("POST", "/v1/agents/{project_id}/feedback", "give_feedback", "build", body=GIVE_FEEDBACK_BODY)
 async def give_feedback(ctx: Ctx, project_id: str) -> Any:
     """Rate one of the agent's runs, with a correction if it was wrong."""
     body = await json_body(ctx.request, BAD_FEEDBACK)
@@ -246,7 +270,12 @@ async def start_preview_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return {"status": state["status"], "expires_at": state["expiresAt"]}
 
 
-@call("POST", "/v1/agents/{project_id}/preview/runs", "preview_run", "build")
+PREVIEW_RUN_BODY = {
+    "input": "text, 1 to 100,000 characters: the input to run",
+}
+
+
+@call("POST", "/v1/agents/{project_id}/preview/runs", "preview_run", "build", body=PREVIEW_RUN_BODY)
 async def preview_run(ctx: Ctx, project_id: str) -> dict[str, Any]:
     """Send the agent's test preview one input and get its answer."""
     body = await json_body(ctx.request, BAD_INPUT)
@@ -266,7 +295,19 @@ async def preview_run_view(ctx: Ctx, project_id: str, text: Any) -> dict[str, An
     return {"id": run_id, "output": views.untrusted(run)}
 
 
-@call("POST", "/v1/agents/{project_id}/preview/messages", "preview_chat", "build")
+PREVIEW_CHAT_BODY = {
+    "message": "text, 1 to 100,000 characters: your message",
+    "conversation_id": "optional: the conversation to go on with; a new one when absent",
+}
+
+
+@call(
+    "POST",
+    "/v1/agents/{project_id}/preview/messages",
+    "preview_chat",
+    "build",
+    body=PREVIEW_CHAT_BODY,
+)
 async def preview_chat(ctx: Ctx, project_id: str) -> dict[str, Any]:
     """Send the agent's test preview a chat message."""
     body = await json_body(ctx.request, BAD_CHAT)

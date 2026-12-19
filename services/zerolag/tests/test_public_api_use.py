@@ -63,7 +63,8 @@ def test_the_calls_are_declared_with_the_mcp_tools_permissions():
     from zerolag.outside import account_mcp
 
     for key, declared in CALLS.items():
-        assert core.CALLS[key] == declared, key
+        found = core.CALLS[key]
+        assert (found.name, found.permission) == (declared.name, declared.permission), key
         assert account_mcp.TOOL_PERMISSIONS[declared.name] == declared.permission, key
 
 

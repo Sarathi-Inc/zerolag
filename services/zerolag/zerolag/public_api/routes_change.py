@@ -113,8 +113,18 @@ async def start_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return {"id": out["id"]}
 
 
-@call("POST", "/v1/agents/{project_id}/improvements/{improvement}/discard", "discard_improvement",
-      "build")  # fmt: skip
+DISCARD_IMPROVEMENT_BODY = {
+    "reason": "optional text, up to 300 characters: why",
+}
+
+
+@call(
+    "POST",
+    "/v1/agents/{project_id}/improvements/{improvement}/discard",
+    "discard_improvement",
+    "build",
+    body=DISCARD_IMPROVEMENT_BODY,
+)
 async def discard_improvement(ctx: Ctx, project_id: str, improvement: str) -> dict[str, Any]:
     """Discard an improvement the improver proposed."""
     body = await json_body(ctx.request, BAD_REASON)
@@ -136,7 +146,18 @@ async def discard_improvement_view(
     return {"id": out["id"], "status": out["status"]}
 
 
-@call("POST", "/v1/agents/{project_id}/improvements/{improvement}/keep", KEEP, "build")
+KEEP_IMPROVEMENT_BODY = {
+    "accept_warnings": "optional true or false (default false): keep it although its checks warned",
+}
+
+
+@call(
+    "POST",
+    "/v1/agents/{project_id}/improvements/{improvement}/keep",
+    KEEP,
+    "build",
+    body=KEEP_IMPROVEMENT_BODY,
+)
 async def keep_improvement(ctx: Ctx, project_id: str, improvement: str) -> dict[str, Any]:
     """Keep an improvement: it becomes the agent's new version."""
     body = await json_body(ctx.request, BAD_KEEP)
@@ -254,7 +275,12 @@ async def _keep_as_owner(
 # --- revert ------------------------------------------------------------------------------
 
 
-@call("POST", "/v1/agents/{project_id}/versions/revert", REVERT, "build")
+REVERT_VERSION_BODY = {
+    "version": "whole number, 1 or more: the version to go back to",
+}
+
+
+@call("POST", "/v1/agents/{project_id}/versions/revert", REVERT, "build", body=REVERT_VERSION_BODY)
 async def revert_version(ctx: Ctx, project_id: str) -> dict[str, Any]:
     """Go back to one of the agent's earlier versions."""
     body = await json_body(ctx.request, BAD_VERSION)
@@ -362,7 +388,12 @@ async def _set_can_ask(
     return out
 
 
-@call("PUT", "/v1/agents/{project_id}/can-ask", CAN_ASK, "build")
+SET_CAN_ASK_BODY = {
+    "member_ids": "list of agent ids: the agents this AI employee may hand work to",
+}
+
+
+@call("PUT", "/v1/agents/{project_id}/can-ask", CAN_ASK, "build", body=SET_CAN_ASK_BODY)
 async def set_can_ask(ctx: Ctx, project_id: str) -> dict[str, Any]:
     """Choose which of your agents this AI employee may hand work to."""
     body = await json_body(ctx.request, BAD_MEMBERS)

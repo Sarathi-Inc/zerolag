@@ -287,7 +287,21 @@ def _use_cap(cap: Any, most: Decimal) -> Decimal:
     return amount.quantize(Decimal("0.01"))
 
 
-@call("POST", "/v1/agents/{project_id}/tokens/requests", USE_TOKEN, "deploy")
+REQUEST_USE_TOKEN_BODY = {
+    "name": "text, 1 to 60 characters on one line: the new token's name",
+    "expires_in_days": "optional: 30, 90 or 365 (default 90)",
+    "daily_cap_usd": "optional number or text: from 0.50 up to this token's own cap (default it)",
+    "approve": "optional true or false (default false): it may also answer its tasks' approvals",
+}
+
+
+@call(
+    "POST",
+    "/v1/agents/{project_id}/tokens/requests",
+    USE_TOKEN,
+    "deploy",
+    body=REQUEST_USE_TOKEN_BODY,
+)
 async def request_use_token(ctx: Ctx, project_id: str) -> Any:
     """Ask the owner for a use token for one deployed agent; it always waits for them."""
     body = await json_body(ctx.request, BAD_USE_TOKEN)
