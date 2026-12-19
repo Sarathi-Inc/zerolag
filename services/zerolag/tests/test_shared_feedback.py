@@ -412,3 +412,20 @@ async def test_a_null_error_is_not_a_failed_step(app):
     r = await _rate(rahul_c, pid, job_id, rating="up")
     assert r.status_code == 201, r.text
     assert r.json()["step"]["status"] == "done"
+
+
+async def test_only_an_app_call_step_keeps_app_and_action_names(app):
+    """Another tool's `app`/`action` inputs are its own data, not an app call's names."""
+    (_pc, _priya), (rahul_c, rahul), _sam, employee = await _setup(app)
+    pid = employee.project_id
+    other = ("web_search", {"app": "Northwind", "action": "overdrawn"}, {"ok": True})
+    job_id = await _job(app, rahul, pid, steps=(FETCH, other, FINAL))
+    r = await _rate(rahul_c, pid, job_id, rating="up")
+    assert r.status_code == 201, r.text
+    assert r.json()["step"] == {
+        "tool": "web_search",
+        "app": None,
+        "action": None,
+        "status": "done",
+        "error": None,
+    }

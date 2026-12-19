@@ -17,6 +17,7 @@ from zerolag.assistant.models import (
     on_helper_thread,
 )
 from zerolag.assistant.runtime import unseal
+from zerolag.connections.tools import APP_RUN
 from zerolag.employees.cases import BOOKKEEPING, MAX_INPUT_CHARS, MAX_ROUTINE_CHARS, record_steps
 from zerolag.employees.models import EmployeeRoutine
 
@@ -184,10 +185,11 @@ async def failing_step(app: Any, project_id: str, person_id: str, job_id: str) -
                 continue
             body = unseal(row.body_json, settings) if row.body_json else None
             body = body if isinstance(body, dict) else {}
+            app_call = row.name == APP_RUN  # another tool's `app`/`action` are its own data
             names = {
                 "tool": row.name,
-                "app": _named(body.get("input"), "app"),
-                "action": _named(body.get("input"), "action"),
+                "app": _named(body.get("input"), "app") if app_call else None,
+                "action": _named(body.get("input"), "action") if app_call else None,
             }
             if _failed(row.status, body):
                 error = STEP_UNFINISHED if row.status == "unknown" else STEP_FAILED
