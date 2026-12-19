@@ -391,6 +391,34 @@ ready, a new member's plan) and, on a drafted member, `teamLead`. Builder eval c
 `agent-team`, `team-reuses-existing` (a seeded agent, `agents:` in the case file) and
 `team-outside-declines`.
 
+## Organisation (Level 10)
+
+Everyone belongs to one organisation. Signing up creates "My organisation" with you as its admin,
+and people who were already on Zerolag were moved into an organisation of their own. Open
+**Organisation** in the sidebar (after Connections) to see it. Nothing is shared yet: your agents,
+AI employees and memory stay private to you, and a colleague without a share reaches nothing.
+
+**Roles.** An organisation has admins and members. This is separate from the Zerolag platform admin
+in Settings. Admins invite people by email (an invite lasts 14 days), change roles and remove
+people. An organisation always keeps at least one admin. Admins manage people and departments; they
+do not see other people's private work.
+
+**Joining.** An invited person who already has an account sees a notice on Home with Join and
+Decline. Joining brings their agents, AI employees and memory with them, still private. They can't
+move while other people are still in their current organisation. On a Zerolag that restricts
+sign-up, a new person also needs the usual sign-up invite; an organisation invite does not replace it.
+
+**Leaving and removal.** Someone who leaves, or is removed, gets an organisation of their own and
+keeps their things.
+
+**Departments.** Admins create, rename and remove departments and choose who is in each. **Everyone**
+always includes the whole organisation and can't be renamed or removed. Departments exist for
+sharing, which comes next.
+
+In code, the package is `services/zerolag/zerolag/orgs/` (routes under `/api/organisation`). Every
+permission check goes through `can` in `orgs/access.py`, and a test sweeps the routes to prove a
+colleague without a share reaches nothing.
+
 ## Sharing an agent
 
 An owner can share an agent or an AI employee with up to 10 collaborators. Open the agent, click
