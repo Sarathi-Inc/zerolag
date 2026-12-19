@@ -15,7 +15,7 @@ from zerolag.accounts.models import User
 from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.assistant.identity import SHOWN_NAME
 from zerolag.assistant.models import AssistantJob
-from zerolag.builder.models import Project
+from zerolag.employees.who import usable_projects
 from zerolag.http import require_json
 from zerolag.memory import store
 from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
@@ -68,20 +68,12 @@ async def _done(db: Db, action) -> None:
     await db.commit()
 
 
-async def _agent_names(db: Db, owner_id: str, ids: set[str]) -> tuple[dict[str, str], set[str]]:
-    """The shown name of each of the owner's agents, and which of them are AI employees
-    (every agent but the Assistant)."""
-    if not ids:
-        return {}, set()
-    rows = (
-        await db.execute(
-            select(Project.id, Project.title, Project.kind).where(
-                Project.owner_id == owner_id, Project.id.in_(ids)
-            )
-        )
-    ).all()
-    names = {pid: SHOWN_NAME if kind == ASSISTANT_KIND else title for pid, title, kind in rows}
-    return names, {pid for pid, _, kind in rows if kind != ASSISTANT_KIND}
+async def _agent_names(db: Db, owner: User, ids: set[str]) -> tuple[dict[str, str], set[str]]:
+    """The shown name of each of the person's agents and of AI employees shared with them for
+    use, and which of them are AI employees (every agent but the Assistant)."""
+    rows = await usable_projects(db, owner, ids)
+    names = {p.id: SHOWN_NAME if p.kind == ASSISTANT_KIND else p.title for p in rows}
+    return names, {p.id for p in rows if p.kind != ASSISTANT_KIND}
 
 
 async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]]:
@@ -99,7 +91,7 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
     wanted = {r.source_agent_id for r in rows if r.source_agent_id}
     wanted |= {r.applies_to.split(":", 1)[1] for r in rows if r.applies_to.startswith("agent:")}
     wanted |= {a for lst in uses.values() for a, _ in lst if a}
-    names, employees = await _agent_names(db, owner.id, wanted)
+    names, employees = await _agent_names(db, owner, wanted)
     edited: set[str] = set()
     if ids:
         edited = set(

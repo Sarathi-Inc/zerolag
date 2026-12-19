@@ -83,3 +83,20 @@ async def _used_before(db: AsyncSession, person_id: str, project_id: str) -> boo
         .limit(1)
     )
     return job is not None
+
+
+async def usable_projects(db: AsyncSession, person: User, ids: set[str]) -> list[Project]:
+    """Of these projects, the ones `person` owns (Delegate's included) or may use through a
+    share now: what their approvals, standing permissions and memories may name."""
+    if not ids:
+        return []
+    rows = (await db.scalars(select(Project).where(Project.id.in_(ids)))).all()
+    return [
+        p for p in rows if p.owner_id == person.id or await shared_level(db, person, p) is not None
+    ]
+
+
+async def may_use(db: AsyncSession, person: User, project_id: str) -> Project | None:
+    """The project when `person` owns it or may use it through a share now, else None."""
+    found = await usable_projects(db, person, {project_id})
+    return found[0] if found else None

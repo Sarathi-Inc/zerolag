@@ -169,7 +169,7 @@ async def list_approvals_view(ctx: Ctx) -> dict[str, Any]:
             .limit(APPROVALS_MAX)
         )
     )
-    names = await approval_routes._agent_names(db, ctx.owner.id, rows)
+    names = await approval_routes._agent_names(db, ctx.owner, rows)
     return {
         "approvals": [
             {

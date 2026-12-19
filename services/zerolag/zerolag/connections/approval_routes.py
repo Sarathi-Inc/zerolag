@@ -31,6 +31,7 @@ from zerolag.connections.executor import RUNNABLE, run_approved
 from zerolag.connections.models import AppCall, Approval, ApprovalItem, StandingPermission
 from zerolag.connections.risk import call_risk
 from zerolag.connections.service import connection_for, provider_for
+from zerolag.employees.who import may_use, usable_projects
 from zerolag.http import require_json
 from zerolag.memory.store import propose_correction
 from zerolag.outside.models import FROM_OUTSIDE, EmployeeKey, EmployeeTask, PersonalToken
@@ -83,16 +84,12 @@ class Decision(BaseModel):
 # --- views -----------------------------------------------------------------------------------
 
 
-async def _agent_names(db: AsyncSession, owner_id: str, approvals_: list[Approval]) -> dict:
+async def _agent_names(db: AsyncSession, user: User, approvals_: list[Approval]) -> dict:
+    """The shown name of each approval's agent: the person's own, or one shared with them for
+    use (an AI employee run as them asks them)."""
     ids = {a.agent_id for a in approvals_ if a.agent_id}
-    if not ids:
-        return {}
-    rows = await db.execute(
-        select(Project.id, Project.title, Project.kind).where(
-            Project.owner_id == owner_id, Project.id.in_(ids)
-        )
-    )
-    return {pid: DELEGATE if kind == ASSISTANT_KIND else title for pid, title, kind in rows.all()}
+    rows = await usable_projects(db, user, ids)
+    return {p.id: DELEGATE if p.kind == ASSISTANT_KIND else p.title for p in rows}
 
 
 async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approval]) -> set[str]:
@@ -266,7 +263,7 @@ async def list_approvals(
     if status == "pending":
         stmt = stmt.where(Approval.status == "pending")
     rows = list((await db.scalars(stmt.order_by(Approval.created_at.desc()).limit(200))).all())
-    names = await _agent_names(db, user.id, rows)
+    names = await _agent_names(db, user, rows)
     remembering = await _remembering(db, user.id, rows)
     settings = request.app.state.settings
     sources = await _sources(db, rows)
@@ -313,7 +310,7 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
     await _expire_now(db)
     a = await _owned(db, user.id, approval_id)
     await db.refresh(a)
-    names = await _agent_names(db, user.id, [a])
+    names = await _agent_names(db, user, [a])
     remembering = await _remembering(db, user.id, [a])
     sources = await _sources(db, [a])
     return _dto(
@@ -418,7 +415,7 @@ async def decide(
         except Exception:
             log.exception("could not offer a declined approval's reason as a correction")
     await db.refresh(a)
-    names = await _agent_names(db, user.id, [a])
+    names = await _agent_names(db, user, [a])
     remembering = await _remembering(db, user.id, [a])
     dto = _dto(
         a,
@@ -436,10 +433,18 @@ async def decide(
 
 
 async def _own_agent(db: AsyncSession, owner_id: str, agent_id: str) -> None:
+    """The agent's owner only: its own settings (the auto limit)."""
     found = await db.scalar(
         select(Project.id).where(Project.id == agent_id, Project.owner_id == owner_id)
     )
     if found is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_YOURS)
+
+
+async def _usable_agent(db: AsyncSession, user: User, agent_id: str) -> None:
+    """The person's own agent, or one shared with them for use: their standing permissions
+    for it are theirs (keyed on their id)."""
+    if await may_use(db, user, agent_id) is None:
         raise HTTPException(status_code=404, detail=MSG_NOT_YOURS)
 
 
@@ -481,7 +486,7 @@ async def _runs(db: AsyncSession, rows: list[StandingPermission]) -> dict[str, i
 
 @router.get("/agents/{agent_id}/permissions")
 async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
-    await _own_agent(db, user.id, agent_id)
+    await _usable_agent(db, user, agent_id)
     rows = (
         await db.scalars(
             select(StandingPermission)
@@ -496,15 +501,13 @@ async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
 
 @router.get("/permissions")
 async def list_all_permissions(db: Db, user: Owner) -> dict:
-    """Every "always allow" of the owner's agents, Delegate's (the Assistant's) included, in
-    one list. Revoking stays per agent: `DELETE /api/agents/{agent_id}/permissions/...`."""
+    """Every "always allow" of the person's agents, Delegate's (the Assistant's) and shared AI
+    employees' included, in one list. Revoking stays per agent:
+    `DELETE /api/agents/{agent_id}/permissions/...`."""
     found = (
         await db.execute(
             select(StandingPermission, Project.title, Project.kind)
-            .join(
-                Project,
-                (Project.id == StandingPermission.agent_id) & (Project.owner_id == user.id),
-            )
+            .join(Project, Project.id == StandingPermission.agent_id)
             .where(StandingPermission.owner_id == user.id)
             .order_by(
                 # by the name shown, so Delegate sorts as "Delegate", not as its stored title
@@ -515,6 +518,9 @@ async def list_all_permissions(db: Db, user: Owner) -> dict:
             )
         )
     ).all()
+    # The person's own agents, and ones shared with them for use (not one shared away since).
+    usable = {p.id for p in await usable_projects(db, user, {r.agent_id for r, _, _ in found})}
+    found = [row for row in found if row[0].agent_id in usable]
     logins = await _login_names(db, user.id, [r for r, _, _ in found])
     runs = await _runs(db, [r for r, _, _ in found])
     out = []
@@ -544,7 +550,7 @@ async def _login_names(db: AsyncSession, owner_id: str, rows: list) -> dict[str,
 
 @router.delete("/agents/{agent_id}/permissions/{rule_id}", status_code=204)
 async def revoke_rule(agent_id: str, rule_id: str, db: Db, user: Owner) -> None:
-    await _own_agent(db, user.id, agent_id)
+    await _usable_agent(db, user, agent_id)
     if not await approvals.revoke_rule(db, user.id, agent_id, rule_id):
         raise HTTPException(status_code=404, detail=MSG_NO_PERMISSION)
 
@@ -558,7 +564,7 @@ MSG_BAD_LIMIT = "Choose a number from 0 to 2,000."
 
 @router.get("/agents/{agent_id}/auto-limit")
 async def get_auto_limit(agent_id: str, db: Db, user: Owner) -> dict:
-    await _own_agent(db, user.id, agent_id)
+    await _usable_agent(db, user, agent_id)
     limit = await db.scalar(select(Project.auto_daily_limit).where(Project.id == agent_id))
     return {"limit": limit if limit is not None else 200}
 
@@ -578,7 +584,7 @@ async def set_auto_limit(agent_id: str, request: Request, db: Db, user: Owner) -
 
 @router.delete("/agents/{agent_id}/permissions/{app_slug}/{action}", status_code=204)
 async def revoke_permission(agent_id: str, app_slug: str, action: str, db: Db, user: Owner) -> None:
-    await _own_agent(db, user.id, agent_id)
+    await _usable_agent(db, user, agent_id)
     if not await approvals.revoke_standing(db, user.id, agent_id, app_slug, action):
         raise HTTPException(status_code=404, detail=MSG_NO_PERMISSION)
 

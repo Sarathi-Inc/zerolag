@@ -139,11 +139,8 @@ async def _thread(db: Db, user: User, thread_id: str, lock: bool = False) -> Ass
 async def _paused(db: Db, thread: AssistantThread) -> bool:
     from zerolag.employees.models import Employee
 
-    status = await db.scalar(
-        select(Employee.status).where(
-            Employee.project_id == thread.agent_id, Employee.owner_id == thread.owner_id
-        )
-    )
+    # By the project alone: the thread's owner may be someone the employee is shared with.
+    status = await db.scalar(select(Employee.status).where(Employee.project_id == thread.agent_id))
     return status == "paused"
 
 

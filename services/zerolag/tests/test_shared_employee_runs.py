@@ -7,7 +7,6 @@ Priya's connections and knowledge base are never written or served for his run.
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from decimal import Decimal
 
 import httpx
@@ -16,7 +15,7 @@ import pytest_asyncio
 from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import select, text, update
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import FETCH, PLAN, SEND, Script, _last_results, use
@@ -147,14 +146,9 @@ async def _withdraw(app, owner: str, share_id: str) -> None:
 
 
 async def _thread(app, person: str, employee: Employee) -> str:
-    """The person's own chat thread with the shared employee. Until Task 3 makes the employee
-    chat index per (agent, person), the owner's chat thread is archived to make room."""
+    """The person's own chat thread with the shared employee (one per person: the owner's
+    chat thread stays as it is)."""
     async with app.state.sessionmaker() as db:
-        await db.execute(
-            update(AssistantThread)
-            .where(AssistantThread.id == employee.chat_thread_id)
-            .values(archived_at=datetime.now(UTC))
-        )
         thread = AssistantThread(owner_id=person, agent_id=employee.project_id, title="Chat")
         db.add(thread)
         await db.commit()
@@ -384,12 +378,6 @@ async def test_withdrawn_share_refuses_new_job_409(running, gmail):
         await _join(app, priya, sam)
         share_id = await _share(app, priya, employee.project_id)
         async with app.state.sessionmaker() as db:
-            # Rahul's thread makes way (one plain chat per employee until Task 3)
-            await db.execute(
-                update(AssistantThread)
-                .where(AssistantThread.id == thread_id)
-                .values(archived_at=datetime.now(UTC))
-            )
             thread = AssistantThread(owner_id=sam, agent_id=employee.project_id, title="Chat")
             db.add(thread)
             await db.commit()
@@ -438,16 +426,9 @@ async def test_no_share_is_no_employee(running, gmail):
     await _join(app, priya, colleague)
     employee = await _employee(app, priya)
     # a colleague, before anything is shared
-    thread_id = await _thread(app, colleague, employee)
+    colleague_thread = await _thread(app, colleague, employee)
     with pytest.raises(jobs.JobRefused, match="That AI employee isn't available."):
-        await _start(app, colleague, thread_id, employee)
-    async with app.state.sessionmaker() as db:
-        await db.execute(
-            update(AssistantThread)
-            .where(AssistantThread.id == thread_id)
-            .values(archived_at=datetime.now(UTC))
-        )
-        await db.commit()
+        await _start(app, colleague, colleague_thread, employee)
     # a share to the organisation doesn't reach someone outside it
     await _share(app, priya, employee.project_id)
     thread_id = await _thread(app, stranger, employee)
@@ -461,16 +442,8 @@ async def test_no_share_is_no_employee(running, gmail):
     async with app.state.sessionmaker() as db:
         await orgs.remove_member(db, await db.get(User, priya), colleague)
         await db.commit()
-    async with app.state.sessionmaker() as db:
-        await db.execute(
-            update(AssistantThread)
-            .where(AssistantThread.id == thread_id)
-            .values(archived_at=datetime.now(UTC))
-        )
-        await db.commit()
-    thread_id = await _thread(app, colleague, employee)
-    with pytest.raises(jobs.JobRefused):
-        await _start(app, colleague, thread_id, employee)
+    with pytest.raises(jobs.JobRefused, match="That AI employee isn't available."):
+        await _start(app, colleague, colleague_thread, employee)
 
 
 async def test_usage_rows_charged_to_person(running, gmail):

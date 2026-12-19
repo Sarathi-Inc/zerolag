@@ -1161,9 +1161,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0065"]
+    assert script.get_heads() == ["0066"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 66)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 67)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1215,4 +1215,55 @@ def test_scoped_rules_migration_keeps_old_rules_as_any() -> None:
     )
     assert [tuple(r) for r in rows] == [("GMAIL_SEND_EMAIL", "any", "{}", True)]
     command.downgrade(cfg, "0054")
+    command.upgrade(cfg, "head")
+
+
+def test_0066_one_employee_chat_per_person() -> None:
+    """Each person has their own live chat thread with an AI employee; the downgrade archives
+    everyone's but the owner's, so the one-chat-per-employee index fits again."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "head")
+    for uid in ("u1", "u2"):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, title, prompt, status, messages, transcript, "
+            "created_at, updated_at) VALUES ('p1', 'u1', 't', 'p', 'ready', '[]', '[]', now(), "
+            "now())"
+        )
+    )
+
+    def thread(tid: str, owner: str) -> str:
+        return (
+            "INSERT INTO assistant_threads (id, owner_id, title, agent_id, created_at, "
+            f"updated_at) VALUES ('{tid}', '{owner}', '', 'p1', now(), now())"
+        )
+
+    asyncio.run(run(thread("t1", "u1")))
+    asyncio.run(run(thread("t2", "u2")))  # another person's own chat is fine
+    with pytest.raises(ProgrammingError, match="uq_assistant_threads_employee_chat"):
+        asyncio.run(run(thread("t3", "u2")))  # but one live chat each
+    command.downgrade(cfg, "0065")
+    rows = asyncio.run(run("SELECT id, archived_at IS NOT NULL FROM assistant_threads ORDER BY id"))
+    assert [tuple(r) for r in rows] == [("t1", False), ("t2", True)]
     command.upgrade(cfg, "head")
