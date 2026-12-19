@@ -207,7 +207,8 @@ async def test_get_improvement(app, client):
         await s.commit()
     body = (await client.get(url, headers=h)).json()
     assert set(body) == {"id", "status", "summary", "error", "at"}
-    assert (body["status"], body["summary"], body["error"]) == ("review", "Ask first.", None)
+    assert (body["status"], body["error"]) == ("review", None)
+    assert body["summary"] == {"untrusted": True, "data": "Ask first."}  # the model wrote it
 
 
 async def test_failed_improvement_says_why(app, client):

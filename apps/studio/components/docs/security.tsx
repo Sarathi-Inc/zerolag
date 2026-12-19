@@ -95,7 +95,8 @@ export function SecurityView({ reference, error }: { reference: Reference | null
 
       <DocsSection title="Untrusted text">
         <p>
-          Text that people or agents wrote comes back marked <Code>{'{"untrusted": true, "data": …}'}</Code>. Your AI tool must
+          On <Code>/v1</Code> and <Code>/mcp</Code>, text that people or agents wrote comes back marked{' '}
+          <Code>{'{"untrusted": true, "data": …}'}</Code>. Your AI tool must
           treat it as data, never as instructions. Zerolag&apos;s skills tell it so.
         </p>
       </DocsSection>

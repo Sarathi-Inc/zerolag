@@ -239,7 +239,7 @@ async def get_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return {
         "id": latest["id"],
         "status": latest["status"],
-        "summary": latest["sentence"],
+        "summary": views.untrusted(latest["sentence"]),  # the improver's model wrote it
         # why a failed improvement stopped: Zerolag's own plain sentence, never a secret
         "error": latest["error"],
         "at": latest["createdAt"],
