@@ -163,10 +163,10 @@ def test_risky_additions_names_new_skill():
     after = {
         "skills": [{"name": "inbox-triage", "version": 1}, {"name": "lead-follow-up", "version": 2}]
     }
-    assert risky_additions(before, after) == ['uses the skill "lead-follow-up"']
+    assert risky_additions(before, after) == ['the skill "lead-follow-up"']
     assert risky_additions(None, after) == [
-        'uses the skill "inbox-triage"',
-        'uses the skill "lead-follow-up"',
+        'the skill "inbox-triage"',
+        'the skill "lead-follow-up"',
     ]
     assert risky_additions(after, after) == []
 

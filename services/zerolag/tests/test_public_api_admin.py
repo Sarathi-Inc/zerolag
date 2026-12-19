@@ -246,21 +246,69 @@ async def test_completing_a_custom_request_matches_its_kind_and_label(app, clien
     c, oid, pid, h = await _setup(app)
     body = {"kind": "mcp", "label": "Docs Search", "address": "https://docs.example.com/mcp"}
     first = (await client.post(_connect(pid), headers=h, json=body)).json()["request"]["id"]
-    second = (await client.post(_connect(pid), headers=h, json=body)).json()["request"]["id"]
     http = await _connection(
         app, oid, provider="http", app="custom-docs-search", label="Docs Search"
-    )
-    mcp = await _connection(
-        app, oid, provider="mcp", app="custom-docs-search-2", label="docs search"
     )
     r = await c.post(DECIDE.format(first), json={"approve": True, "connection_id": http})
     assert r.json()["status"] == "failed"
     assert r.json()["error"] == "That connection is for another app. Choose the one this asks for."
+    second = (await client.post(_connect(pid), headers=h, json=body)).json()["request"]["id"]
+    assert second != first  # the first one no longer waits
+    mcp = await _connection(
+        app, oid, provider="mcp", app="custom-docs-search-2", label="docs search"
+    )
     r = await c.post(DECIDE.format(second), json={"approve": True, "connection_id": mcp})
     assert r.json()["status"] == "approved", r.json()
     assert r.json()["result"] == {
         "connection": {"id": mcp, "app": "custom-docs-search-2", "name": "docs search"}
     }
+
+
+async def test_an_app_already_connected_is_reported_not_asked_again(app, client):
+    _c, oid, pid, h = await _setup(app)
+    con = await _connection(app, oid)
+    await _connection(app, oid, app="slack", label="Slack", status="pending")
+    r = await client.post(_connect(pid), headers=h, json={"app": "gmail"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "connected": {"id": con, "app": "gmail", "name": "Gmail"},
+        "message": "Gmail is already connected. All your agents can use it.",
+    }
+    r = await client.post(_connect(pid), headers=h, json={"app": "slack"})  # not ready: asked
+    assert r.status_code == 202, r.text
+    body = {"kind": "mcp", "label": "Docs Search", "address": "https://docs.example.com/mcp"}
+    mcp = await _connection(app, oid, provider="mcp", app="custom-docs-search", label="docs search")
+    r = await client.post(_connect(pid), headers=h, json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["connected"]["id"] == mcp
+    assert [row.payload_json for row in await _requests(app)] == [{"app": "slack"}]
+
+
+async def test_a_second_ask_for_the_same_app_gets_the_waiting_request(app, client):
+    c, oid, pid, h = await _setup(app)
+    other = await _project(app, oid, status="ready")
+    first = (await client.post(_connect(pid), headers=h, json={"app": "gmail"})).json()
+    r = await client.post(_connect(other), headers=h, json={"app": "Gmail "})  # another agent
+    assert r.status_code == 202, r.text
+    assert r.json()["request"]["id"] == first["request"]["id"]
+    assert r.json()["already_asked"] is True
+    assert r.json()["link"] == first["link"]
+    r = await client.post(_connect(pid), headers=h, json={"app": "slack"})  # another app
+    assert r.json()["request"]["id"] != first["request"]["id"]
+    body = {"kind": "http", "label": "Billing", "address": "https://billing.example.com"}
+    one = (await client.post(_connect(pid), headers=h, json=body)).json()["request"]["id"]
+    again = {**body, "label": " billing "}
+    assert (await client.post(_connect(pid), headers=h, json=again)).json()["request"]["id"] == one
+    as_mcp = {**body, "kind": "mcp"}
+    assert (await client.post(_connect(pid), headers=h, json=as_mcp)).json()["request"]["id"] != one
+    _t, plain = await _make(app, oid, permissions=["admin"])  # another token asks its own
+    r = await client.post(_connect(pid), headers=_auth(plain), json={"app": "gmail"})
+    assert r.json()["request"]["id"] != first["request"]["id"]
+    r = await c.post(DECIDE.format(first["request"]["id"]), json={"approve": False})
+    assert r.status_code == 200, r.text
+    r = await client.post(_connect(pid), headers=h, json={"app": "gmail"})  # declined: asks anew
+    assert r.json()["request"]["id"] != first["request"]["id"]
+    assert len(await _requests(app)) == 6
 
 
 async def test_completing_with_any_other_connection_fails_with_a_sentence(app, client):

@@ -914,8 +914,10 @@ async def cancel(app: Any, task: EmployeeTask) -> EmployeeTask:
     return await get(app, task.id)
 
 
-async def view(app: Any, task: EmployeeTask) -> dict:
-    """`task_view` with the task's approvals, result and spend loaded."""
+async def view(app: Any, task: EmployeeTask, *, for_token: bool = False) -> dict:
+    """`task_view` with the task's approvals, result and spend loaded. `for_token`: served to a
+    personal token (`/v1`, `/mcp`), whose views wrap each `approvals[].title` as untrusted data;
+    employee-key REST, A2A and webhooks keep the plain string their clients read."""
     settings = app.state.settings
     approvals: list[dict] = []
     card: dict | None = None
@@ -955,6 +957,7 @@ async def view(app: Any, task: EmployeeTask) -> dict:
         spent_usd=spent,
         question=question,
         approval=card,
+        wrap_titles=for_token,
     )
 
 
@@ -1014,11 +1017,13 @@ def task_view(
     spent_usd: Decimal,
     question: str | None = None,
     approval: dict | None = None,
+    wrap_titles: bool = False,
 ) -> dict:
     """What a caller sees of a task. `approvals`: `{title, status}` (an approval's status);
     `result`: the stored `{"result": {text, data} | None, "error"}`; `question`: what
     Delegate asked when the task ended (answered with `reply`); `approval`: the card a waiting
-    task waits on (`_card`), else None."""
+    task waits on (`_card`), else None; `wrap_titles`: each approval's title as untrusted data
+    (a personal token's view, `view(for_token=True)`)."""
     stored = result or {}
     return {
         "id": task.id,
@@ -1029,7 +1034,10 @@ def task_view(
         "result": stored.get("result"),
         "cost_usd": float(spent_usd),
         "approvals": [
-            {"title": a["title"], "decision": DECISIONS.get(a["status"], "pending")}
+            {
+                "title": _untrusted(a["title"]) if wrap_titles else a["title"],
+                "decision": DECISIONS.get(a["status"], "pending"),
+            }
             for a in approvals
         ],
         "waiting_for": "approval" if task.status == "waiting" else None,

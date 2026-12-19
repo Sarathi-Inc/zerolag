@@ -322,9 +322,12 @@ yet, and Usage has no per-member split (the trace shows each hand-off's cost).
 
 **Status:** plan 1 (personal tokens with permissions, and the `/v1` read API with matching `/mcp` read tools) built 2026-12-17, merged.
 Plan 2 (build and change: the `build` permission, background builder turns, approvals as confirmation requests, tests, improvements, revert) built 2026-12-18, merged.
-Plan 3 (connect, deploy and use: the `deploy`, `admin` and `approve` permissions, deploy and pause, use tokens for backends on agent and employee addresses, connection and autonomy requests, approvals in the firm's app, the builder kept to a token's reach) built 2026-12-18, not merged yet.
+Plan 3 (connect, deploy and use: the `deploy`, `admin` and `approve` permissions, deploy and pause, use tokens for backends on agent and employee addresses, connection and autonomy requests, approvals in the firm's app, the builder kept to a token's reach) built 2026-12-18, merged.
+Plan 4 (docs, skills and security: employee tasks and Delegate on `/v1`, the public `/v1` and `/mcp` reference, the public Docs, API, Skills and Security pages, the three skills for your AI tool at `/skills`, untrusted approval titles, grouped audit rows for use tokens) built 2026-12-19, not merged yet; live run done 2026-12-19 (`docs/superpowers/runs/2026-12-19-ai-tool-live-run.md`).
 Not built yet: the owner moving high-risk approvals to the app per agent, and a notice for approvals made in an app.
-Next: plan 4 (docs, Skills and Security pages, the three skills, a live end-to-end check), then plan 5 (company setup skill).
+Plan 5 (the `zerolag-company-setup` skill: a whole firm set up from your AI tool, one employee at a time; a skill: no new call; the live run's fixes refined three answers) built 2026-12-19, not merged yet; live run done 2026-12-19 (`docs/superpowers/runs/2026-12-19-company-setup-live-run.md`) and its fixes applied.
+With plan 5 every phase of the design is built.
+Next: merge plans 4 and 5 (both live runs are done).
 
 **What it is:** a developer gives their AI tool (Claude Code or any MCP client) Zerolag's address,
 an API token and the links to Zerolag's skills and docs. The tool then designs, builds, connects,

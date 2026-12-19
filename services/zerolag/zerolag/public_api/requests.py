@@ -18,8 +18,9 @@ A pending request expires after 7 days. Both are checked whenever requests are r
 decided.
 
 A result may hold a secret (a use token's plaintext, sealed, as `{"token": …}`): every view
-shows only `{"token_shown": false}`; `take_secret` hands it to the requesting token once and
-leaves `{"token_shown": true}`.
+shows only `{"token_shown": false}` (the requesting token's own reads say
+`{"token_ready": true}`); `take_secret` hands it to that token once, only on its
+`?reveal=token` read, and leaves `{"token_shown": true}`.
 """
 
 import logging

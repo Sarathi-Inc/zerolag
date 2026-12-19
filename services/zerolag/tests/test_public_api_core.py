@@ -69,7 +69,11 @@ def test_every_v1_route_is_a_registered_call(app):
     assert ("GET", "/v1/me") in routes and ("GET", "/v1/capabilities") in routes
     for key in routes:
         assert key in core.CALLS, f"{key} is not declared through core.call"
-        assert core.CALLS[key].permission in (*permissions.PERMISSIONS, "any"), key
+        permission = core.CALLS[key].permission
+        if isinstance(permission, tuple):  # any one of them will do
+            assert permission and set(permission) <= set(permissions.PERMISSIONS), key
+        else:
+            assert permission in (*permissions.PERMISSIONS, "any"), key
     assert core.CALLS[("GET", "/v1/me")] == core.Call("whoami", "any")
     assert core.CALLS[("GET", "/v1/capabilities")].permission == "any"
 

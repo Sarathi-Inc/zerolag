@@ -93,12 +93,20 @@ async def test_the_owner_approves_and_the_requesting_token_reads_it_once(app, cl
     assert r.status_code == 404
     listed = await client.get("/v1/requests", headers=_auth(plain))
     assert "zlp_" not in listed.text
-    assert listed.json()["requests"][0]["result"] == {"token_shown": False}
+    assert listed.json()["requests"][0]["result"] == {"token_ready": True}
 
-    r = await client.get(f"/v1/requests/{req['id']}", headers=_auth(plain))
+    for _ in range(2):  # a plain read neither shows the token nor uses it up
+        r = await client.get(f"/v1/requests/{req['id']}", headers=_auth(plain))
+        assert r.status_code == 200, r.text
+        assert r.json()["result"] == {"token_ready": True}
+        assert "zlp_" not in r.text
+    r = await client.get(f"/v1/requests/{req['id']}?reveal=token", headers=_auth(plain))
     assert r.status_code == 200, r.text
     shown = r.json()["result"]["token"]
     assert shown.startswith("zlp_")
+    r = await client.get(f"/v1/requests/{req['id']}?reveal=token", headers=_auth(plain))
+    assert r.json()["result"] == {"token_shown": True}
+    assert "zlp_" not in r.text
     r = await client.get(f"/v1/requests/{req['id']}", headers=_auth(plain))
     assert r.json()["result"] == {"token_shown": True}
     assert "zlp_" not in r.text
@@ -119,7 +127,7 @@ async def test_the_owner_approves_and_the_requesting_token_reads_it_once(app, cl
 async def test_two_reads_at_once_show_the_token_to_one(app, client):
     c, _oid, pid, _token, plain = await _world(app)
     rid = await _approved(app, client, c, pid, plain, {"name": "Billing backend"})
-    url = f"/v1/requests/{rid}"
+    url = f"/v1/requests/{rid}?reveal=token"
     got = await asyncio.gather(*(client.get(url, headers=_auth(plain)) for _ in range(2)))
     results = sorted(str(r.json()["result"]) for r in got)
     assert sum("zlp_" in text for text in results) == 1, results
@@ -195,7 +203,8 @@ async def test_cap_and_expiry_are_bounded(app, client):
 async def test_revoking_the_build_token_leaves_the_use_token_live(app, client):
     c, _oid, pid, token, plain = await _world(app)
     rid = await _approved(app, client, c, pid, plain, {"name": "Billing backend"})
-    shown = (await client.get(f"/v1/requests/{rid}", headers=_auth(plain))).json()["result"]
+    url = f"/v1/requests/{rid}?reveal=token"
+    shown = (await client.get(url, headers=_auth(plain))).json()["result"]
     rows = {t["name"]: t for t in (await c.get("/api/personal-tokens")).json()["tokens"]}
     assert rows["Billing backend"]["requested_by"] == "Claude Code"
     assert rows["Claude Code"]["requested_by"] is None
@@ -329,10 +338,16 @@ async def test_request_use_token_over_mcp(running, client):
             owner = await s.get(User, oid)
         done = await requests.decide(app, owner, req["id"], True)
         assert done.status == "approved", done.error
-        r = await mcp.call_tool("get_request", {"request_id": req["id"]})
-        assert r.structured_content["result"]["token"].startswith("zlp_")
+        for _ in range(2):  # MCP never shows a use token, nor uses up its one showing
+            r = await mcp.call_tool("get_request", {"request_id": req["id"]})
+            assert r.structured_content["result"] == {"token_ready": True}
+            assert "save-use-token" in r.structured_content["note"]
+            assert "zlp_" not in str(r.structured_content)
+        r = await client.get(f"/v1/requests/{req['id']}?reveal=token", headers=_auth(plain))
+        assert r.json()["result"]["token"].startswith("zlp_")
         r = await mcp.call_tool("get_request", {"request_id": req["id"]})
         assert r.structured_content["result"] == {"token_shown": True}
+        assert "note" not in r.structured_content
     _t, reader = await _make(app, oid, permissions=["read"])
     async with session(app, reader) as mcp:
         assert "request_use_token" not in {t.name for t in (await mcp.list_tools()).tools}

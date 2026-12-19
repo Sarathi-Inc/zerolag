@@ -7,11 +7,13 @@ from decimal import Decimal
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from sqlalchemy import update
 from test_approvals_routes import SEND, _make
 from test_generate_build import _login, _project
 from test_outside_routes import _auth
 from test_personal_tokens import _make as _make_token
 
+from zerolag.accounts.models import User
 from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.builder.models import Project
 from zerolag.connections.models import AgentAppPermission, Connection
@@ -211,9 +213,9 @@ async def test_list_approvals(app, client):
         assert {a["agent"]["id"] for a in got} == want
 
 
-async def _spend(app, oid, project_id, cost):
+async def _spend(app, oid, project_id, cost, purpose="agent"):
     async with app.state.sessionmaker() as s:
-        _, tok = await issue_token(s, oid, "agent", "t", agent_id=project_id)
+        _, tok = await issue_token(s, oid, purpose, "t", agent_id=project_id)
         s.add(
             UsageEvent(
                 owner_id=oid, agent_id=project_id, token_id=tok.id, model_id="m",
@@ -230,13 +232,43 @@ async def test_get_usage_only_agents_in_reach(app, client):
     await _spend(app, oid, pid, "1.5")
     await _spend(app, oid, other, "2.5")
     body = (await client.get("/v1/usage", headers=h)).json()
-    assert set(body) == {"today_usd", "daily_cap_usd", "month_usd", "by_agent_days", "by_agent"}
+    assert set(body) == {
+        "today_usd", "daily_cap_usd", "owner_daily_cap_usd", "token_daily_cap_usd",
+        "month_usd", "by_agent_days", "by_agent",
+    }  # fmt: skip
     assert {a["id"]: a["usd"] for a in body["by_agent"]} == {pid: 1.5, other: 2.5}
     assert body["by_agent_days"] == 30
     assert body["today_usd"] == 4.0 and body["month_usd"] == 4.0
     _t, plain = await _make_token(app, oid, all_agents=False, project_ids=[pid])
     body = (await client.get("/v1/usage", headers=_auth(plain))).json()
     assert body["by_agent"] == [{"id": pid, "usd": 1.5}]
+
+
+async def test_get_usage_names_the_owners_cap_and_the_tokens(app, client):
+    oid, _pid, _h = await _setup(app)
+    async with app.state.sessionmaker() as s:
+        await s.execute(update(User).where(User.id == oid).values(daily_cap_usd=20))
+        await s.commit()
+    _t, plain = await _make_token(app, oid, daily_cap_usd=Decimal("10.00"))
+    body = (await client.get("/v1/usage", headers=_auth(plain))).json()
+    assert (body["owner_daily_cap_usd"], body["token_daily_cap_usd"]) == (20.0, 10.0)
+    assert body["daily_cap_usd"] == 20.0  # the older name: still the owner's
+    me = (await client.get("/v1/me", headers=_auth(plain))).json()
+    assert me["daily_cap_usd"] == "10.00"
+    async with app.state.sessionmaker() as s:
+        await s.execute(update(User).where(User.id == oid).values(daily_cap_usd=5))
+        await s.commit()
+    body = (await client.get("/v1/usage", headers=_auth(plain))).json()
+    assert (body["owner_daily_cap_usd"], body["token_daily_cap_usd"]) == (5.0, 5.0)  # never above
+
+
+async def test_get_usage_counts_judge_and_improver_spend(app, client):
+    oid, pid, h = await _setup(app)
+    await _spend(app, oid, pid, "0.5", purpose="judge")
+    await _spend(app, oid, pid, "0.25", purpose="improver")
+    r = await client.get("/v1/usage", headers=h)
+    assert r.status_code == 200
+    assert r.json()["by_agent"] == [{"id": pid, "usd": 0.75}]
 
 
 async def _connections(app, oid, pid):

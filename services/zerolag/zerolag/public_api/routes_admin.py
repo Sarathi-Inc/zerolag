@@ -3,7 +3,9 @@ autonomy.
 
 Connecting is always a request (whatever the token's `confirm_risky`): the signed-in owner
 connects the app on the Connections page (the answer's `link`) and completes the request with
-that connection, so no key ever passes through a token. A body naming a key is refused. A
+that connection, so no key ever passes through a token. A connection serves all the owner's
+agents, so an app already connected is only reported, and a second ask for an app this token
+already asked for (still pending) gets that request back. A body naming a key is refused. A
 custom app's address is checked as public first (the Connections page's own check). The owner's
 connection completes it only when it is theirs, active and for the app asked for; anything else
 ends the request `failed` with a sentence.
@@ -35,6 +37,7 @@ from zerolag.connections.models import Connection
 from zerolag.connections.service import providers
 from zerolag.handoffs import members
 from zerolag.outside.keys import OutsideRefused
+from zerolag.outside.models import TokenRequest
 from zerolag.public_api import requests
 from zerolag.public_api.body import json_body
 from zerolag.public_api.core import Ctx, Requested, agent, call, request_for
@@ -124,8 +127,26 @@ def _custom(body: dict[str, Any]) -> dict[str, str]:
     return {"kind": kind, "label": label, "address": address}
 
 
-@call("POST", "/v1/agents/{project_id}/connections/requests", CONNECT, "admin")
+REQUEST_CONNECTION_BODY = {
+    "app": "text, up to 100 characters: a catalogue app's id; or send kind, label and address",
+    "kind": "http or mcp: your own app's kind (with label and address, never with app)",
+    "label": "text, 1 to 80 characters: your own app's name",
+    "address": "text, up to 2,000 characters: your own app's public address, with no key in it",
+}
+
+
+@call(
+    "POST",
+    "/v1/agents/{project_id}/connections/requests",
+    CONNECT,
+    "admin",
+    body=REQUEST_CONNECTION_BODY,
+)
 async def request_connection(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Ask the owner to connect an app for the agent; it always waits for them. A connection
+    serves all the owner's agents: when the app is already connected, the answer (200) is
+    `{"connected": …, "message": …}` and nothing is asked; when this token already asked for
+    it and that request still waits, the answer is that request (202, `"already_asked": true`)."""
     body = await json_body(ctx.request, BAD_CONNECT)
     return await request_connection_view(ctx, project_id, body)
 
@@ -133,8 +154,10 @@ async def request_connection(ctx: Ctx, project_id: str) -> dict[str, Any]:
 async def request_connection_view(
     ctx: Ctx, project_id: str, body: dict[str, Any]
 ) -> dict[str, Any]:
-    """Always a request: `{"request": …, "link": …}` (202), the link opening the Connections
-    page on it. Never makes a connection itself."""
+    """A request: `{"request": …, "link": …}` (202), the link opening the Connections page on
+    it; this token's pending request for the same app when there is one (`already_asked`); or
+    `{"connected": …, "message": …}` when the owner already has the app connected. Never makes
+    a connection itself."""
     _fields(body)
     access = await agent(ctx, project_id)
     if "app" in body:
@@ -148,11 +171,53 @@ async def request_connection_view(
         payload = _custom(body)
         what = f"Add {payload['label']}"
     project, db = access.project, ctx.db
+    connected = await _connected(db, ctx.owner.id, payload)
+    if connected is not None:
+        shown = connected.label or connected.app
+        return {
+            "connected": {"id": connected.id, "app": connected.app, "name": shown},
+            "message": f"{shown} is already connected. All your agents can use it.",
+        }
+    waiting = await _waiting(db, ctx.token.id, payload)
+    if waiting is not None:
+        raise Requested(waiting, {"link": _link(ctx, waiting.id), "already_asked": True})
     name = await members.name_of(db, ctx.owner.id, project.id)
     asked = await requests.create(
         db, ctx.token, CONNECT, project, f"{what} for {name}", {}, payload
     )
     raise Requested(asked, {"link": _link(ctx, asked.id)})
+
+
+async def _connected(db: AsyncSession, owner_id: str, payload: dict[str, Any]) -> Connection | None:
+    """The owner's active connection for the app asked for, if any."""
+    rows = await db.scalars(
+        select(Connection)
+        .where(Connection.owner_id == owner_id, Connection.status == "active")
+        .order_by(Connection.created_at)
+    )
+    return next((c for c in rows if _matches(c, payload)), None)
+
+
+def _same_app(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if "app" in a or "app" in b:
+        return a.get("app") == b.get("app")
+    same_label = custom_app_slug(str(a.get("label"))) == custom_app_slug(str(b.get("label")))
+    return a.get("kind") == b.get("kind") and same_label
+
+
+async def _waiting(db: AsyncSession, token_id: str, payload: dict[str, Any]) -> TokenRequest | None:
+    """This token's pending request for the same app (any agent), if any."""
+    await requests.expire(db, token_id=token_id)
+    rows = await db.scalars(
+        select(TokenRequest)
+        .where(
+            TokenRequest.token_id == token_id,
+            TokenRequest.call == CONNECT,
+            TokenRequest.status == "pending",
+        )
+        .order_by(TokenRequest.created_at)
+    )
+    return next((r for r in rows if _same_app(dict(r.payload_json or {}), payload)), None)
 
 
 def _matches(conn: Connection, payload: dict[str, Any]) -> bool:
@@ -200,8 +265,14 @@ async def _set(request: Any, access: AgentAccess, mode: str) -> dict[str, Any]:
     return _answer(await autonomy_routes.set_autonomy(request, access, body))
 
 
-@call("PUT", "/v1/agents/{project_id}/autonomy", AUTONOMY, "admin")
+SET_AUTONOMY_BODY = {
+    "mode": "earned, suggest or off",
+}
+
+
+@call("PUT", "/v1/agents/{project_id}/autonomy", AUTONOMY, "admin", body=SET_AUTONOMY_BODY)
 async def set_autonomy(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Change how much the agent may change by itself; earned autonomy waits for you."""
     body = await json_body(ctx.request, BAD_MODE)
     return await set_autonomy_view(ctx, project_id, body.get("mode"))
 

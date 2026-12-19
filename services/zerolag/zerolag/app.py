@@ -65,6 +65,7 @@ from zerolag.proxy.token_routes import router as token_router
 from zerolag.public_api import catch_all_router as v1_catch_all
 from zerolag.public_api import on_invalid as v1_on_invalid
 from zerolag.public_api import router as v1_router
+from zerolag.public_api.reference import router as docs_reference_router
 from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
@@ -75,6 +76,7 @@ from zerolag.skills.routes import agent_router as skills_agent_router
 from zerolag.skills.routes import router as skills_router
 from zerolag.teams.build import recover_team_builds
 from zerolag.teams.routes import router as teams_router
+from zerolag.tool_skills import router as tool_skills_router
 from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
@@ -298,6 +300,7 @@ def create_app(
     app.include_router(home_router)
     app.include_router(models_router)
     app.include_router(capabilities_router)
+    app.include_router(docs_reference_router)  # public: the /v1 and /mcp reference
     app.include_router(projects_router)
     app.include_router(sharing_router)
     app.include_router(builds_router)
@@ -331,6 +334,7 @@ def create_app(
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
     app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
     app.include_router(v1_router)  # public, versioned: a personal token (zlp_) applies
+    app.include_router(tool_skills_router)  # public, outside /api: skills for your AI tool
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
     app.router.routes.append(outside_mcp.route(app.state.outside_mcp))  # before REST's catch-all
     app.router.routes.append(account_mcp.route(app.state.account_mcp))  # the exact path `/mcp`

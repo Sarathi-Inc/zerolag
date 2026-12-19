@@ -12,7 +12,8 @@ long-running agent's webhook secret): both stay with the owner in the Studio.
 
 A token with `deploy` may also ask for a use token for one agent, for a backend: always a
 request. Once the owner approves, the new token's plaintext is kept sealed in the request's
-result and shown once, to the asking token only (`GET /v1/requests/{id}`)."""
+result and shown once, to the asking token only
+(`GET /v1/requests/{id}?reveal=token`)."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -77,6 +78,7 @@ async def _current_number(db: AsyncSession, project_id: str) -> int | None:
 
 @call("GET", "/v1/agents/{project_id}/deployment", "get_deployment", "read")
 async def get_deployment(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Where the agent is deployed and how it is doing."""
     return await get_deployment_view(ctx, project_id)
 
 
@@ -128,6 +130,7 @@ async def _refuse_deploy_early(db: AsyncSession, project: Project) -> None:
 
 @call("POST", "/v1/agents/{project_id}/deploy", DEPLOY, "deploy")
 async def deploy_agent(ctx: Ctx, project_id: str) -> Any:
+    """Deploy the agent's current version."""
     return created(await deploy_agent_view(ctx, project_id), 202)
 
 
@@ -192,6 +195,7 @@ async def _undeploy(app: FastAPI, project_id: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/undeploy", UNDEPLOY, "deploy")
 async def undeploy_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Take the agent offline."""
     return await undeploy_agent_view(ctx, project_id)
 
 
@@ -240,6 +244,7 @@ async def _set_status(ctx: Ctx, project_id: str, status: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/pause", "pause_employee", "deploy")
 async def pause_employee(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Pause an AI employee: it takes no new tasks until resumed."""
     return await pause_employee_view(ctx, project_id)
 
 
@@ -249,6 +254,7 @@ async def pause_employee_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/resume", "resume_employee", "deploy")
 async def resume_employee(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Resume a paused AI employee."""
     return await resume_employee_view(ctx, project_id)
 
 
@@ -282,8 +288,23 @@ def _use_cap(cap: Any, most: Decimal) -> Decimal:
     return amount.quantize(Decimal("0.01"))
 
 
-@call("POST", "/v1/agents/{project_id}/tokens/requests", USE_TOKEN, "deploy")
+REQUEST_USE_TOKEN_BODY = {
+    "name": "text, 1 to 60 characters on one line: the new token's name",
+    "expires_in_days": "optional: 30, 90 or 365 (default 90)",
+    "daily_cap_usd": "optional number or text: from 0.50 up to this token's own cap (default it)",
+    "approve": "optional true or false (default false): it may also answer its tasks' approvals",
+}
+
+
+@call(
+    "POST",
+    "/v1/agents/{project_id}/tokens/requests",
+    USE_TOKEN,
+    "deploy",
+    body=REQUEST_USE_TOKEN_BODY,
+)
 async def request_use_token(ctx: Ctx, project_id: str) -> Any:
+    """Ask the owner for a use token for one deployed agent; it always waits for them."""
     body = await json_body(ctx.request, BAD_USE_TOKEN)
     return await request_use_token_view(
         ctx,

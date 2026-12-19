@@ -7,7 +7,8 @@ what the `/v1` call does (the same `_view`); with `build`, `deploy` and `admin`:
 the same way; with `approve`: `decide_approval`; and `whoami` (`/v1/me`) for any live
 token.
 Streamable HTTP, stateless, JSON answers, like an employee's own MCP surface
-(`outside/mcp.py`), on the same intake and task views.
+(`outside/mcp.py`), on the same intake and task views. The employee and Delegate tools run the
+same functions as their `/v1` calls (`token_use`).
 
 `KeyGuard(mode="token")` in front finds the token from the bearer; each tool reads it. The
 tool list is built per request: `list_tools` shows a tool only when the token holds its
@@ -26,23 +27,17 @@ from fastapi.encoders import jsonable_encoder
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Tool as MCPTool
-from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
 from starlette.applications import Starlette
 from starlette.routing import Route
 
 from zerolag.accounts.models import User
-from zerolag.builder.models import Project
-from zerolag.employees.identity import NotAnEmployee, load_plan
-from zerolag.employees.models import Employee
-from zerolag.employees.names import join_shown_name, shown_name
-from zerolag.outside import audit, intake, tokens
-from zerolag.outside import tasks as ot
+from zerolag.outside import audit, tokens
+from zerolag.outside import token_use as use
 from zerolag.outside.guard import KeyGuard, token_caller
-from zerolag.outside.keys import NOT_FOUND, OutsideRefused
+from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.mcp import Started, _guarded
-from zerolag.outside.models import EmployeeTask, PersonalToken
-from zerolag.outside.permissions import has
+from zerolag.outside.models import PersonalToken
+from zerolag.outside.token_use import EmployeeEntry
 from zerolag.public_api import requests as token_requests
 from zerolag.public_api import routes_activity as v1_activity
 from zerolag.public_api import routes_admin as v1_admin
@@ -62,6 +57,7 @@ from zerolag.public_api.core import (
     STATE_PROJECT,
     Ctx,
     Requested,
+    allowed,
     permission_sentence,
     request_for,
 )
@@ -94,7 +90,7 @@ READ_TOOLS = (
 )
 SKILL_READ_TOOLS = ("skills_list", "skill_get")
 SKILL_BUILD_TOOLS = ("skill_save", "skill_import")
-USE_OR_DELEGATE = ("use", "delegate")  # a task's own tools: an employee's or Delegate's
+USE_OR_DELEGATE = use.USE_OR_DELEGATE  # a task's own tools: an employee's or Delegate's
 TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "list_employees": "use",
     "ask_employee": "use",
@@ -144,24 +140,11 @@ TOOL_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "get_request": ANY,
     **dict.fromkeys(READ_TOOLS, "read"),
 }
-ROLE_MAX = 200
 NO_DELEGATE = "This token can't ask Delegate."
-TWO_NAMED = "Two AI employees have that name. Use its slug."
-DEFAULT_NAME = "AI employee"
-
-
-class EmployeeEntry(BaseModel):
-    name: str
-    slug: str | None
-    role: str
-    status: str
 
 
 def _allowed(token: PersonalToken, name: str) -> bool:
-    permission = TOOL_PERMISSIONS[name]
-    if isinstance(permission, tuple):
-        return any(has(token, p) for p in permission)
-    return permission == ANY or has(token, permission)
+    return allowed(token, TOOL_PERMISSIONS[name])
 
 
 class _Server(MCPServer):
@@ -270,62 +253,6 @@ async def _view(
     return await _audited(app, call, read(), seen)
 
 
-async def _own_task(app: FastAPI, token: PersonalToken, task_id: str) -> EmployeeTask:
-    """A task this token started. Without `use` only its Delegate tasks (no employee): an
-    employee's task is not found, like one that doesn't exist."""
-    task = await intake.own_task(app, token, task_id)
-    if task.employee_id is not None and not has(token, "use"):
-        raise OutsideRefused(404, ot.TASK_NOT_FOUND)
-    return task
-
-
-def _key(text: str) -> str:
-    return text.strip().casefold()
-
-
-async def _reachable(app: FastAPI, token: PersonalToken) -> list[tuple[Employee, str]]:
-    """The token's employees, oldest first, each with the name people see (none without
-    `use`)."""
-    if not has(token, "use"):
-        return []
-    async with app.state.sessionmaker() as db:
-        employees = await tokens.reachable(db, token)
-        if not employees:
-            return []
-        rows = await db.execute(
-            join_shown_name(select(Project.id, shown_name()).select_from(Project)).where(
-                Project.id.in_([e.project_id for e in employees])
-            )
-        )
-        names = {project_id: name for project_id, name in rows.all()}
-    return [(e, names.get(e.project_id) or DEFAULT_NAME) for e in employees]
-
-
-async def _find(app: FastAPI, token: PersonalToken, wanted: str) -> Employee:
-    """The employee `wanted` names: its slug exactly, else its name (trimmed, any case).
-    One out of the token's reach is not found, like one that doesn't exist."""
-    found = await _reachable(app, token)
-    by_slug = [e for e, _ in found if e.slug is not None and e.slug == wanted]
-    if by_slug:
-        return by_slug[0]
-    key = _key(wanted)
-    named = [e for e, name in found if key and _key(name) == key]
-    if len(named) > 1:
-        raise OutsideRefused(409, TWO_NAMED)
-    if not named:
-        raise OutsideRefused(404, NOT_FOUND)
-    return named[0]
-
-
-async def _role(app: FastAPI, employee: Employee) -> str:
-    async with app.state.sessionmaker() as db:
-        try:
-            plan = await load_plan(db, employee.project_id, employee.prd_version)
-        except (NotAnEmployee, ValidationError):
-            return ""
-    return plan.role.goals[0][:ROLE_MAX]
-
-
 def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
     """The server (its session manager must run in the app's lifespan) and its own app."""
     server = _Server(name=NAME, instructions=INSTRUCTIONS)
@@ -337,13 +264,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
         )
     )
     async def list_employees() -> list[EmployeeEntry]:
-        async def listed() -> list[EmployeeEntry]:
-            return [
-                EmployeeEntry(name=name, slug=e.slug, role=await _role(app, e), status=e.status)
-                for e, name in await _reachable(app, _token())
-            ]
-
-        return await _audited(app, "list_employees", listed())
+        return await _audited(app, "list_employees", use.list_employees(app, _token()))
 
     @server.tool(
         description=(
@@ -357,10 +278,9 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
 
         async def start() -> Started:
             token = _token()
-            found = await _find(app, token, employee)
+            found = await use.find(app, token, employee)
             seen["project_id"] = found.project_id
-            task = await intake.start(app, found, token, {"input": input, "data": data}, None)
-            return Started(task_id=task.id, status=task.status)
+            return await use.ask_employee(app, token, found, input, data)
 
         return await _audited(app, "ask_employee", start(), seen)
 
@@ -371,19 +291,11 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
         )
     )
     async def get_task(task_id: str) -> dict[str, Any]:
-        async def get() -> dict[str, Any]:
-            task = await _own_task(app, _token(), task_id)
-            return await ot.view(app, task)
-
-        return await _audited(app, "get_task", get())
+        return await _audited(app, "get_task", use.get_task(app, _token(), task_id))
 
     @server.tool(description="Stop a task. Asking again, or for an ended task, changes nothing.")
     async def cancel_task(task_id: str) -> dict[str, Any]:
-        async def cancel() -> dict[str, Any]:
-            task = await ot.cancel(app, await _own_task(app, _token(), task_id))
-            return await ot.view(app, task)
-
-        return await _audited(app, "cancel_task", cancel())
+        return await _audited(app, "cancel_task", use.cancel_task(app, _token(), task_id))
 
     @server.tool(
         description=(
@@ -392,11 +304,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
         )
     )
     async def ask_delegate(input: str) -> Started:
-        async def start() -> Started:
-            task = await intake.start(app, None, _token(), {"input": input}, None)
-            return Started(task_id=task.id, status=task.status)
-
-        return await _audited(app, "ask_delegate", start())
+        return await _audited(app, "ask_delegate", use.ask_delegate(app, _token(), input))
 
     @server.tool(
         description=(
@@ -405,11 +313,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
         )
     )
     async def reply(task_id: str, answer: str) -> Started:
-        async def answered() -> Started:
-            task = await ot.reply(app, _token(), task_id, answer)
-            return Started(task_id=task.id, status=task.status)
-
-        return await _audited(app, "reply", answered())
+        return await _audited(app, "reply", use.reply(app, _token(), task_id, answer))
 
     _read_tools(server, app)
     _build_tools(server, app)
@@ -458,11 +362,15 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
     @server.tool(
         description=(
             "One of this token's confirmation requests: its status and, once answered, its "
-            "result or error."
+            "result or error. A use token is never shown here: when the result says "
+            "token_ready, read this request with the save-use-token script."
         )
     )
     async def get_request(request_id: str) -> dict[str, Any]:
-        return await _view(app, "get_request", v1_requests.get_request_view, request_id)
+        answer = await _view(app, "get_request", v1_requests.get_request_view, request_id)
+        if answer.get("result") == {"token_ready": True}:
+            answer["note"] = "Read this request with the save-use-token script."
+        return answer
 
     @server.tool(
         description="The agents this token reaches: id, name, kind, status and deployment."
@@ -500,7 +408,10 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
         return await _view(app, "get_improvement", v1_agents.get_improvement_view, agent_id)
 
     @server.tool(
-        description="An agent's autonomy (suggest or automatic) and any release it is watching. "
+        description=(
+            "An agent's autonomy: its mode (earned, suggest or off, as set_autonomy takes it), "
+            "its level (suggest or automatic) and any release it is watching. "
+        )
         + AGENT_ID
     )
     async def get_autonomy(agent_id: str) -> dict[str, Any]:
@@ -797,8 +708,9 @@ def _deploy_tools(server: MCPServer, app: FastAPI) -> None:
             "(such as \"Billing backend\"): always a request the owner answers in Zerolag. "
             "`expires_in_days` is 30, 90 (default) or 365; `daily_cap_usd` at most this "
             "token's own cap (default); `approve` also lets it answer the agent's approvals. "
-            "Once approved, get_request shows the token once and never again: write it "
-            "straight into the integration's secret store, never print or commit it. "
+            "Once approved, get_request only says the token is ready: read it once with "
+            "the save-use-token script (GET /v1/requests/{id}?reveal=token), which writes it "
+            "straight into the integration's secret store; never print or commit it. "
             + AGENT_ID
         )
     )  # fmt: skip

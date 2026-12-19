@@ -330,3 +330,21 @@ above: the longer prompt and tool list). Every skill case passed: `skill-lead-fo
 none-fit cases attached nothing. The one failure is the known habit: `meeting-notes-json` added
 `datetime_now`. Run with `ZEROLAG_SIGNUP_EMAILS= ZEROLAG_ADMIN_EMAILS=` because the local `.env`
 makes sign-up invite-only, which the eval driver's per-case sign-up can't pass.
+
+### 2026-12-18 — a builder conversation driven by a personal token
+
+Plan 4 of build from your own AI tool added `token-driven-faq`: `hr-leave-faq`'s request and
+expectations, held over `/v1` (`start_agent`, `send_builder_message`, `get_turn`) with a `build`
+token named "Claude Code" instead of the Studio's session routes (`via_token: true` in the case,
+`_converse_by_token` in the driver). The person's message carries `via` "From outside · Claude
+Code" (`builder/turns.VIA`); the model sees the same text. Sonnet 5.5, plans only, `--no-cache`,
+48 cases, code on top of `29ff474a`. Results JSON:
+`evals/results/20261218T175156Z-anthropic-claude-sonnet-5-5.json` (git-ignored).
+
+**46/48 (96%), all declines pass, $2.22** (about $0.046 a case). `token-driven-faq` passed in one
+turn for $0.045 with the same plan shape as `hr-leave-faq` (chat, no tools, small tier; $0.045).
+Failures, both seen before: `onboarding-guide` added `datetime_now` (the known habit) and
+`quick-question-stays-chat` got stuck asking the person to type the shop's hours.
+`--rerun-failed` (`20261218T175239Z`, $0.05): `onboarding-guide` passed,
+`quick-question-stays-chat` stuck again (same question). Run with `ZEROLAG_SIGNUP_EMAILS=
+ZEROLAG_ADMIN_EMAILS=` and the repo-root `.env` sourced, since a worktree has no `.env` of its own.

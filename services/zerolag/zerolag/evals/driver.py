@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import secrets
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -11,6 +12,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 
+from zerolag.builder import turns as builder_turns
 from zerolag.builder.loop import ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
@@ -18,6 +20,7 @@ from zerolag.connections.models import Connection
 from zerolag.evals.cases import EvalCase, SeedAgent, SeedSkill
 from zerolag.evals.scoring import Outcome
 from zerolag.generate.models import Build
+from zerolag.outside import tokens
 from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.metering import UsageEvent
 from zerolag.runtime.models import AgentRuntime
@@ -31,6 +34,9 @@ DEV_DATABASE = "zerolag"
 PASSWORD = "correct horse battery"
 BUILD_POLL_S = 2
 BUILD_POLLS = 90  # up to 180 s
+TOKEN_NAME = "Claude Code"  # the eval's personal token, as the Studio shows its turns
+TURN_POLL_S = 2  # well inside the token's 60 calls a minute
+TURN_POLLS = 150  # up to 300 s
 
 
 def open_question(project: dict) -> dict | None:
@@ -173,6 +179,67 @@ async def _seed_agents(app: FastAPI, user_id: str, agents: list[SeedAgent]) -> d
     return names
 
 
+async def _token_headers(app: FastAPI, user_id: str) -> dict[str, str]:
+    """A `build` token of the eval user's, reaching only the agents it starts."""
+    async with app.state.sessionmaker() as s:
+        _token, plaintext = await tokens.create(
+            s,
+            user_id,
+            name=TOKEN_NAME,
+            permissions=["build"],
+            all_agents=False,
+            project_ids=[],
+            daily_cap_usd=Decimal("5.00"),
+            confirm_risky=True,
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        await s.commit()
+    return {"authorization": f"Bearer {plaintext}"}
+
+
+async def _turn_ended(c: httpx.AsyncClient, h: dict[str, str], pid: str, turn_id: str) -> None:
+    """Polls a token's builder turn until it has ended (done or failed)."""
+    for _ in range(TURN_POLLS):
+        turn = _ok(await c.get(f"/v1/agents/{pid}/turns/{turn_id}", headers=h))
+        if turn["status"] not in builder_turns.OPEN:
+            return
+        await asyncio.sleep(TURN_POLL_S)
+    raise RuntimeError("the token's builder turn never ended")
+
+
+async def _project_after(c: httpx.AsyncClient, pid: str) -> dict[str, Any]:
+    """The project as the Studio reads it, once its token turn ended. Raises when the
+    person's first message isn't marked as the token's, so the case proves the token path."""
+    project = _ok(await c.get(f"/api/projects/{pid}"))
+    first = next((m for m in project["messages"] if m.get("role") == "user"), {})
+    if first.get("via") != builder_turns.VIA.format(name=TOKEN_NAME):
+        raise RuntimeError("the turn wasn't the token's")
+    return project
+
+
+async def _converse_by_token(
+    app: FastAPI, c: httpx.AsyncClient, user_id: str, case: EvalCase
+) -> tuple[dict[str, Any], int]:
+    """The conversation over `/v1`, as someone's own AI tool holds it: start the agent from
+    the case's prompt, answer each question with a message, waiting on every turn."""
+    h = await _token_headers(app, user_id)
+    started = _ok(await c.post("/v1/agents", json={"message": case.prompt}, headers=h))
+    pid = started["agent"]["id"]
+    await _turn_ended(c, h, pid, started["turn"]["id"])
+    project = await _project_after(c, pid)
+    turns, used = 1, 0
+    while _asking(project) and turns <= case.expect.max_turns:
+        question = open_question(project)
+        assert question is not None
+        reply = next_reply(case, question, used)
+        used += 1
+        turn = _ok(await c.post(f"/v1/agents/{pid}/messages", json={"message": reply}, headers=h))
+        await _turn_ended(c, h, pid, turn["id"])
+        project = await _project_after(c, pid)
+        turns += 1
+    return project, turns
+
+
 async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
     """One fresh user, one project; never raises (a failure is an `error` outcome)."""
     user_id: str | None = None
@@ -191,18 +258,23 @@ async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
             await _seed_skills(app, user_id, case.skills)
             agent_names = await _seed_agents(app, user_id, case.agents)
 
-            project = _ok(await c.post("/api/projects", json={"prompt": case.prompt}))
-            turns = 1
-            used = 0
-            while _asking(project) and turns <= case.expect.max_turns:
-                question = open_question(project)
-                assert question is not None
-                reply = next_reply(case, question, used)
-                used += 1
-                project = _ok(
-                    await c.post(f"/api/projects/{project['id']}/messages", json={"text": reply})
-                )
-                turns += 1
+            if case.via_token:
+                project, turns = await _converse_by_token(app, c, user_id, case)
+            else:
+                project = _ok(await c.post("/api/projects", json={"prompt": case.prompt}))
+                turns = 1
+                used = 0
+                while _asking(project) and turns <= case.expect.max_turns:
+                    question = open_question(project)
+                    assert question is not None
+                    reply = next_reply(case, question, used)
+                    used += 1
+                    project = _ok(
+                        await c.post(
+                            f"/api/projects/{project['id']}/messages", json={"text": reply}
+                        )
+                    )
+                    turns += 1
             kind, failure = settle(project)
 
             if build and case.build and kind == "plan":

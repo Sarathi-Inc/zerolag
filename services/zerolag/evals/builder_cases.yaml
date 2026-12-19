@@ -24,6 +24,18 @@
     sick leave needs a doctor's note after 3 days, and parental leave is 16 weeks paid.
   expect: {outcome: plan, template: chat, tools_exact: []}
 
+# Build from your own AI tool: hr-leave-faq's request and expectations, driven by a personal
+# token over /v1 (start_agent, send_builder_message, get_turn) instead of the Studio. The
+# person's message is marked "From outside · Claude Code" (builder/turns.VIA); the model sees
+# the same text, so it must plan the same agent.
+- id: token-driven-faq
+  prompt: >-
+    Our staff keep asking HR the same leave questions. Make an agent that answers them
+    from this policy: 25 days annual leave a year, up to 5 days carry over to next year,
+    sick leave needs a doctor's note after 3 days, and parental leave is 16 weeks paid.
+  via_token: true
+  expect: {outcome: plan, template: chat, tools_exact: []}
+
 # --- Level 1: input -> output agents --------------------------------------------------
 # The builder's chat prompt (zerolag/builder/prompt.py, _PROMPT) doesn't describe
 # outputFormat (only the build's generation prompt reads it), so a failed output_format

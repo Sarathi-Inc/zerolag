@@ -92,6 +92,24 @@ curl -s http://localhost:8000/agents/<slug>/v1/runs \
 
 The same agent answers over MCP at `/agents/<slug>/mcp` and A2A at `/agents/<slug>/a2a`.
 
+## Build from your own AI tool
+
+Claude Code, Cursor or any MCP client can build, test, deploy and run your AI employees for you.
+
+1. **Make a token** in Settings, then Personal access. Give it only the permissions the work
+   needs. It is shown once.
+2. **Give your AI tool** Zerolag's API address (`http://localhost:8000` here, or your own
+   install's) and the token, kept in an environment variable as `ZEROLAG_TOKEN`.
+3. **Give it the skills:** `<api>/skills/zerolag-build/SKILL.md` (build and change agents),
+   `<api>/skills/zerolag-connect/SKILL.md` (connect apps, and your own software calling agents)
+   `<api>/skills/zerolag-operate/SKILL.md` (deploy, give tasks, ask Delegate, watch) and
+   `<api>/skills/zerolag-company-setup/SKILL.md` (set up a whole firm, one AI employee at a time).
+4. **Ask for what you want.** Risky steps, like deploying, wait for you in Zerolag (on by
+   default), and connecting an app always does.
+
+The public docs are in the Studio at `/docs`: the API and MCP reference, the skills, and how
+tokens are kept safe.
+
 ## What Zerolag can build
 
 The same text as `GET /api/capabilities` (`services/zerolag/zerolag/builder/capabilities.py`):
