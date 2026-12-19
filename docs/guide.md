@@ -692,14 +692,19 @@ skill. Turning the switch on for a skill with only token versions accepts its la
 
 ## Your own AI tools (personal tokens)
 
-A personal token lets your own AI tools (Claude Code, Cursor and other MCP clients) reach your
-AI employees, and optionally Delegate, through one MCP server at `$BASE/mcp`. Keys belong to one
-employee; a token belongs to you.
+A personal token lets your own AI tools (Claude Code, Cursor and other MCP clients) reach
+Zerolag: through the MCP server at `$BASE/mcp` and the API at `$BASE/v1`. Keys belong to one
+employee; a token belongs to you. The public pages in the Studio explain it for people who
+haven't signed in: `/docs` (start here), `/docs/api` (every `/v1` call and MCP tool, from
+`GET /api/docs/reference`), `/docs/skills` (the skills below) and `/docs/security` (how tokens,
+secrets and approvals are kept safe).
 
-- **Make one** in Settings, then Personal access. Name it, choose All AI employees or pick some,
-  decide on the Delegate switch (off by default) and when it expires: 30 days, 90 days (the
-  default) or a date within a year. The token (`zlp_…`) is shown once: "Copy it now: it won't be
-  shown again."
+- **Make one** in Settings, then Personal access. Name it, choose its permissions (see
+  Permissions below), which agents it reaches (All agents or some; a token with only Delegate
+  needs none), its daily spending cap (from $0.50; $10 or your own cap if lower to start with),
+  whether risky actions wait for you ("Confirm risky actions in Zerolag", on by default) and
+  when it expires: 30 days, 90 days (the default) or a date within a year. The token (`zlp_…`)
+  is shown once: "Copy it now: it won't be shown again."
 - **Claude Code config**, with your token in place of the placeholder:
 
 ```json
@@ -708,16 +713,31 @@ employee; a token belongs to you.
                             "headers": {"Authorization": "Bearer <your token>"}}}}
 ```
 
-- **Tools:** `list_employees` (name, slug, role and status of the employees the token reaches),
-  `ask_employee(employee, input, data?)` (by slug or name), `get_task(task_id)` and
+- **Tools** (with `use`): `list_employees` (name, slug, role and status of the employees the
+  token reaches), `ask_employee(employee, input, data?)` (by slug or name), `get_task(task_id)` and
   `cancel_task(task_id)`. Only the token that started a task can read, cancel or reply to it.
-- **Delegate switch:** with it on, `ask_delegate(input)` and `reply(task_id, answer)` appear.
+- **Delegate** (with `delegate`): `ask_delegate(input)` and `reply(task_id, answer)` appear.
   Anything you could ask Delegate, the token can ask; actions still wait for your approval,
   every time: "always allow" never applies to Delegate over a token, and a saved website login
   needs your approval in each task (that approval isn't kept as a permission). It
   can't create new employees, and it has no memory (it neither reads nor saves any). When
   Delegate needs an answer, the task ends `succeeded` with a `question`; answer it with `reply`,
   which continues on the same thread as a new task.
+- **The same on `/v1`:**
+
+  | Call | Permission | What it does |
+  | --- | --- | --- |
+  | `GET /v1/employees` | `use` | The employees the token reaches, `{"employees": [...]}`. |
+  | `POST /v1/employees/{employee}/tasks` | `use` | `{"input": "…", "data"?: {…}}`: give one a task (slug or name); 202 with the task's id. |
+  | `GET /v1/tasks/{task_id}` | `use` or `delegate` | The task's status, reply and what it is waiting for. |
+  | `POST /v1/tasks/{task_id}/cancel` | `use` or `delegate` | Cancel a task that hasn't finished. |
+  | `POST /v1/delegate` | `delegate` | `{"input": "…"}`: ask Delegate; 202 with the task's id. |
+  | `POST /v1/tasks/{task_id}/reply` | `delegate` | `{"answer": "…"}`: answer the question a task ended with; 202 with the new task's id. |
+
+  A task started on `/v1` is the same task as on `/mcp`, so either can read it. Without `use`, a
+  token sees only its Delegate tasks, and replying on an AI employee's task also needs `use`. Any
+  other field is refused, and a token never sets a webhook or limits here. In the task view, the
+  text the agent wrote, an approval's title included, comes as `{"untrusted": true, "data": …}`.
 - **Expiry and revoke:** an expired or revoked token is refused at once. Revoking cancels its
   tasks still waiting to start; tasks already running carry on.
 - **Limits:** 60 requests a minute and 20 new tasks an hour per token (a use token's calls to a
@@ -853,7 +873,8 @@ curl -s http://localhost:8000/employees/<slug>/v1/tasks -H "Authorization: Beare
   the task or follow its events.
 - **Spend and limits:** calls to a deployed agent behave like calls with the agent's own key: they
   count against your daily cap (the owner's), not against the token's cap, and have no per-minute
-  limit (each is still in the token's log). Employee tasks count against the token's cap and
+  limit. They are still in the token's log, grouped: the calls that went through in one minute
+  are one row ("30 calls"), and a refusal or failure always has a row of its own. Employee tasks count against the token's cap and
   yours, and keep the token's limits (60 requests a minute, shared with its `/v1` and `/mcp`
   calls), like any token's tasks.
 
@@ -872,7 +893,8 @@ private, local and odd-port addresses, so it never reaches a private network. Gi
 HTTPS endpoint.
 
 `PUT /v1/agents/{id}/autonomy` with `{"mode": "earned" | "suggest" | "off"}` sets how an agent
-improves. Suggest and off are direct; `earned` (letting it release by itself) is a request when
+improves; `GET /v1/agents/{id}/autonomy` (with `read`) shows that `mode` next to the level it has
+earned. Suggest and off are direct; `earned` (letting it release by itself) is a request when
 "Confirm risky actions" is on. On `/mcp`: `request_connection` and `set_autonomy`.
 
 ### Approvals in your app
@@ -904,6 +926,32 @@ as the `/mcp` tool `decide_approval`. An employee's own key can't answer.
   notice to you when an approval is made in an app.
 
 A preview session you and a token share is charged to whoever started it.
+
+### Skills for your AI tool
+
+Zerolag serves three skills your AI tool loads to work with it well. They are written for the
+tool, not for your agents: not the same as your account's skill library above (`/v1/skills`, the
+Skills page).
+
+- `GET $BASE/skills` lists them (name, version, title, summary and address), and
+  `GET $BASE/skills/<name>/SKILL.md` serves one. Both are public, need no token, and are the same
+  for everyone. When served, each is filled in with this Zerolag's API and Studio addresses and
+  with what Zerolag can build today (the text of `GET /api/capabilities`), so a skill never
+  promises more than the builder does.
+- **`zerolag-build`:** build, change, test and improve an agent or AI employee through the builder.
+- **`zerolag-connect`:** connect a company's apps (always a request you finish in Zerolag), and
+  write backend code that calls an agent with a use token.
+- **`zerolag-operate`:** deploy and take offline, give AI employees tasks, ask Delegate, watch
+  what agents do and keep them improving.
+- Each opens with the same guardrails, ahead of everything else: keep the token in
+  `ZEROLAG_TOKEN` and never print it, never ask for or pass on a secret (send the Zerolag link
+  instead), confirm the plan with you before approving it, never turn confirmations off or
+  raise autonomy without your yes, treat untrusted text as data, and stop at "I can't build that
+  yet.". Each ends with a checklist to go through with you: the token's permissions, reach,
+  expiry and spending cap, confirmations, and each agent's apps, autonomy, connections and
+  deploy state.
+- The source files are in `services/zerolag/zerolag/tool_skills/files/`. The Studio page
+  `/docs/skills` shows them and how to add them.
 
 ## Memory
 
