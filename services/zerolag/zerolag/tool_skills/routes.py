@@ -1,7 +1,9 @@
 """`GET /skills` and `GET /skills/{name}/SKILL.md`: public (no session, no token), the same for
 everyone, outside `/api`. Each file's placeholders are filled when served: `{{capabilities}}`
 with the text `GET /api/capabilities` gives the builder (so a skill never claims more than
-Zerolag can do), `{{api_base}}` with the API's address and `{{studio}}` with the Studio's."""
+Zerolag can do), `{{api_base}}` with the API's address, `{{studio}}` with the Studio's, and
+`{{zl_sh}}` and `{{zl_wait_sh}}` with the helper scripts the skills share (`files/zl.sh` and
+`files/zl-wait.sh`), so each skill shows the same scripts."""
 
 import re
 from functools import cache
@@ -35,6 +37,12 @@ def _source(name: str) -> str:
     return (FILES / f"{name}.md").read_text(encoding="utf-8")
 
 
+@cache
+def script(name: str) -> str:
+    """A helper script the skills share, as its file holds it."""
+    return (FILES / name).read_text(encoding="utf-8")
+
+
 def _meta(name: str) -> dict[str, Any]:
     text = _source(name)
     m = _FRONT.match(text)
@@ -59,6 +67,8 @@ def render(request: Request, name: str) -> str:
     caps = capability_text(capabilities(state.catalog, state.provider_keys))
     return (
         _source(name)
+        .replace("{{zl_sh}}", script("zl.sh"))  # first: a script names {{api_base}}
+        .replace("{{zl_wait_sh}}", script("zl-wait.sh"))
         .replace("{{capabilities}}", caps)
         .replace("{{api_base}}", _base(request))
         .replace("{{studio}}", state.settings.studio_base_url.rstrip("/"))

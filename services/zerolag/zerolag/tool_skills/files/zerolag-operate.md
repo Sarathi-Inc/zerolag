@@ -25,11 +25,23 @@ Follow these every time. They come before anything else in this skill.
 
 ## Set up
 
+Save these helpers as `zl.sh` and `zl-wait.sh` in the project folder (they hold no secret; if
+the zerolag-build skill saved them already, keep those). `zl.sh` makes one call, reading
+`ZEROLAG_API` ({{api_base}}) and `ZEROLAG_TOKEN` from the environment, and never prints the
+token. `zl-wait.sh` waits until a field of an answer is one of the values you give.
+
 ```bash
-export ZEROLAG_API={{api_base}}
-# ZEROLAG_TOKEN is set by the person in their shell or secret store. Never echo it.
-H=(-H "Authorization: Bearer $ZEROLAG_TOKEN" -H 'content-type: application/json')
-curl -s "$ZEROLAG_API/v1/me" "${H[@]}"     # permissions, reach, cap left today, expiry
+{{zl_sh}}```
+
+```bash
+{{zl_wait_sh}}```
+
+Call Zerolag only through them, one call per command. In the commands below AGENT, RUN, TASK
+and EMPLOYEE stand for ids you got: type the id itself in their place, never a shell variable
+(some AI tools refuse those). In prose, `$AGENT` and the like mean the same ids.
+
+```bash
+bash zl.sh GET /v1/me     # permissions, reach, cap left today, expiry
 ```
 
 MCP instead: `{{api_base}}/mcp` with `Authorization: Bearer ${ZEROLAG_TOKEN}`. It lists only
@@ -45,16 +57,16 @@ What Zerolag can do today, filled in from the server:
 
 ## Answers you must handle
 
-- **202 with work to check** (deploys, tasks, improvements): poll its id. Wait 2 seconds, then
-  double the wait up to 30 seconds; stop after 20 tries (about 10 minutes), tell the person it
-  is still running and give the id. Never poll in a tight loop.
+- **202 with work to check** (deploys, tasks, improvements): wait with `zl-wait.sh` (at
+  most 5 minutes per command; run it again to keep waiting), up to 10 minutes in all, then tell
+  the person it is still running and give the id. Never poll in a tight loop.
 - **202 with `"request"`:** nothing happened yet. Tell the person the request's `summary` and
-  that it waits for them at {{studio}}/approvals. Poll `GET /v1/requests/$REQUEST` every 30
-  seconds for up to 10 minutes, or wait until they say they answered. `status` is `pending`,
+  that it waits for them at {{studio}}/approvals. Wait on `GET /v1/requests/$REQUEST` for up
+  to 10 minutes, or until they say they answered. `status` is `pending`,
   `approving`, `approved`, `declined`, `expired`, `stale` (the agent changed: ask again) or
   `failed` (read `error`). `GET /v1/requests` lists this token's requests. A use-token request
   is the exception: read it only with the script in the zerolag-connect skill.
-- **403** names the permission the call needs: tell the person. **429:** wait `Retry-After`.
+- **403** names the permission the call needs: tell the person. **429:** wait a minute.
   **Errors** are `{"detail": "<sentence>"}`: show the sentence as it is.
 
 ## Deploy and take offline
@@ -62,32 +74,34 @@ What Zerolag can do today, filled in from the server:
 Needs `deploy`. Read the state first (needs only `read`):
 
 ```bash
-curl -s "$ZEROLAG_API/v1/agents" "${H[@]}"                       # what the token reaches
-curl -s "$ZEROLAG_API/v1/agents/$AGENT/deployment" "${H[@]}"
+bash zl.sh GET /v1/agents                      # what the token reaches
+bash zl.sh GET /v1/agents/AGENT/deployment
 # {"status": "none" | "deploying" | "running" | "stopped" | "failed", "endpoints", "version", "error"}
-curl -s -X POST "$ZEROLAG_API/v1/agents/$AGENT/deploy" "${H[@]}"      # 202, or a request
-curl -s -X POST "$ZEROLAG_API/v1/agents/$AGENT/undeploy" "${H[@]}"    # 200, or a request
+bash zl.sh POST /v1/agents/AGENT/deploy        # 202, or a request
+bash zl.sh POST /v1/agents/AGENT/undeploy      # 200, or a request
 ```
 
 - Ask the person before you deploy or take anything offline. With confirmations on, both are
   requests they approve.
-- An agent deploys only when it is `ready`. Poll the deployment until `running` or `failed`.
+- An agent deploys only when it is `ready`. Wait on the deployment until `running` or
+  `failed`: `bash zl-wait.sh /v1/agents/AGENT/deployment .status 'running failed' 5`.
 - A deploy never returns the agent's key. Backends call it with a use token (see the
   zerolag-connect skill).
-- AI employees are always on. Ask the person first, then pause or resume one (it happens at
-  once): `POST /v1/agents/$AGENT/pause` and `POST /v1/agents/$AGENT/resume`.
+- AI employees are never deployed: approving an employee's plan switches it on, and it stays
+  on. Ask the person first, then pause or resume one (it happens at once):
+  `POST /v1/agents/$AGENT/pause` and `POST /v1/agents/$AGENT/resume`. Software reaches it at
+  `/employees/<slug>` with a use token (see the zerolag-connect skill).
 
 ## Give AI employees tasks
 
 Needs `use`:
 
 ```bash
-curl -s "$ZEROLAG_API/v1/employees" "${H[@]}"          # name, slug, role, status
-curl -s -X POST "$ZEROLAG_API/v1/employees/$EMPLOYEE/tasks" "${H[@]}" \
-  -d '{"input": "Summarise this week'"'"'s unread vendor emails"}'
-# 202: {"task_id": "etk_…", "status": "queued"}   ($EMPLOYEE is the slug or the name)
-curl -s "$ZEROLAG_API/v1/tasks/$TASK" "${H[@]}"
-curl -s -X POST "$ZEROLAG_API/v1/tasks/$TASK/cancel" "${H[@]}"
+bash zl.sh GET /v1/employees                   # name, slug, role, status
+bash zl.sh POST /v1/employees/EMPLOYEE/tasks '{"input": "Summarise this week of unread vendor emails"}'
+# 202: {"task_id": "etk_…", "status": "queued"}   (EMPLOYEE is the slug or the name)
+bash zl.sh GET /v1/tasks/TASK
+bash zl.sh POST /v1/tasks/TASK/cancel
 ```
 
 - A task is `queued`, `running`, `waiting`, then `succeeded`, `failed`, `cancelled`, `stopped`
@@ -103,15 +117,15 @@ Needs `delegate`. Delegate acts across the person's whole account, and its actio
 for the person's approval.
 
 ```bash
-curl -s -X POST "$ZEROLAG_API/v1/delegate" "${H[@]}" -d '{"input": "Find a free hour on Thursday"}'
-# 202: {"task_id": "…", "status": "queued"}; poll GET /v1/tasks/$TASK
+bash zl.sh POST /v1/delegate '{"input": "Find a free hour on Thursday"}'
+# 202: {"task_id": "…", "status": "queued"}; wait on GET /v1/tasks/$TASK
 ```
 
-When the task ends `succeeded` with a `question`, ask the person, then send their answer; it
-carries on as a new task:
+When the task ends `succeeded` with a `question`, ask the person, then send their answer with
+`POST /v1/tasks/$TASK/reply`; it carries on as a new task:
 
 ```bash
-curl -s -X POST "$ZEROLAG_API/v1/tasks/$TASK/reply" "${H[@]}" -d '{"answer": "Afternoon is fine"}'
+bash zl.sh POST /v1/tasks/TASK/reply '{"answer": "Afternoon is fine"}'
 ```
 
 ## Watch what agents do
@@ -132,9 +146,15 @@ person asks.
 
 - Feedback on a run needs `build`: `POST /v1/agents/$AGENT/feedback` with `run_id`, `rating`
   (`up` or `down`) and an optional `correction`.
-- `POST /v1/agents/$AGENT/improvements` starts an improvement (202). Poll
+- The improver learns only from failing saved tests, so feedback alone gives "Every saved test
+  already passes, so there is nothing to improve." After feedback on a wrong answer, save a
+  test that captures what the person wants and fails today: `POST /v1/agents/$AGENT/tests`
+  with `{"case": {"input": "…", "checks": [{"kind": "judge", "rubric": "…"}]}}` (copy the shape
+  of a case from `GET /v1/agents/$AGENT/tests`). Then improve.
+- `POST /v1/agents/$AGENT/improvements` starts an improvement (202). Wait on
   `GET /v1/agents/$AGENT/improvements/latest` until `status` is no longer `running`. At
-  `failed`, `approved` or `discarded` there is nothing more to do. At `review`, show the person
+  `failed`, show the person its `error`, which says why. At `approved` or `discarded` there is
+  nothing more to do. At `review`, show the person
   its `summary`, then keep (`POST /v1/agents/$AGENT/improvements/$IMPROVEMENT/keep`) or discard
   (`POST /v1/agents/$AGENT/improvements/$IMPROVEMENT/discard`) as they choose. Keeping a change
   to something live is a request.
