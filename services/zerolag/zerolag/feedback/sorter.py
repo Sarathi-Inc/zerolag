@@ -269,6 +269,10 @@ async def sort_item(app: Any, item_id: str) -> bool:
         plan = await saved.plan_data(db, project.id)
         try:
             content = store.content_of(item, settings)
+            if item.source == "user":
+                # Someone using a shared AI employee: labelled from their comment alone. Their
+                # run is theirs, so there is nothing to replay and no case is drafted.
+                content = {"correction": content.get("correction")}
             recent = [
                 (r.id, _summary(store.content_of(r, settings)))
                 for r in await store.recent(db, project.id, item.id)
@@ -277,7 +281,7 @@ async def sort_item(app: Any, item_id: str) -> bool:
             return False  # the key is gone: nothing can be read, so nothing is sorted
         message = _prompt(plan, content, item.rating, recent)
         snap = _snapshot(item)  # what the model is about to judge
-        owner_id, project_id = item.owner_id, project.id
+        owner_id, project_id, source = item.owner_id, project.id, item.source
     capped: str | None = None
     verdict: dict[str, Any] | None = None
     try:
@@ -289,6 +293,8 @@ async def sort_item(app: Any, item_id: str) -> bool:
     if capped is None:
         try:
             verdict = _parse(text, {i for i, _ in recent}, plan, content)
+            if source == "user":
+                verdict["draft"] = None
         except Unsorted:
             # Never silent: a reply that can't be read leaves the item unlabelled until the
             # feedback sync tries again.

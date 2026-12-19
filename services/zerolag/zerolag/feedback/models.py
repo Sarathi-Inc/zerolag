@@ -22,7 +22,10 @@ from zerolag.ids import new_id
 # "drift": a correction of the owner's on a drifting agent (never an anchor, never pushed back).
 # "handoff": another of the owner's agents sent this agent's hand-off answer back (Level 9).
 # "token": the owner's personal token (an AI tool) gave it: never the owner's own rating.
-SOURCES = ("owner", "caller", "rollback", "drift", "collaborator", "handoff", "token")
+# "user": someone using the owner's shared AI employee rated their own run (Level 10): only
+# their comment and the step that went wrong are kept, never their request, chat, answer or
+# app results (`rater_id` is who, never shown to the owner).
+SOURCES = ("owner", "caller", "rollback", "drift", "collaborator", "handoff", "token", "user")
 RATINGS = ("up", "down")
 LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
 STATUSES = (
@@ -102,6 +105,10 @@ class FeedbackItem(Base):
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
     # The status last written to the agent (None: the agent still has "received").
     pushed_status: Mapped[str | None] = mapped_column(String, default=None)
+    # The person who rated their own run of a shared AI employee ("user" items only).
+    rater_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), default=None, index=True
+    )
     # The hand-off whose answer was sent back ("handoff" items only).
     handoff_id: Mapped[str | None] = mapped_column(
         ForeignKey("handoffs.id", ondelete="SET NULL"), default=None

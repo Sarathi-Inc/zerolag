@@ -376,6 +376,32 @@ async def _create_routine_target(client: httpx.AsyncClient):
     return project_id, verify
 
 
+async def _create_feedback_target(client: httpx.AsyncClient):
+    """A's AI employee (by project id) for rating your own run of it: B, without a share,
+    rates nothing, lists nothing, and no feedback item is made."""
+    from sqlalchemy import func, select
+
+    from zerolag.employees.models import Employee
+    from zerolag.feedback.models import FeedbackItem
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    employee_id, _routine_id = await _make_employee(client)
+    async with app.state.sessionmaker() as s:
+        project_id = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_employee(client_a, employee_id)
+        async with app.state.sessionmaker() as s:
+            rows = await s.scalar(
+                select(func.count())
+                .select_from(FeedbackItem)
+                .where(FeedbackItem.project_id == project_id)
+            )
+        assert rows == 0
+
+    return project_id, verify
+
+
 async def _create_outside(client: httpx.AsyncClient):
     """A's employee with outside access on and one key."""
     from sqlalchemy import select
@@ -756,6 +782,8 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
     ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
     ("PUT", "/api/employees/{project_id}/routines/{key}/me"): _create_routine_target,
+    ("POST", "/api/employees/{project_id}/feedback"): _create_feedback_target,
+    ("GET", "/api/employees/{project_id}/feedback"): _create_feedback_target,
     ("GET", "/api/employees/{project_id}/helper-thread"): _create_helper_employee,
     ("POST", "/api/employees/{project_id}/helper-thread/new"): _create_helper_employee,
     ("GET", "/api/employees/{project_id}/helper-threads"): _create_helper_employee,

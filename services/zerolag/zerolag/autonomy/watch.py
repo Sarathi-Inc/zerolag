@@ -31,7 +31,7 @@ from zerolag.assistant.models import AssistantJob
 from zerolag.assistant.runtime import unseal
 from zerolag.autonomy import history, notices
 from zerolag.autonomy import store as autonomy_store
-from zerolag.autonomy.collect import Stats, is_read, window_stats
+from zerolag.autonomy.collect import Stats, is_read, the_owners_run, window_stats
 from zerolag.autonomy.models import AgentRun, DeployEvent, ReleaseWatch
 from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
@@ -434,6 +434,7 @@ async def _bad_runs(db: AsyncSession, watch: ReleaseWatch) -> list[str]:
                 AgentRun.version_number == watch.version_number,
                 AgentRun.created_at >= watch.started_at,
                 or_(AgentRun.failed.is_(True), AgentRun.run_id.in_(downs)),
+                the_owners_run(watch.owner_id),
             )
             .order_by(AgentRun.created_at.desc())
             .limit(BAD_RUNS_KEPT)

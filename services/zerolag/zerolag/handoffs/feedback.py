@@ -64,8 +64,8 @@ async def record_send_back(app: Any, db: Any, handoff: Handoff, what_to_fix: str
     )
     if owner_id != handoff.owner_id:
         # Someone else's run of a shared lead: their request and the member's answer are
-        # theirs, so nothing lands in the member owner's inbox (redacted feedback is a later
-        # step's).
+        # theirs, and the "what to fix" is the lead's own words about them, so nothing lands
+        # in the member owner's inbox. (A "user" item is only ever the person's own comment.)
         return None
     if await db.scalar(select(FeedbackItem.id).where(FeedbackItem.handoff_id == handoff.id)):
         return None

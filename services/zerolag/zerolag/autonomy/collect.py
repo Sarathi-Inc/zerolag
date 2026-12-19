@@ -131,6 +131,13 @@ async def _move_mark(db: AsyncSession, project_id: str, owner_id: str, mark: str
     row.runs_mark = _later(row.runs_mark, mark)
 
 
+def the_owners_run(owner_id: str) -> Any:
+    """An `AgentRun` filter: not another person's job on the owner's shared AI employee. Such
+    a run's numbers count in the agent's health; its id and contents stay that person's, so
+    the owner's kept bad runs and items never name it."""
+    return ~exists().where(AssistantJob.id == AgentRun.run_id, AssistantJob.owner_id != owner_id)
+
+
 async def refused_in(db: AsyncSession, job: AssistantJob) -> int:
     """The agent's actions declined while `job` ran that belong to it: of the agent's jobs
     running when an action was declined, the one that started last (a job still running

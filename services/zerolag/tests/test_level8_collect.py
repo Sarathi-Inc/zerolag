@@ -11,6 +11,7 @@ from test_generate_build import _login, _project
 from zerolag.assistant.models import AssistantJob, AssistantStep
 from zerolag.autonomy import collect, history, watcher
 from zerolag.autonomy.models import AgentAutonomy, AgentRun
+from zerolag.builder.models import Project
 from zerolag.connections.models import Approval
 from zerolag.feedback.models import FeedbackItem
 from zerolag.runtime import activity
@@ -560,8 +561,9 @@ async def test_rollback_bad_runs_include_send_backs(app, fleet):
     from zerolag.autonomy import watch
 
     pid = await _sent_back(app, fleet)
-    window = SimpleNamespace(project_id=pid, version_number=2, started_at=T0)
     async with app.state.sessionmaker() as s:
+        owner = (await s.get(Project, pid)).owner_id
+        window = SimpleNamespace(project_id=pid, owner_id=owner, version_number=2, started_at=T0)
         assert await watch._bad_runs(s, window) == ["r0"]
 
 
@@ -570,4 +572,5 @@ async def test_drift_bad_runs_include_send_backs(app, fleet):
 
     pid = await _sent_back(app, fleet)
     async with app.state.sessionmaker() as s:
-        assert await loop._bad_runs(s, pid, 2, NOW) == ["r0"]
+        owner = (await s.get(Project, pid)).owner_id
+        assert await loop._bad_runs(s, pid, owner, 2, NOW) == ["r0"]

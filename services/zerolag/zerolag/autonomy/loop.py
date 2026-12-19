@@ -37,7 +37,7 @@ from sqlalchemy import func, or_, select
 from zerolag.assistant import runtime as jobs
 from zerolag.autonomy import budget, notices, tidy
 from zerolag.autonomy import store as autonomy_store
-from zerolag.autonomy.collect import window_stats
+from zerolag.autonomy.collect import the_owners_run, window_stats
 from zerolag.autonomy.models import AgentAutonomy, AgentRun, ReleaseWatch
 from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
@@ -349,9 +349,12 @@ async def _owner_corrections(db: Any, settings: Any, project_id: str) -> list[Fe
     return out
 
 
-async def _bad_runs(db: Any, project_id: str, version_number: int, now: datetime) -> list[str]:
+async def _bad_runs(
+    db: Any, project_id: str, owner_id: str, version_number: int, now: datetime
+) -> list[str]:
     """Up to `DRIFT_KEPT` runs of the version in the last week that failed or that callers
-    rated down, newest first, leaving out runs the owner rated or already in the inbox."""
+    rated down, newest first, leaving out runs the owner rated or already in the inbox, and
+    other people's runs of a shared AI employee."""
     caller_downs = select(FeedbackItem.run_id).where(
         FeedbackItem.project_id == project_id,
         # callers' ratings, and send-backs from the owner's other agents
@@ -371,6 +374,7 @@ async def _bad_runs(db: Any, project_id: str, version_number: int, now: datetime
                 AgentRun.created_at >= now - WEEK,
                 or_(AgentRun.failed.is_(True), AgentRun.run_id.in_(caller_downs)),
                 AgentRun.run_id.not_in(kept),
+                the_owners_run(owner_id),
             )
             .order_by(AgentRun.created_at.desc())
             .limit(DRIFT_KEPT)
@@ -406,7 +410,7 @@ async def handle_quiet_drift(app: Any, project_id: str, now: datetime) -> None:
                 log.info("a correction of %s wasn't added as a test (%s)", project_id, e)
                 continue
             added += 1
-        bad = await _bad_runs(db, project_id, number, now)
+        bad = await _bad_runs(db, project_id, owner_id, number, now)
         await db.commit()
     contents = await watch._bad_contents(app, project_id, owner_id, employee, bad)
     async with app.state.sessionmaker() as db:
