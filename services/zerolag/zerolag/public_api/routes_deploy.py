@@ -12,7 +12,8 @@ long-running agent's webhook secret): both stay with the owner in the Studio.
 
 A token with `deploy` may also ask for a use token for one agent, for a backend: always a
 request. Once the owner approves, the new token's plaintext is kept sealed in the request's
-result and shown once, to the asking token only (`GET /v1/requests/{id}`)."""
+result and shown once, to the asking token only
+(`GET /v1/requests/{id}?reveal=token`)."""
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation

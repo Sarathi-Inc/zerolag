@@ -708,8 +708,9 @@ def _deploy_tools(server: MCPServer, app: FastAPI) -> None:
             "(such as \"Billing backend\"): always a request the owner answers in Zerolag. "
             "`expires_in_days` is 30, 90 (default) or 365; `daily_cap_usd` at most this "
             "token's own cap (default); `approve` also lets it answer the agent's approvals. "
-            "Once approved, get_request shows the token once and never again: write it "
-            "straight into the integration's secret store, never print or commit it. "
+            "Once approved, get_request only says the token is ready: read it once with "
+            "the save-use-token script (GET /v1/requests/{id}?reveal=token), which writes it "
+            "straight into the integration's secret store; never print or commit it. "
             + AGENT_ID
         )
     )  # fmt: skip
