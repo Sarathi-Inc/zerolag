@@ -4,7 +4,7 @@ import { useState } from "react";
 import {
   ROLE_LABELS,
   inviteMember,
-  removeMember,
+  removeAndReload,
   setMemberRole,
   withdrawInvite,
   type OrgMember,
@@ -138,8 +138,7 @@ export function PeopleSection({
           if (!removing) return;
           const id = removing.user_id;
           try {
-            await removeMember(id);
-            await reload();
+            await removeAndReload(id, reload);
           } catch (e) {
             toast(errorMessage(e));
           }

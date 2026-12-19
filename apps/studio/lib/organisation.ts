@@ -71,20 +71,37 @@ export const deleteDepartment = (id: string) => api<void>(dept(id), { method: "D
 export const setDepartmentMembers = (id: string, userIds: string[]) =>
   api<unknown>(`${dept(id)}/members`, { method: "PUT", body: { user_ids: userIds } });
 
+/** Refresh `me` after a change that already went through. Returns false when the refresh failed,
+ *  so the caller can reload the page instead of calling the change a failure. */
+async function refreshed(refresh: () => Promise<void>): Promise<boolean> {
+  try {
+    await refresh();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Join an invite, then refresh `me` so the page and sidebar see the new organisation. */
-export async function joinInvite(id: string, refresh: () => Promise<void>): Promise<void> {
+export async function joinInvite(id: string, refresh: () => Promise<void>): Promise<boolean> {
   await acceptInvite(id);
-  await refresh();
+  return refreshed(refresh);
 }
 
 /** Decline an invite, then refresh `me` so the notice goes. */
-export async function turnDownInvite(id: string, refresh: () => Promise<void>): Promise<void> {
+export async function turnDownInvite(id: string, refresh: () => Promise<void>): Promise<boolean> {
   await declineInvite(id);
-  await refresh();
+  return refreshed(refresh);
 }
 
 /** Leave, then refresh `me` (the person lands in an organisation of their own). */
-export async function leaveAndRefresh(refresh: () => Promise<void>): Promise<void> {
+export async function leaveAndRefresh(refresh: () => Promise<void>): Promise<boolean> {
   await leaveOrganisation();
-  await refresh();
+  return refreshed(refresh);
+}
+
+/** Remove a member, then reload the organisation. Runs only once the person has confirmed. */
+export async function removeAndReload(userId: string, reload: () => Promise<void>): Promise<void> {
+  await removeMember(userId);
+  await reload();
 }

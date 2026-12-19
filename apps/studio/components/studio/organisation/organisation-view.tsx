@@ -54,7 +54,7 @@ export function OrganisationView({ org, selfId, reload }: { org: Organisation; s
         destructive
         onConfirm={async () => {
           try {
-            await leaveAndRefresh(refreshMe);
+            if (!(await leaveAndRefresh(refreshMe))) window.location.reload();
           } catch (e) {
             toast(errorMessage(e));
           }

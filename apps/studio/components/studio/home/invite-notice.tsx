@@ -23,11 +23,12 @@ export function InviteNotices({ invites }: { invites: PendingInvite[] }) {
 function InviteNotice({ invite }: { invite: PendingInvite }) {
   const refresh = useRefreshSession();
   const [busy, setBusy] = useState(false);
-  async function run(act: (id: string, refresh: () => Promise<void>) => Promise<void>) {
+  async function run(act: (id: string, refresh: () => Promise<void>) => Promise<boolean>) {
     if (busy) return;
     setBusy(true);
     try {
-      await act(invite.id, refresh);
+      // The change went through; if only the refresh failed, reload rather than report a failure.
+      if (!(await act(invite.id, refresh))) window.location.reload();
     } catch (e) {
       toast(errorMessage(e));
       setBusy(false);

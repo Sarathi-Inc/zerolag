@@ -6,6 +6,7 @@ vi.mock("sonner", () => ({ toast: () => {} }));
 vi.mock("@/components/studio/session", () => ({ useRefreshSession: () => async () => {} }));
 
 import { OrganisationView } from "@/components/studio/organisation/organisation-view";
+import { organisationView } from "@/components/studio/organisation/organisation-page";
 import { InviteNotices } from "@/components/studio/home/invite-notice";
 import * as org from "@/lib/organisation";
 import type { Organisation } from "@/lib/organisation";
@@ -120,9 +121,43 @@ describe("organisation calls", () => {
   it("Join accepts, then refreshes me", async () => {
     const calls = stubFetch();
     const refresh = vi.fn(async () => {});
-    await org.joinInvite("i1", refresh);
+    expect(await org.joinInvite("i1", refresh)).toBe(true);
     expect(calls[0].url).toBe("/api/organisation/invites/i1/accept");
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed refresh after Join is not a failed Join", async () => {
+    stubFetch();
+    expect(await org.joinInvite("i1", async () => { throw new Error("down"); })).toBe(false);
+  });
+
+  it("a failed accept still throws", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "That invite has expired. Ask for a new one." }), { status: 410 })));
+    await expect(org.joinInvite("i1", async () => {})).rejects.toThrow("That invite has expired.");
+  });
+
+  it("confirmed Remove deletes the member, then reloads", async () => {
+    const calls = stubFetch();
+    const reload = vi.fn(async () => {});
+    await org.removeAndReload("u2", reload);
+    expect(`${calls[0].init.method} ${calls[0].url}`).toBe("DELETE /api/organisation/members/u2");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirmed Leave posts {} then refreshes me", async () => {
+    const calls = stubFetch();
+    const refresh = vi.fn(async () => {});
+    await org.leaveAndRefresh(refresh);
+    expect(`${calls[0].init.method} ${calls[0].url}`).toBe("POST /api/organisation/leave");
+    expect(calls[0].init.body).toBe("{}");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("the view is keyed by organisation id, so another organisation resets its form state", () => {
+    const a = organisationView(make("admin"), "u1", async () => {});
+    const b = organisationView({ ...make("admin"), id: "o2" }, "u1", async () => {});
+    expect(a.key).toBe("o1");
+    expect(b.key).toBe("o2");
   });
 });
 

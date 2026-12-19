@@ -10,6 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { OrganisationView } from "./organisation-view";
 
+/** Keyed by organisation id, so moving to another organisation starts the view's form state fresh. */
+export function organisationView(org: Organisation, selfId: string, reload: () => Promise<void>) {
+  return <OrganisationView key={org.id} org={org} selfId={selfId} reload={reload} />;
+}
+
 /** Organisation: its name, people and departments. Members see it read-only. */
 export function OrganisationPage() {
   const me = useSession();
@@ -43,7 +48,7 @@ export function OrganisationPage() {
         ) : !org ? (
           <Skeleton className="h-60 rounded-card" />
         ) : (
-          <OrganisationView org={org} selfId={me.id} reload={reload} />
+          organisationView(org, me.id, reload)
         )}
       </div>
     </div>
