@@ -209,6 +209,17 @@ def _read_keys(fn, seen: set) -> set[str]:
                         for k in node.keywords)
             ):  # fmt: skip
                 keys |= set(found.model_fields)
+            if (
+                isinstance(target, ast.Attribute)
+                and target.attr == "model_validate"
+                and inspect.isclass(found := _resolve(fn, target.value))
+                and issubclass(found, BaseModel)
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "body"
+            ):  # `Model.model_validate(body)`
+                keys |= set(found.model_fields)
+                continue
             if _ours(found):
                 keys |= _read_keys(found, seen)
         elif (
@@ -235,3 +246,34 @@ def test_each_calls_declared_body_is_what_its_handler_reads():
         )
         for field, description in (declared.body or {}).items():
             assert description and description.strip() == description, (declared.name, field)
+
+
+def _reads_a_body(fn, seen: set) -> bool:
+    """Whether `fn`, or a `/v1` helper it calls, reads the request body: `json_body(…)`,
+    `request.json()`, `request.body()` or `….form()`."""
+    if fn in seen:
+        return False
+    seen.add(fn)
+    for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn)))):
+        if not isinstance(node, ast.Call):
+            continue
+        target = node.func
+        name = target.id if isinstance(target, ast.Name) else getattr(target, "attr", None)
+        if name == "json_body" or name == "form":
+            return True
+        if name in ("json", "body") and isinstance(target, ast.Attribute):
+            owner = target.value
+            owner_name = owner.id if isinstance(owner, ast.Name) else getattr(owner, "attr", "")
+            if owner_name == "request":
+                return True
+        found = _resolve(fn, target)
+        if _ours(found) and _reads_a_body(found, seen):
+            return True
+    return False
+
+
+def test_a_call_that_reads_a_body_declares_one():
+    for key, handler in _handlers().items():
+        declared = CALLS[key]
+        if _reads_a_body(handler, set()):
+            assert declared.body is not None, f"{declared.name} reads a body it doesn't declare"
