@@ -16,6 +16,7 @@ PAGE = 50
 
 @call("GET", "/v1/requests", "list_requests", ANY)
 async def list_requests(ctx: Ctx) -> dict[str, Any]:
+    """This token's latest confirmation requests, newest first."""
     return await list_requests_view(ctx)
 
 
@@ -36,6 +37,7 @@ async def list_requests_view(ctx: Ctx) -> dict[str, Any]:
 
 @call("GET", "/v1/requests/{request_id}", "get_request", ANY)
 async def get_request(ctx: Ctx, request_id: str) -> dict[str, Any]:
+    """One confirmation request and the owner's answer."""
     return await get_request_view(ctx, request_id)
 
 

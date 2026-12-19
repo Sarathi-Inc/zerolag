@@ -62,6 +62,7 @@ from zerolag.proxy.token_routes import router as token_router
 from zerolag.public_api import catch_all_router as v1_catch_all
 from zerolag.public_api import on_invalid as v1_on_invalid
 from zerolag.public_api import router as v1_router
+from zerolag.public_api.reference import router as docs_reference_router
 from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
@@ -296,6 +297,7 @@ def create_app(
     app.include_router(home_router)
     app.include_router(models_router)
     app.include_router(capabilities_router)
+    app.include_router(docs_reference_router)  # public: the /v1 and /mcp reference
     app.include_router(projects_router)
     app.include_router(sharing_router)
     app.include_router(builds_router)

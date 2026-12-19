@@ -71,6 +71,7 @@ def _idempotency(request: Request) -> str | None:
 
 @call("POST", "/v1/agents", "start_agent", "build")
 async def start_agent(ctx: Ctx) -> Any:
+    """Start a new agent from a description; the builder answers in the background."""
     message = await _message(ctx.request)
     return _accepted(await start_agent_view(ctx, message, _idempotency(ctx.request)))
 
@@ -119,6 +120,7 @@ async def _started(ctx: Ctx, turn: BuilderTurn) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/messages", "send_builder_message", "build")
 async def send_builder_message(ctx: Ctx, project_id: str) -> Any:
+    """Send the agent's builder a message; it answers in the background."""
     message = await _message(ctx.request)
     return _accepted(
         await send_builder_message_view(ctx, project_id, message, _idempotency(ctx.request))
@@ -136,6 +138,7 @@ async def send_builder_message_view(
 
 @call("GET", "/v1/agents/{project_id}/turns/{turn}", "get_turn", "build")
 async def get_turn(ctx: Ctx, project_id: str, turn: str) -> dict[str, Any]:
+    """One builder turn: its status and the builder's reply."""
     return await get_turn_view(ctx, project_id, turn)
 
 
@@ -169,6 +172,7 @@ def _valid_tier(tier: Any) -> str | None:
 
 @call("POST", "/v1/agents/{project_id}/plan/approve", APPROVE_PLAN, "build")
 async def approve_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Approve the agent's latest plan and start its build."""
     tier = await _tier(ctx.request)
     return await approve_plan_view(ctx, project_id, tier)
 

@@ -103,6 +103,7 @@ async def _improvement(db: AsyncSession, project: Project, iid: str) -> Improvem
 
 @call("POST", "/v1/agents/{project_id}/improvements", "start_improvement", "build")
 async def start_improvement(ctx: Ctx, project_id: str) -> Any:
+    """Ask the improver for a better version of the agent."""
     return created(await start_improvement_view(ctx, project_id), 202)
 
 
@@ -115,6 +116,7 @@ async def start_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 @call("POST", "/v1/agents/{project_id}/improvements/{improvement}/discard", "discard_improvement",
       "build")  # fmt: skip
 async def discard_improvement(ctx: Ctx, project_id: str, improvement: str) -> dict[str, Any]:
+    """Discard an improvement the improver proposed."""
     body = await json_body(ctx.request, BAD_REASON)
     return await discard_improvement_view(ctx, project_id, improvement, body.get("reason"))
 
@@ -136,6 +138,7 @@ async def discard_improvement_view(
 
 @call("POST", "/v1/agents/{project_id}/improvements/{improvement}/keep", KEEP, "build")
 async def keep_improvement(ctx: Ctx, project_id: str, improvement: str) -> dict[str, Any]:
+    """Keep an improvement: it becomes the agent's new version."""
     body = await json_body(ctx.request, BAD_KEEP)
     return await keep_improvement_view(
         ctx, project_id, improvement, body.get("accept_warnings", False)
@@ -253,6 +256,7 @@ async def _keep_as_owner(
 
 @call("POST", "/v1/agents/{project_id}/versions/revert", REVERT, "build")
 async def revert_version(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Go back to one of the agent's earlier versions."""
     body = await json_body(ctx.request, BAD_VERSION)
     return await revert_version_view(ctx, project_id, body.get("version"))
 
@@ -360,6 +364,7 @@ async def _set_can_ask(
 
 @call("PUT", "/v1/agents/{project_id}/can-ask", CAN_ASK, "build")
 async def set_can_ask(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Choose which of your agents this AI employee may hand work to."""
     body = await json_body(ctx.request, BAD_MEMBERS)
     return await set_can_ask_view(ctx, project_id, body.get("member_ids"))
 

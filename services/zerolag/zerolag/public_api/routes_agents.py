@@ -62,6 +62,7 @@ async def _agent_rows(ctx: Ctx, projects: list[Any]) -> list[dict[str, Any]]:
 
 @call("GET", "/v1/agents", "list_agents", "read")
 async def list_agents(ctx: Ctx) -> dict[str, Any]:
+    """The agents and AI employees this token reaches."""
     return await list_agents_view(ctx)
 
 
@@ -72,6 +73,7 @@ async def list_agents_view(ctx: Ctx) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}", "get_agent", "read")
 async def get_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """One agent: its status, deployment, build and team."""
     return await get_agent_view(ctx, project_id)
 
 
@@ -96,6 +98,7 @@ async def get_agent_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/plan", "get_plan", "read")
 async def get_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's latest plan and whether it is approved."""
     return await get_plan_view(ctx, project_id)
 
 
@@ -126,6 +129,7 @@ async def _within_reach(ctx: Ctx, plan: dict[str, Any]) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/versions", "list_versions", "read")
 async def list_versions(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's versions and which one is live."""
     return await list_versions_view(ctx, project_id)
 
 
@@ -151,6 +155,7 @@ async def list_versions_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/tests", "list_tests", "read")
 async def list_tests(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's saved tests and how the latest test run went."""
     return await list_tests_view(ctx, project_id)
 
 
@@ -186,6 +191,7 @@ async def list_tests_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/feedback", "list_feedback", "read")
 async def list_feedback(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's feedback inbox, newest first, a page at a time."""
     return await list_feedback_view(ctx, project_id, cursor=ctx.request.query_params.get("cursor"))
 
 
@@ -215,6 +221,7 @@ async def list_feedback_view(
 
 @call("GET", "/v1/agents/{project_id}/improvements/latest", "get_improvement", "read")
 async def get_improvement(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's latest improvement and its results."""
     return await get_improvement_view(ctx, project_id)
 
 
@@ -233,6 +240,7 @@ async def get_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/autonomy", "get_autonomy", "read")
 async def get_autonomy(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's autonomy mode and what it has earned."""
     return await get_autonomy_view(ctx, project_id)
 
 

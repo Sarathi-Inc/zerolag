@@ -65,11 +65,15 @@ def render(request: Request, name: str) -> str:
     )
 
 
+def index(request: Request) -> list[dict[str, Any]]:
+    """The skills index: each skill's name, version, title, summary and address."""
+    base = _base(request)
+    return [{**_meta(n), "url": f"{base}/skills/{n}/SKILL.md"} for n in NAMES]
+
+
 @router.get("/skills")
 async def list_tool_skills(request: Request) -> JSONResponse:
-    base = _base(request)
-    rows = [{**_meta(n), "url": f"{base}/skills/{n}/SKILL.md"} for n in NAMES]
-    return JSONResponse(rows, headers=SERVED)
+    return JSONResponse(index(request), headers=SERVED)
 
 
 @router.get("/skills/{name}/SKILL.md")

@@ -125,6 +125,7 @@ async def decide_approval_view(ctx: Ctx, approval_id: str, body: Any) -> dict[st
 
 @call("POST", "/v1/approvals/{approval_id}/decision", DECIDE, "approve")
 async def decide_approval(ctx: Ctx, approval_id: str) -> JSONResponse:
+    """Approve or decline an approval of a task this token started."""
     body = await json_body(ctx.request, BAD_DECISION)
     answer = await decide_approval_view(ctx, approval_id, body)
     runs = answer["status"] in RUNNABLE

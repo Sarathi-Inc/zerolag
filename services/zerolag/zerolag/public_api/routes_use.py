@@ -39,12 +39,14 @@ async def _body(ctx: Ctx, sentence: str, fields: frozenset[str]) -> dict[str, An
 
 @call("GET", "/v1/employees", "list_employees", "use")
 async def list_employees(ctx: Ctx) -> dict[str, Any]:
+    """The AI employees this token may give tasks to."""
     entries = await use.list_employees(ctx.request.app, ctx.token)
     return {"employees": [e.model_dump() for e in entries]}
 
 
 @call("POST", "/v1/employees/{employee}/tasks", "ask_employee", "use")
 async def ask_employee(ctx: Ctx, employee: str) -> JSONResponse:
+    """Give an AI employee a task; actions still wait for approval."""
     body = await _body(ctx, BAD_TASK, frozenset({"input", "data"}))
     app = ctx.request.app
     found = await use.find(app, ctx.token, employee)
@@ -55,16 +57,19 @@ async def ask_employee(ctx: Ctx, employee: str) -> JSONResponse:
 
 @call("GET", "/v1/tasks/{task_id}", "get_task", use.USE_OR_DELEGATE)
 async def get_task(ctx: Ctx, task_id: str) -> dict[str, Any]:
+    """One task's status, reply and what it is waiting for."""
     return await use.get_task(ctx.request.app, ctx.token, task_id)
 
 
 @call("POST", "/v1/tasks/{task_id}/cancel", "cancel_task", use.USE_OR_DELEGATE)
 async def cancel_task(ctx: Ctx, task_id: str) -> dict[str, Any]:
+    """Cancel a task that hasn't finished."""
     return await use.cancel_task(ctx.request.app, ctx.token, task_id)
 
 
 @call("POST", "/v1/delegate", "ask_delegate", "delegate")
 async def ask_delegate(ctx: Ctx) -> JSONResponse:
+    """Ask Delegate to do something across your account."""
     body = await _body(ctx, BAD_DELEGATE, frozenset({"input"}))
     started = await use.ask_delegate(ctx.request.app, ctx.token, body.get("input"))
     return created(started.model_dump(), 202)
@@ -72,6 +77,7 @@ async def ask_delegate(ctx: Ctx) -> JSONResponse:
 
 @call("POST", "/v1/tasks/{task_id}/reply", "reply", "delegate")
 async def reply(ctx: Ctx, task_id: str) -> JSONResponse:
+    """Answer a question a Delegate task is waiting on."""
     body = await _body(ctx, BAD_REPLY, frozenset({"answer"}))
     started = await use.reply(ctx.request.app, ctx.token, task_id, body.get("answer"))
     return created(started.model_dump(), 202)

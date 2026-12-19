@@ -126,6 +126,7 @@ def _custom(body: dict[str, Any]) -> dict[str, str]:
 
 @call("POST", "/v1/agents/{project_id}/connections/requests", CONNECT, "admin")
 async def request_connection(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Ask the owner to connect an app for the agent; it always waits for them."""
     body = await json_body(ctx.request, BAD_CONNECT)
     return await request_connection_view(ctx, project_id, body)
 
@@ -202,6 +203,7 @@ async def _set(request: Any, access: AgentAccess, mode: str) -> dict[str, Any]:
 
 @call("PUT", "/v1/agents/{project_id}/autonomy", AUTONOMY, "admin")
 async def set_autonomy(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Change how much the agent may change by itself; earned autonomy waits for you."""
     body = await json_body(ctx.request, BAD_MODE)
     return await set_autonomy_view(ctx, project_id, body.get("mode"))
 

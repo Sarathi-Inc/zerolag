@@ -60,6 +60,7 @@ def _data(response: Response) -> Any:
 
 @call("POST", "/v1/agents/{project_id}/tests", "add_test", "build")
 async def add_test(ctx: Ctx, project_id: str) -> Any:
+    """Save a test for the agent."""
     body = await json_body(ctx.request, BAD_CASE)
     return created(await add_test_view(ctx, project_id, body.get("case")), 201)
 
@@ -85,6 +86,7 @@ def _case_body(case: Any) -> version_routes.CaseBody:
 
 @call("PUT", "/v1/agents/{project_id}/tests/{case}", "edit_test", "build")
 async def edit_test(ctx: Ctx, project_id: str, case: str) -> dict[str, Any]:
+    """Change one of the agent's saved tests."""
     body = await json_body(ctx.request, BAD_CASE)
     return await edit_test_view(ctx, project_id, case, body.get("case"))
 
@@ -119,6 +121,7 @@ def _version(value: Any) -> int | None:
 
 @call("POST", "/v1/agents/{project_id}/tests/runs", "run_tests", "build")
 async def run_tests(ctx: Ctx, project_id: str) -> Any:
+    """Run the agent's saved tests on its current version or the one given."""
     body = await json_body(ctx.request, BAD_VERSION)
     return created(await run_tests_view(ctx, project_id, body.get("version")), 202)
 
@@ -140,6 +143,7 @@ async def run_tests_view(ctx: Ctx, project_id: str, version: Any = None) -> dict
 
 @call("GET", "/v1/agents/{project_id}/tests/runs/{run}", "get_test_run", "build")
 async def get_test_run(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
+    """One test run and its results."""
     return await get_test_run_view(ctx, project_id, run)
 
 
@@ -170,6 +174,7 @@ async def get_test_run_view(ctx: Ctx, project_id: str, run_id: str) -> dict[str,
 
 @call("POST", "/v1/agents/{project_id}/feedback", "give_feedback", "build")
 async def give_feedback(ctx: Ctx, project_id: str) -> Any:
+    """Rate one of the agent's runs, with a correction if it was wrong."""
     body = await json_body(ctx.request, BAD_FEEDBACK)
     # `origin`, as on /mcp; `from` is still read when `origin` is absent (an earlier name)
     origin = body.get("origin", body.get("from"))
@@ -225,6 +230,7 @@ async def _session(ctx: Ctx, project_id: str) -> AgentAccess:
 
 @call("POST", "/v1/agents/{project_id}/preview", "start_preview", "build")
 async def start_preview(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Start a test preview of the agent's current version."""
     return await start_preview_view(ctx, project_id)
 
 
@@ -242,6 +248,7 @@ async def start_preview_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/preview/runs", "preview_run", "build")
 async def preview_run(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Send the agent's test preview one input and get its answer."""
     body = await json_body(ctx.request, BAD_INPUT)
     return await preview_run_view(ctx, project_id, body.get("input"))
 
@@ -261,6 +268,7 @@ async def preview_run_view(ctx: Ctx, project_id: str, text: Any) -> dict[str, An
 
 @call("POST", "/v1/agents/{project_id}/preview/messages", "preview_chat", "build")
 async def preview_chat(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Send the agent's test preview a chat message."""
     body = await json_body(ctx.request, BAD_CHAT)
     return await preview_chat_view(
         ctx, project_id, body.get("message"), body.get("conversation_id")

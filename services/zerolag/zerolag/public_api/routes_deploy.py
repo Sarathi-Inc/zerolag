@@ -77,6 +77,7 @@ async def _current_number(db: AsyncSession, project_id: str) -> int | None:
 
 @call("GET", "/v1/agents/{project_id}/deployment", "get_deployment", "read")
 async def get_deployment(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Where the agent is deployed and how it is doing."""
     return await get_deployment_view(ctx, project_id)
 
 
@@ -128,6 +129,7 @@ async def _refuse_deploy_early(db: AsyncSession, project: Project) -> None:
 
 @call("POST", "/v1/agents/{project_id}/deploy", DEPLOY, "deploy")
 async def deploy_agent(ctx: Ctx, project_id: str) -> Any:
+    """Deploy the agent's current version."""
     return created(await deploy_agent_view(ctx, project_id), 202)
 
 
@@ -192,6 +194,7 @@ async def _undeploy(app: FastAPI, project_id: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/undeploy", UNDEPLOY, "deploy")
 async def undeploy_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Take the agent offline."""
     return await undeploy_agent_view(ctx, project_id)
 
 
@@ -240,6 +243,7 @@ async def _set_status(ctx: Ctx, project_id: str, status: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/pause", "pause_employee", "deploy")
 async def pause_employee(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Pause an AI employee: it takes no new tasks until resumed."""
     return await pause_employee_view(ctx, project_id)
 
 
@@ -249,6 +253,7 @@ async def pause_employee_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("POST", "/v1/agents/{project_id}/resume", "resume_employee", "deploy")
 async def resume_employee(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """Resume a paused AI employee."""
     return await resume_employee_view(ctx, project_id)
 
 
@@ -284,6 +289,7 @@ def _use_cap(cap: Any, most: Decimal) -> Decimal:
 
 @call("POST", "/v1/agents/{project_id}/tokens/requests", USE_TOKEN, "deploy")
 async def request_use_token(ctx: Ctx, project_id: str) -> Any:
+    """Ask the owner for a use token for one deployed agent; it always waits for them."""
     body = await json_body(ctx.request, BAD_USE_TOKEN)
     return await request_use_token_view(
         ctx,
