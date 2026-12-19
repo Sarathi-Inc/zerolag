@@ -121,32 +121,40 @@ as `REQUEST=trq_… bash /path/to/save-use-token.sh`; it waits 30 seconds betwee
 #!/usr/bin/env bash
 set -u
 : "${ZEROLAG_API:?}" "${ZEROLAG_TOKEN:?}" "${REQUEST:?}"
-H=(-H "Authorization: Bearer $ZEROLAG_TOKEN")
+for tool in curl jq git; do
+  command -v "$tool" >/dev/null || { echo "$tool is needed. Install it, then run this again."; exit 1; }
+done
 git check-ignore -q .env || { echo ".env isn't git-ignored. Stop and tell the person."; exit 1; }
+H=(-H "Authorization: Bearer $ZEROLAG_TOKEN")
+lost() { echo "$1 Ask the person to revoke the new token and request another."; exit 1; }
 for try in $(seq 1 20); do
   resp=$(curl -s "$ZEROLAG_API/v1/requests/$REQUEST" "${H[@]}")   # never echo "$resp"
-  status=$(jq -r '.status // empty' <<<"$resp")
+  status=$(printf '%s' "$resp" | jq -r '.status // empty' 2>/dev/null)
   if [ "$status" = approved ]; then
-    token=$(jq -r '.result.token // empty' <<<"$resp"); unset resp
-    if [ -z "$token" ]; then
-      echo "No token: it was already shown or is missing. Ask the person to revoke it and request a new one."
-      exit 1
-    fi
-    printf 'ZEROLAG_USE_TOKEN=%s\n' "$token" >> .env; unset token
+    token=$(printf '%s' "$resp" | jq -r '.result.token // empty'); unset resp
+    [ -n "$token" ] || lost "No token: it was already shown or is missing."
+    case "$token" in zlp_*) ;; *) unset token; lost "The answer held no valid token." ;; esac
+    umask 077; tmp=$(mktemp) || lost "Couldn't write .env."
+    touch .env && { grep -v '^ZEROLAG_USE_TOKEN=' .env > "$tmp" || true; } \
+      && printf 'ZEROLAG_USE_TOKEN=%s\n' "$token" >> "$tmp" && cat "$tmp" > .env \
+      || { rm -f "$tmp"; unset token; lost "Couldn't write .env."; }
+    rm -f "$tmp"; unset token
+    [ "$(grep -c '^ZEROLAG_USE_TOKEN=zlp_' .env)" = 1 ] || lost "The token in .env doesn't read back."
     echo "Saved the use token to .env."; exit 0
   fi
   unset resp
   case "$status" in
-    pending|approving) sleep 30 ;;
+    pending|approving|"") sleep 30 ;;  # "": no answer this time (network, 429): try again
     *) echo "The request ended as '$status'. Tell the person."; exit 1 ;;
   esac
 done
 echo "Still waiting for the person's approval. Run this again later."; exit 1
 ```
 
-When the firm has a secret store, write there instead of `.env`: replace the `printf` line with
-`printf '%s' "$token" | gh secret set ZEROLAG_USE_TOKEN` (or their vault's CLI), drop the
-`.env` check and change the message. Never print, paste, commit or log the token. If the script says there is no
+The script replaces an earlier `ZEROLAG_USE_TOKEN=` line instead of adding a second one, and
+keeps the rest of `.env` as it was. When the firm has a secret store, write there instead: in
+place of the `.env` lines, run `printf '%s' "$token" | gh secret set ZEROLAG_USE_TOKEN` (or
+their vault's CLI), with the same `|| lost "…"` check, and drop the `.env` checks. Never print, paste, commit or log the token. If the script says there is no
 token, or the token was lost, ask the person to revoke it at
 {{studio}}/settings/personal-access and request a new one. Never write an empty token anywhere.
 

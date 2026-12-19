@@ -404,7 +404,10 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
         return await _view(app, "get_improvement", v1_agents.get_improvement_view, agent_id)
 
     @server.tool(
-        description="An agent's autonomy (suggest or automatic) and any release it is watching. "
+        description=(
+            "An agent's autonomy: its mode (earned, suggest or off, as set_autonomy takes it), "
+            "its level (suggest or automatic) and any release it is watching. "
+        )
         + AGENT_ID
     )
     async def get_autonomy(agent_id: str) -> dict[str, Any]:

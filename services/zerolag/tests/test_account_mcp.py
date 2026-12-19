@@ -443,6 +443,27 @@ async def test_a_hidden_tool_called_directly_is_refused_and_recorded(running):
     ]
 
 
+async def test_get_autonomy_tool_returns_the_mode(running):
+    from zerolag.autonomy.models import AgentAutonomy
+
+    app = running
+    _c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    await _version(app, pid, oid)
+    async with app.state.sessionmaker() as s:
+        await s.execute(
+            update(AgentAutonomy).where(AgentAutonomy.project_id == pid).values(mode="off")
+        )
+        await s.commit()
+    _row, plain = await _make_token(app, oid, permissions=["read"])
+    async with session(app, plain) as mcp:
+        tool = next(t for t in (await mcp.list_tools()).tools if t.name == "get_autonomy")
+        assert "earned, suggest or off" in (tool.description or "")
+        got = await mcp.call_tool("get_autonomy", {"agent_id": pid})
+    assert not got.is_error, got.content
+    assert (got.structured_content["mode"], got.structured_content["level"]) == ("off", "suggest")
+
+
 async def test_tool_and_route_agree(running, client, agent_runs):
     app = running
     app.state.settings = app.state.settings.model_copy(

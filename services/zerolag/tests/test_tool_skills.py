@@ -253,7 +253,9 @@ async def test_each_skill_covers_its_calls(client):
 async def test_no_token_literal(client):
     for name in NAMES:
         text = await _skill(client, name)
-        assert not re.search(r"zl[pa]_(?!…)", text), name
+        # only the `zlp_…` placeholder and the prefix checks in the use-token script (`zlp_*`,
+        # `'^ZEROLAG_USE_TOKEN=zlp_'`): never a token
+        assert not re.search(r"zl[pa]_(?![…*'])", text), name
 
 
 async def test_unknown_skill_is_a_404_sentence(client):
