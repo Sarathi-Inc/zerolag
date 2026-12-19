@@ -211,9 +211,9 @@ async def test_list_approvals(app, client):
         assert {a["agent"]["id"] for a in got} == want
 
 
-async def _spend(app, oid, project_id, cost):
+async def _spend(app, oid, project_id, cost, purpose="agent"):
     async with app.state.sessionmaker() as s:
-        _, tok = await issue_token(s, oid, "agent", "t", agent_id=project_id)
+        _, tok = await issue_token(s, oid, purpose, "t", agent_id=project_id)
         s.add(
             UsageEvent(
                 owner_id=oid, agent_id=project_id, token_id=tok.id, model_id="m",
@@ -237,6 +237,15 @@ async def test_get_usage_only_agents_in_reach(app, client):
     _t, plain = await _make_token(app, oid, all_agents=False, project_ids=[pid])
     body = (await client.get("/v1/usage", headers=_auth(plain))).json()
     assert body["by_agent"] == [{"id": pid, "usd": 1.5}]
+
+
+async def test_get_usage_counts_judge_and_improver_spend(app, client):
+    oid, pid, h = await _setup(app)
+    await _spend(app, oid, pid, "0.5", purpose="judge")
+    await _spend(app, oid, pid, "0.25", purpose="improver")
+    r = await client.get("/v1/usage", headers=h)
+    assert r.status_code == 200
+    assert r.json()["by_agent"] == [{"id": pid, "usd": 0.75}]
 
 
 async def _connections(app, oid, pid):

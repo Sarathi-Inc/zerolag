@@ -110,7 +110,8 @@ export type UsageSource =
   | "tools"
   | "knowledge"
   | "assistant"
-  | "employees";
+  | "employees"
+  | "other";
 
 /** GET /api/usage?days= and GET /api/projects/{id}/usage?days= (amounts in USD). */
 export interface UsageReport {

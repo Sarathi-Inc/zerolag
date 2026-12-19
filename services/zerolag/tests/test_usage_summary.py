@@ -125,6 +125,21 @@ async def test_attribution_by_source_agent_model_and_day(app):
     assert models[HAIKU]["inputTokens"] == 20 and models[HAIKU]["outputTokens"] == 40
 
 
+async def test_judge_improver_and_unknown_purposes_are_grouped(app):
+    """Judging, improving and memory upkeep each land in a source; none of them crashes."""
+    c, uid = await _signup(app, "a@example.com")
+    pid, _rt = await _project(app, uid, "News brief")
+    await _event(app, uid, "judge", "0.01", agent_id=pid)
+    await _event(app, uid, "improver", "0.04", agent_id=pid)
+    await _event(app, uid, "memory", "0.02")
+    r = await c.get("/api/usage?days=7")
+    assert r.status_code == 200
+    src = {s["source"]: s["costUsd"] for s in r.json()["bySource"]}
+    assert src == {"test": 0.01, "builder": 0.04, "other": 0.02}
+    agents = {a["name"]: a["costUsd"] for a in r.json()["byAgent"]}
+    assert agents["News brief"] == 0.05
+
+
 async def test_today_has_agent_share(app):
     c, uid = await _signup(app, "a@example.com")
     _, rt = await _project(app, uid, "Refund bot")
