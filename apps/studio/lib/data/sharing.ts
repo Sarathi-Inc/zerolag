@@ -48,9 +48,11 @@ export interface InvitePreview {
   projectId: string | null;
 }
 
-/** A row of GET /api/projects/shared: the list row, with who shared it and how: `use` (shared
- *  with the person's organisation or department) or `collaborator` (an invite link). */
-export type SharedProject = ProjectSummary & { ownerEmail: string; isEmployee: boolean; access?: "use" | "collaborator" };
+/** A row of GET /api/projects/shared, with who shared it and how: `collaborator` (an invite link)
+ *  has the full list row; `use` (shared with the person's organisation or department) has only
+ *  id, title, status and the person's own runs this week. */
+export type SharedProject = Omit<ProjectSummary, "updatedAt" | "messageCount"> &
+  Partial<Pick<ProjectSummary, "updatedAt" | "messageCount">> & { ownerEmail: string; isEmployee: boolean; access?: "use" | "collaborator" };
 
 /** Shown in the Share dialog. */
 export const SHARE_NOTE =
@@ -131,6 +133,8 @@ export interface Shares {
   audiences: ShareAudience[];
   shares: OrgShare[];
   knowledge: string[];
+  /** the agent's own documents are searchable through it too */
+  ownDocuments: boolean;
 }
 
 export const ONLY_YOU = "Only you";
@@ -168,9 +172,12 @@ function list(names: string[]): string {
   return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** What people it is shared with can search through it; null when it searches no knowledge. */
-export const knowledgeLine = (names: string[]) =>
-  names.length ? `People you share with can search ${list(names)} through this AI employee.` : null;
+/** What people it is shared with can search through it: the company knowledge it searches, then
+ *  its own documents; null when it searches no knowledge. */
+export function knowledgeLine(names: string[], ownDocuments = false): string | null {
+  const all = ownDocuments ? [...names, "its own documents"] : names;
+  return all.length ? `People you share with can search ${list(all)} through this AI employee.` : null;
+}
 
 const agentShares = (id: string) => `/api/agents/${encodeURIComponent(id)}/shares`;
 export const getShares = (projectId: string) => api<Shares>(agentShares(projectId));

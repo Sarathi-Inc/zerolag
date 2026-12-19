@@ -57,6 +57,7 @@ const shares = (o: Partial<Shares> = {}): Shares => ({
   ],
   shares: [],
   knowledge: [],
+  ownDocuments: false,
   ...o,
 });
 
@@ -75,6 +76,12 @@ describe("Share dialog: who can use it", () => {
     expect(knowledgeLine([])).toBeNull();
     expect(knowledgeLine(["Price list"])).toBe("People you share with can search Price list through this AI employee.");
     expect(knowledgeLine(["A", "B", "C"])).toBe("People you share with can search A, B and C through this AI employee.");
+    expect(knowledgeLine([], true)).toBe("People you share with can search its own documents through this AI employee.");
+    expect(knowledgeLine(["Price list"], true)).toBe(
+      "People you share with can search Price list and its own documents through this AI employee.",
+    );
+    const own = render(AudiencePanel, { shares: shares({ ownDocuments: true }), value: "only_me", busy: false, error: null, onChoose: noop });
+    expect(own).toContain("People you share with can search its own documents through this AI employee.");
     const h = render(AudiencePanel, { shares: shares({ knowledge: ["Price list"] }), value: "only_me", busy: false, error: null, onChoose: noop });
     expect(h).toContain("People you share with can search Price list through this AI employee.");
   });

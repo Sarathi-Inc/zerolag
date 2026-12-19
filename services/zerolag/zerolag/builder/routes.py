@@ -235,8 +235,10 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
     each with its owner's email, `isEmployee` and `access`: "collaborator" (an invite link)
     or "use" (shared with their organisation or a department, `orgs.access`); a collaborator
-    row wins. `needs_you` is always false and `runs_week` counts only the person's own
-    finished jobs. An agent whose owner is disabled is left out (`sharing.access`)."""
+    row wins. A collaborator's row has `needs_you` always false and `runs_week` counting only
+    their own tests' runs; a "use" row holds only `id`, `title`, `status`, `ownerEmail`,
+    `isEmployee`, `access` and the person's own finished jobs this week (`runs_week`). An
+    agent whose owner is disabled is left out (`sharing.access`)."""
     db = scope.db
     collaborating = set(
         (
@@ -278,17 +280,31 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     since = week_start(user.timezone, datetime.now(UTC))
     helped = await helper_runs(db, user.id, [i for i in owners if i in collaborating], since)
     own = await own_runs(db, user.id, [i for i in owners if i in used], since)
-    return [
-        {
-            **r,
-            "needs_you": False,
-            "runs_week": (helped if r["id"] in collaborating else own).get(r["id"], 0),
-            "ownerEmail": owners[r["id"]],
-            "isEmployee": r["id"] in employees,
-            "access": "collaborator" if r["id"] in collaborating else "use",
-        }
-        for r in rows
-    ]
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        shared = {"ownerEmail": owners[r["id"]], "isEmployee": r["id"] in employees}
+        if r["id"] in collaborating:
+            out.append(
+                {
+                    **r,
+                    "needs_you": False,
+                    "runs_week": helped.get(r["id"], 0),
+                    **shared,
+                    "access": "collaborator",
+                }
+            )
+        else:
+            # A person using it sees what it is and their own runs, none of the owner's
+            # builder, plan, version, test or deployment figures.
+            out.append(
+                {
+                    **{k: r[k] for k in ("id", "title", "status")},
+                    "runs_week": own.get(r["id"], 0),
+                    **shared,
+                    "access": "use",
+                }
+            )
+    return out
 
 
 async def _rows(

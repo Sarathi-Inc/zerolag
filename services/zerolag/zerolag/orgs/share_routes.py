@@ -19,12 +19,12 @@ from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
 from zerolag.http import require_json
-from zerolag.knowledge.models import AgentConnection
+from zerolag.knowledge.models import AgentConnection, DocumentSwitch
 from zerolag.orgs import service, shares
 from zerolag.orgs.access import can
 from zerolag.orgs.models import Department, Organisation, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
-from zerolag_knowledge.models import KnowledgeBase
+from zerolag_knowledge.models import Document, KnowledgeBase
 
 router = APIRouter(tags=["sharing"], dependencies=[Depends(session_only)])
 Json = Depends(require_json)
@@ -96,6 +96,29 @@ async def _knowledge(db: AsyncSession, project: Project) -> list[str]:
     return list(rows)
 
 
+async def _own_documents(db: AsyncSession, project: Project) -> bool:
+    """Whether the agent's own knowledge base holds a document it searches (current, not
+    failed, not switched off): people it is shared with can search those through it too."""
+    found = await db.scalar(
+        select(Document.id)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .outerjoin(
+            DocumentSwitch,
+            (DocumentSwitch.document_id == Document.id) & (DocumentSwitch.agent_id == project.id),
+        )
+        .where(
+            KnowledgeBase.account_id == project.owner_id,
+            KnowledgeBase.level == "agent",
+            KnowledgeBase.agent_id == project.id,
+            Document.superseded_by.is_(None),
+            Document.status != "failed",
+            DocumentSwitch.enabled.is_not(False),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 async def _view(db: AsyncSession, user: User, project: Project) -> dict:
     m = await service.membership(db, user.id)
     org = await db.get(Organisation, m.org_id)
@@ -121,6 +144,7 @@ async def _view(db: AsyncSession, user: User, project: Project) -> dict:
             for s in rows
         ],
         "knowledge": await _knowledge(db, project),
+        "ownDocuments": await _own_documents(db, project),
     }
 
 

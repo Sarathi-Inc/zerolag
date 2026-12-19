@@ -377,9 +377,15 @@ work and nothing it started goes live.
 
 **Status:** design approved 2026-12-18
 (`docs/superpowers/specs/2026-12-18-level10-organisations-design.md`). Plan 1 (organisations,
-roles, invites, departments, the one access check and its route sweep, the Organisation page) built
-2026-12-19, not merged yet. Nothing is shared yet: sharing is plan 2; budget and platform admin
-come in a later plan.
+roles, invites, departments, the one access check and its route sweep, the Organisation page)
+deployed 2026-12-19. Plan 2a (using shared AI employees) built 2026-12-19, not merged yet: an owner
+shares an AI employee for use with their organisation or one department; each person uses it as
+themselves (their apps, approvals, "Always allow" rules, memory and cost; their routines start off
+until they choose "Run this for me"); their feedback reaches the owner without their data; a share
+reaches only the owner's organisation and stops at once when withdrawn or when the person leaves.
+Plan 2b brings co-editing (edit shares), copies, and sharing chat and io agents and skills;
+personal tokens don't reach shared AI employees yet. Budget and platform admin come in a later
+plan.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default

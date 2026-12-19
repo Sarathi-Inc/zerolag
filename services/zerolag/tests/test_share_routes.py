@@ -10,11 +10,13 @@ from test_shared_employee_routes import _employee, _join, _person
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
-from zerolag.knowledge.models import AgentConnection
+from zerolag.knowledge.models import AgentConnection, DocumentSwitch
+from zerolag.knowledge.scope import ensure_agent_kb
 from zerolag.orgs import service as orgs
 from zerolag.orgs.access import visible_ids
 from zerolag.orgs.models import Share
-from zerolag_knowledge.models import KnowledgeBase
+from zerolag.sharing.models import ProjectCollaborator
+from zerolag_knowledge.models import Document, KnowledgeBase
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +42,20 @@ async def _org(app, user_id: str) -> str:
 async def _rows(app) -> int:
     async with app.state.sessionmaker() as db:
         return await db.scalar(select(func.count()).select_from(Share))
+
+
+def _document(doc_id: str, kb_id: str, superseded_by: str | None) -> Document:
+    return Document(
+        id=doc_id,
+        kb_id=kb_id,
+        title=doc_id,
+        filename=f"{doc_id}.txt",
+        mime="text/plain",
+        sha256=doc_id,
+        size=1,
+        status="indexed",
+        superseded_by=superseded_by,
+    )
 
 
 async def _setup(app):
@@ -148,7 +164,7 @@ async def test_only_ai_employees_are_shared_with_the_organisation(app):
         await priya_c.aclose()
 
 
-async def test_withdraw_by_owner_or_org_admin(app):
+async def test_withdraw_by_owner_not_by_a_member(app):
     (priya_c, _priya), (rahul_c, _rahul), employee = await _setup(app)
     pid = employee.project_id
     try:
@@ -160,6 +176,29 @@ async def test_withdraw_by_owner_or_org_admin(app):
     finally:
         await priya_c.aclose()
         await rahul_c.aclose()
+
+
+async def test_an_org_admin_who_is_not_the_owner_withdraws_a_share_to_their_org(app):
+    """Rahul (a member) shares his AI employee with the organisation; Priya, its admin, may
+    withdraw it although it isn't hers. Sam, another member, may not."""
+    (priya_c, priya), (rahul_c, rahul), _employee_row = await _setup(app)
+    sam_c, sam = await _person(app, "sam@x.io")
+    await _join(app, priya, sam)
+    mine = await _employee(app, rahul)
+    try:
+        r = await _put(rahul_c, mine.project_id, "organisation")
+        assert r.status_code == 200, r.text
+        share_id = r.json()["shares"][0]["id"]
+        assert (await sam_c.delete(f"/api/shares/{share_id}")).status_code == 404
+        assert await _rows(app) == 1
+        assert (await priya_c.delete(f"/api/shares/{share_id}")).status_code == 204
+        assert await _rows(app) == 0
+        async with app.state.sessionmaker() as db:
+            sam_user = await db.get(User, sam)
+            assert await visible_ids(db, sam_user, "agent") == {}
+    finally:
+        for c in (priya_c, rahul_c, sam_c):
+            await c.aclose()
 
 
 async def test_the_dialog_names_the_knowledge_people_will_search(app):
@@ -177,13 +216,33 @@ async def test_the_dialog_names_the_knowledge_people_will_search(app):
     try:
         view = (await priya_c.get(f"/api/agents/{pid}/shares")).json()
         assert view["knowledge"] == ["Price list"]
+        assert view["ownDocuments"] is False
+        # its own documents are searchable too, once it has one (a superseded or switched-off
+        # one doesn't count)
+        async with app.state.sessionmaker() as db:
+            kb = await ensure_agent_kb(db, priya, pid)
+            for doc_id, superseded, off in (
+                ("doc_old", "doc_new", False),
+                ("doc_off", None, True),
+            ):
+                db.add(_document(doc_id, kb.id, superseded))
+                if off:
+                    db.add(DocumentSwitch(agent_id=pid, document_id=doc_id, enabled=False))
+            await db.commit()
+        view = (await priya_c.get(f"/api/agents/{pid}/shares")).json()
+        assert view["ownDocuments"] is False
+        async with app.state.sessionmaker() as db:
+            db.add(_document("doc_new", kb.id, None))
+            await db.commit()
+        view = (await priya_c.get(f"/api/agents/{pid}/shares")).json()
+        assert (view["knowledge"], view["ownDocuments"]) == (["Price list"], True)
     finally:
         await priya_c.aclose()
         await rahul_c.aclose()
 
 
 async def test_shared_list_includes_use_shares_and_collaborators(app):
-    (priya_c, _priya), (rahul_c, _rahul), employee = await _setup(app)
+    (priya_c, priya), (rahul_c, rahul), employee = await _setup(app)
     pid = employee.project_id
     try:
         assert (await rahul_c.get("/api/projects/shared")).json() == []
@@ -195,7 +254,28 @@ async def test_shared_list_includes_use_shares_and_collaborators(app):
             "priya@x.io",
             True,
         )
-        assert row["needs_you"] is False and row["runs_week"] == 0
+        assert row["runs_week"] == 0
+        # a person using it sees what it is and their own runs, none of the owner's numbers
+        assert set(row) == {
+            "id",
+            "title",
+            "status",
+            "ownerEmail",
+            "isEmployee",
+            "access",
+            "runs_week",
+        }
+        # a collaborator's row is the full list row, as before
+        async with app.state.sessionmaker() as db:
+            helped = Project(owner_id=priya, title="Mailer", prompt="p", status="ready")
+            db.add(helped)
+            await db.flush()
+            db.add(ProjectCollaborator(project_id=helped.id, user_id=rahul, added_by=priya))
+            await db.commit()
+        rows = {r["id"]: r for r in (await rahul_c.get("/api/projects/shared")).json()}
+        assert set(rows) == {pid, helped.id}
+        assert rows[helped.id]["access"] == "collaborator"
+        assert {"updatedAt", "messageCount", "deployment", "needs_you"} <= set(rows[helped.id])
         assert (await priya_c.get("/api/projects/shared")).json() == []  # her own
     finally:
         await priya_c.aclose()
