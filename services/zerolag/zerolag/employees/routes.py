@@ -3,8 +3,9 @@
 Session only, like the Assistant: a model token never reads or drives them. Every row is
 scoped to the signed-in owner (another owner's id is "not found"), except:
 - a person an AI employee is shared with for use (Level 10) reaches it by its project id:
-  its summary, and their own chat thread with it (one per person, made on first open), never
-  the owner's thread, routines' runs or settings;
+  its summary, their own chat thread with it (one per person, made on first open), their own
+  state of its routines (each off until they turn it on, `PUT /{project_id}/routines/{key}/me`)
+  and their own runs, never the owner's thread, routines' state, runs or settings;
 - helper mode: a collaborator reads its summary (by project id) and has their own test
   conversation (`/{project_id}/helper-thread`); the owner lists those. Writes are committed
 before the response is sent. Chatting with an employee goes through
@@ -18,6 +19,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, StrictBool
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
@@ -32,7 +34,8 @@ from zerolag.assistant.models import (
 from zerolag.assistant.routes import _job, _latest_job, _msg, session_only
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.employees import routines, who
-from zerolag.employees.models import Employee, EmployeeRoutine
+from zerolag.employees.identity import routine_title
+from zerolag.employees.models import Employee, EmployeeRoutine, EmployeeRoutinePerson
 from zerolag.employees.names import employee_name
 from zerolag.handoffs.members import Member, _member_from
 from zerolag.handoffs.models import CanAsk
@@ -181,12 +184,13 @@ def _summary(employee: Employee, name: str, busy: bool) -> dict[str, Any]:
     }
 
 
-async def _routine_threads(db: Db, ids: list[str]) -> dict[str, str]:
+async def _routine_threads(db: Db, ids: list[str], owner_id: str) -> dict[str, str]:
+    """The routines' threads in `owner_id`'s account (each person has their own)."""
     if not ids:
         return {}
     rows = await db.execute(
         select(AssistantThread.routine_id, AssistantThread.id).where(
-            AssistantThread.routine_id.in_(ids)
+            AssistantThread.routine_id.in_(ids), AssistantThread.owner_id == owner_id
         )
     )
     return {rid: tid for rid, tid in rows.all()}
@@ -211,6 +215,33 @@ def _routine(row: EmployeeRoutine, thread_id: str | None, poll_s: int) -> dict[s
     else:
         out["check_every_minutes"] = max(1, poll_s // 60)
     return out
+
+
+def _persons_routine(
+    row: EmployeeRoutine, mine: EmployeeRoutinePerson | None, poll_s: int
+) -> dict[str, Any]:
+    """A routine as a person it is shared with sees it: the plan's routine with their own
+    state of it (off, never run, until they turn it on), never the owner's."""
+    return {
+        **_routine(row, mine.thread_id if mine is not None else None, poll_s),
+        "enabled": mine.enabled if mine is not None else False,
+        "next_run_at": _iso(mine.next_run_at) if mine is not None else None,
+        "last_run_at": _iso(mine.last_run_at) if mine is not None else None,
+        "last_outcome": mine.last_outcome if mine is not None else None,
+        "last_job_id": mine.last_job_id if mine is not None else None,
+    }
+
+
+async def _plan_routines(db: Db, employee: Employee) -> list[EmployeeRoutine]:
+    return list(
+        (
+            await db.scalars(
+                select(EmployeeRoutine)
+                .where(EmployeeRoutine.employee_id == employee.id)
+                .order_by(EmployeeRoutine.created_at, EmployeeRoutine.key)
+            )
+        ).all()
+    )
 
 
 async def _busy_agents(db: Db, owner: User) -> set[str]:
@@ -408,17 +439,12 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
     if found is None:
         used = await _used_by(db, owner, employee_id)
         if used is not None:
-            return await _use_summary(db, owner, *used)
+            poll_s = int(request.app.state.settings.employee_poll_seconds)
+            return await _use_summary(db, owner, *used, poll_s)
         return await _collaborator_summary(db, owner, employee_id)
     employee = await _employee(db, owner, employee_id)
-    rows = (
-        await db.scalars(
-            select(EmployeeRoutine)
-            .where(EmployeeRoutine.employee_id == employee.id)
-            .order_by(EmployeeRoutine.created_at, EmployeeRoutine.key)
-        )
-    ).all()
-    threads = await _routine_threads(db, [r.id for r in rows])
+    rows = await _plan_routines(db, employee)
+    threads = await _routine_threads(db, [r.id for r in rows], owner.id)
     poll_s = int(request.app.state.settings.employee_poll_seconds)
     runs = await _runs(db, employee, owner.id, {r.id: r.name for r in rows})
     busy = await _busy_agents(db, owner)
@@ -432,19 +458,31 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
 
 
 async def _use_summary(
-    db: Db, person: User, employee: Employee, access: who.Access
+    db: Db, person: User, employee: Employee, access: who.Access, poll_s: int
 ) -> dict[str, Any]:
     """What a person an AI employee is shared with sees: its summary with their own chat
-    thread and their own runs, never the owner's. (Their routines come with plan 2a Task 4.)"""
+    thread, their own state of its routines and their own runs, never the owner's."""
     thread = await db.scalar(_persons_chat(employee, person.id))
     busy = employee.project_id in await _busy_agents(db, person)
+    rows = await _plan_routines(db, employee)
+    mine = {
+        r.routine_id: r
+        for r in (
+            await db.scalars(
+                select(EmployeeRoutinePerson).where(
+                    EmployeeRoutinePerson.owner_id == person.id,
+                    EmployeeRoutinePerson.routine_id.in_([r.id for r in rows]),
+                )
+            )
+        ).all()
+    }
     return {
         **_summary(employee, await _name(db, employee), busy),
         "chat_thread_id": thread.id if thread is not None else None,
         "access": access,
         "owner_email": await _owner_email(db, employee),
-        "routines": [],
-        "runs": await _runs(db, employee, person.id, {}),
+        "routines": [_persons_routine(r, mine.get(r.id), poll_s) for r in rows],
+        "runs": await _runs(db, employee, person.id, {r.id: r.name for r in rows}),
     }
 
 
@@ -565,6 +603,16 @@ async def _set_status(
             await db.execute(
                 update(EmployeeRoutine)
                 .where(EmployeeRoutine.employee_id == employee.id)
+                .values(next_run_at=None)
+            )
+            # The routines people it is shared with turned on for themselves too.
+            await db.execute(
+                update(EmployeeRoutinePerson)
+                .where(
+                    EmployeeRoutinePerson.routine_id.in_(
+                        select(EmployeeRoutine.id).where(EmployeeRoutine.employee_id == employee.id)
+                    )
+                )
                 .values(next_run_at=None)
             )
     name = await _name(db, employee)
@@ -857,9 +905,67 @@ async def set_enabled(
         if body.enabled:
             routine.next_run_at = None  # its next time from now
     await db.flush()
-    threads = await _routine_threads(db, [routine.id])
+    threads = await _routine_threads(db, [routine.id], owner.id)
     out = _routine(
         routine, threads.get(routine.id), int(request.app.state.settings.employee_poll_seconds)
     )
+    await db.commit()
+    return out
+
+
+@router.put("/{project_id}/routines/{key}/me")
+async def set_mine(
+    project_id: str, key: str, request: Request, db: Db, user: Owner, body: EnabledBody
+) -> dict[str, Any]:
+    """Turn one of a shared AI employee's routines on or off for yourself: it then runs as
+    you (your apps, your approvals, your own thread). Only for a person it is shared with for
+    use; the owner switches their own with `/routines/{routine_id}/enabled`."""
+    used = await _used_by(db, user, project_id)
+    if used is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    employee, _access = used
+    routine = await db.scalar(
+        select(EmployeeRoutine).where(
+            EmployeeRoutine.employee_id == employee.id, EmployeeRoutine.key == key
+        )
+    )
+    if routine is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    await db.execute(
+        insert(EmployeeRoutinePerson)
+        .values(routine_id=routine.id, owner_id=user.id, enabled=False)
+        .on_conflict_do_nothing()
+    )
+    # Locked, so two first switches make one thread.
+    mine = await db.scalar(
+        select(EmployeeRoutinePerson)
+        .where(
+            EmployeeRoutinePerson.routine_id == routine.id,
+            EmployeeRoutinePerson.owner_id == user.id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert mine is not None
+    if body.enabled:
+        if not mine.enabled:
+            mine.enabled = True
+            mine.next_run_at = None  # its next time from now
+        thread_id = (await _routine_threads(db, [routine.id], user.id)).get(routine.id)
+        if thread_id is None:
+            thread = AssistantThread(
+                owner_id=user.id,
+                title=routine_title(routine.name),
+                agent_id=employee.project_id,
+                routine_id=routine.id,
+            )
+            db.add(thread)
+            await db.flush()
+            thread_id = thread.id
+        mine.thread_id = thread_id
+    else:
+        mine.enabled = False
+    await db.flush()
+    out = _persons_routine(routine, mine, int(request.app.state.settings.employee_poll_seconds))
     await db.commit()
     return out

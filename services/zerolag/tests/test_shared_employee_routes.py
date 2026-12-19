@@ -294,7 +294,12 @@ async def test_person_cannot_read_owners_thread_or_runs(running):
         assert owner_view["routines"]
 
         view = (await rahul_c.get(f"/api/employees/{pid}")).json()
-        assert view["runs"] == [] and view["routines"] == []
+        assert view["runs"] == []
+        # The plan's routines in his own state: off, never run, no thread of the owner's.
+        assert [r["key"] for r in view["routines"]] == [r["key"] for r in owner_view["routines"]]
+        for r in view["routines"]:
+            assert r["enabled"] is False and r["thread_id"] is None
+            assert r["last_job_id"] is None and r["last_outcome"] is None
         assert view["chat_thread_id"] != employee.chat_thread_id
         for tid in (employee.chat_thread_id, routine_thread):
             assert (await rahul_c.get(f"/api/assistant/threads/{tid}")).status_code == 404

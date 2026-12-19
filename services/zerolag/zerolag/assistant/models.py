@@ -93,9 +93,12 @@ class AssistantThread(Base):
             unique=True,
             postgresql_where=text("helper_user_id IS NOT NULL AND archived_at IS NULL"),
         ),
+        # One thread per routine for each person running it (its owner, or someone it is
+        # shared with who turned it on).
         Index(
             "uq_assistant_threads_routine_id",
             "routine_id",
+            "owner_id",
             unique=True,
             postgresql_where=text("routine_id IS NOT NULL"),
         ),
