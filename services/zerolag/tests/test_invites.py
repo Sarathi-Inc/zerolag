@@ -112,3 +112,20 @@ async def test_add_remove_list(client, db):
     back = await add_invite(db, "new@x.io", boss)
     assert back.removed_at is None
     assert len(await list_invites(db)) == 1
+
+
+async def test_pending_org_invite_does_not_open_an_invite_only_signup(client, db):
+    """Ruling: an organisation invite is not a sign-up invite. On an invite-only Zerolag, an
+    email with a pending organisation invite is still refused."""
+    from zerolag.orgs import service
+
+    await _invite(db, "someone@x.io")  # invite-only now
+    assert (await _signup(client, "boss@x.io")).status_code == 403  # not allowed: no invite
+    # Make boss a real user elsewhere is impossible, so use an existing member to invite.
+    await _invite(db, "boss@x.io")
+    assert (await _signup(client, "boss@x.io")).status_code == 201
+    boss = await db.scalar(select(User).where(User.email == "boss@x.io"))
+    await service.invite(db, boss, "outsider@x.io", "member")
+    await db.commit()
+    r = await _signup(client, "outsider@x.io")
+    assert r.status_code == 403 and r.json()["detail"] == "Sign-up is by invitation only."

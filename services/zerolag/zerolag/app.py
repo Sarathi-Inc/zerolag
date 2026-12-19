@@ -49,6 +49,7 @@ from zerolag.memory.routes import router as memory_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
+from zerolag.orgs.routes import router as orgs_router
 from zerolag.outside import a2a as outside_a2a
 from zerolag.outside import account_mcp
 from zerolag.outside import mcp as outside_mcp
@@ -318,6 +319,7 @@ def create_app(
     app.include_router(personal_tokens_router)
     app.include_router(token_requests_router)
     app.include_router(memory_router)
+    app.include_router(orgs_router)
     app.include_router(skills_router)
     app.include_router(skills_agent_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns

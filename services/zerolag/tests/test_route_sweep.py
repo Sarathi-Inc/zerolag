@@ -491,6 +491,51 @@ async def _create_notice(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_org_invite(client: httpx.AsyncClient):
+    r = await client.post(
+        "/api/organisation/invites", json={"email": "invitee@example.com", "role": "member"}
+    )
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/organisation")).json()["invites"]
+        assert rid in [i["id"] for i in listed]
+
+    return rid, verify
+
+
+async def _org_member(client: httpx.AsyncClient):
+    rid = (await client.get("/api/auth/me")).json()["id"]
+
+    async def snapshot(c: httpx.AsyncClient) -> tuple[str, dict[str, str]]:
+        org = (await c.get("/api/organisation")).json()
+        return org["id"], {m["user_id"]: m["role"] for m in org["members"]}
+
+    before = await snapshot(client)  # captured per case, after any colleague has joined
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        # same organisation, same people, same roles: nobody was moved or removed
+        assert await snapshot(client_a) == before
+        assert before[1][rid] == "admin"
+
+    return rid, verify
+
+
+async def _org_department(client: httpx.AsyncClient):
+    deps = (await client.get("/api/organisation")).json()["departments"]
+    name = f"Sales {len(deps)}"  # each setup call needs a new name
+    r = await client.post("/api/organisation/departments", json={"name": name})
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        deps = (await client_a.get("/api/organisation")).json()["departments"]
+        assert (rid, name) in [(d["id"], d["name"]) for d in deps]
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -553,6 +598,10 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"start_url": "https://example.com/login"}}
     if path.endswith("/outside/keys") and method == "POST":
         return {"json": {"name": "B's key"}}
+    if path.startswith("/api/organisation/members/") and method == "PATCH":
+        return {"json": {"role": "member"}}
+    if path.startswith("/api/organisation/departments/") and path.endswith("/members"):
+        return {"json": {"user_ids": []}}
     if path.endswith("/can-ask") and method == "PUT":
         return {"json": {"member_ids": []}}
     if method == "PUT":
@@ -565,6 +614,14 @@ def _attempt(method: str, path: str) -> dict:
 # (method, path) -> async setup(client_of_user_A) -> (resource id, async verify(client_A))
 # verify asserts A's resource is intact after B's attempt.
 ISOLATION_CASES: dict[tuple[str, str], Callable] = {
+    ("DELETE", "/api/organisation/invites/{invite_id}"): _create_org_invite,
+    ("POST", "/api/organisation/invites/{invite_id}/accept"): _create_org_invite,
+    ("POST", "/api/organisation/invites/{invite_id}/decline"): _create_org_invite,
+    ("PATCH", "/api/organisation/members/{user_id}"): _org_member,
+    ("DELETE", "/api/organisation/members/{user_id}"): _org_member,
+    ("PATCH", "/api/organisation/departments/{department_id}"): _org_department,
+    ("DELETE", "/api/organisation/departments/{department_id}"): _org_department,
+    ("PUT", "/api/organisation/departments/{department_id}/members"): _org_department,
     ("DELETE", "/api/model-tokens/{id}"): _create_token,
     ("GET", "/api/projects/{project_id}"): _create_project,
     ("POST", "/api/projects/{project_id}/messages"): _create_project,
@@ -744,6 +801,91 @@ async def test_route_sweep_isolation(app, kdb):
             r = await b.request(method, url, **_attempt(method, path))
             assert r.status_code == 404, f"{method} {path} as B -> {r.status_code}"
             await verify(a)
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+# Organisation routes where a colleague (B, a member of A's organisation) doesn't get 404:
+# (status, reason). Only `/api/organisation…` routes may be here; anything else is a leak.
+ADMIN_ONLY = 403
+SAME_ORG_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("DELETE", "/api/organisation/invites/{invite_id}"): (
+        ADMIN_ONLY,
+        "withdrawing an invite of their own organisation is admin-only",
+    ),
+    ("PATCH", "/api/organisation/members/{user_id}"): (
+        ADMIN_ONLY,
+        "changing a colleague's role is admin-only",
+    ),
+    ("DELETE", "/api/organisation/members/{user_id}"): (
+        ADMIN_ONLY,
+        "removing a colleague is admin-only",
+    ),
+    ("PATCH", "/api/organisation/departments/{department_id}"): (
+        ADMIN_ONLY,
+        "renaming a department of their own organisation is admin-only",
+    ),
+    ("DELETE", "/api/organisation/departments/{department_id}"): (
+        ADMIN_ONLY,
+        "removing a department of their own organisation is admin-only",
+    ),
+    ("PUT", "/api/organisation/departments/{department_id}/members"): (
+        ADMIN_ONLY,
+        "setting a department's members is admin-only",
+    ),
+}
+
+
+async def _join_org(admin: httpx.AsyncClient, person: httpx.AsyncClient, email: str) -> None:
+    r = await admin.post("/api/organisation/invites", json={"email": email, "role": "member"})
+    assert r.status_code == 201, r.text
+    r = await person.post(f"/api/organisation/invites/{r.json()['id']}/accept", json={})
+    assert r.status_code == 200, r.text
+
+
+async def test_route_sweep_isolation_same_org(app, kdb):
+    """A colleague without a share reaches nothing: every parametrised route answers B, a
+    member of A's organisation, exactly as it answers a stranger (404), except the
+    organisation's own admin-only routes listed in SAME_ORG_ALLOWED."""
+    assert all(p.startswith("/api/organisation") for _, p in SAME_ORG_ALLOWED)
+    assert set(SAME_ORG_ALLOWED) <= set(ISOLATION_CASES)
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    try:
+        await _join_org(a, b, "b@example.com")
+        org_a = (await a.get("/api/organisation")).json()["id"]
+        assert (await b.get("/api/organisation")).json()["id"] == org_a
+        for (method, path), setup in ISOLATION_CASES.items():
+            rid, verify = await setup(a)
+            url = _PARAM.sub(rid, path)
+            r = await b.request(method, url, **_attempt(method, path))
+            want = SAME_ORG_ALLOWED.get((method, path), (404, ""))[0]
+            assert r.status_code == want, f"{method} {path} as a colleague -> {r.status_code}"
+            await verify(a)
+        # B is still A's colleague throughout: no route moved them out
+        assert (await b.get("/api/organisation")).json()["id"] == org_a
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_route_sweep_v1_colleague_token_cant_read_their_agent(app):
+    """B's personal token reaching all of B's agents doesn't reach a colleague's agent."""
+    from test_personal_tokens import _make
+
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    try:
+        await _join_org(a, b, "b@example.com")
+        project_id, _ = await _create_project(a)
+        b_id = (await b.get("/api/auth/me")).json()["id"]
+        _token, plaintext = await _make(app, b_id, all_agents=True)
+        headers = {"Authorization": f"Bearer {plaintext}"}
+        r = await b.get(f"/v1/agents/{project_id}", headers=headers)
+        assert r.status_code == 404, r.text
+        listed = (await b.get("/v1/agents", headers=headers)).json()
+        assert project_id not in str(listed)
     finally:
         await a.aclose()
         await b.aclose()

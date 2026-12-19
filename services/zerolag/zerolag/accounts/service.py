@@ -54,6 +54,9 @@ async def signup(db: AsyncSession, settings: Settings, email: str, password: str
     except IntegrityError as exc:
         await db.rollback()
         raise EmailTaken from exc
+    from zerolag.orgs.service import create_personal_org  # here: orgs imports this module
+
+    await create_personal_org(db, user)
     return user
 
 

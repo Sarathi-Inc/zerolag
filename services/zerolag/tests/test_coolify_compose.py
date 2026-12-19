@@ -22,10 +22,7 @@ def test_api_hosted_settings():
     assert env["ZEROLAG_COOKIE_SECURE"] == "true"
     assert env["ZEROLAG_PUBLIC_BASE_URL"] == "https://api.zerolag.sh"
     # A Coolify setting, so moving the Studio to another address needs no code change.
-    assert (
-        env["ZEROLAG_STUDIO_BASE_URL"]
-        == "${ZEROLAG_STUDIO_BASE_URL:-https://zerolag.sh}"
-    )
+    assert env["ZEROLAG_STUDIO_BASE_URL"] == "${ZEROLAG_STUDIO_BASE_URL:-https://zerolag.sh}"
     assert env["ZEROLAG_RUNTIME"] == "docker"
     assert env["ZEROLAG_DOCKER_NETWORK"] == "zerolag_agents"
     # Optional now: it only seeds the invite list; the Admin page is the source of truth.

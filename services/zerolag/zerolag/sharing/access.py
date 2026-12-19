@@ -15,8 +15,8 @@ from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
+from zerolag.orgs.access import can
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.models import ProjectCollaborator
 
 
 @dataclass(frozen=True)
@@ -38,19 +38,14 @@ async def agent_access(
     project = await db.scalar(
         select(Project).where(Project.id == project_id, Project.kind == "agent")
     )
-    if project is None:
+    # `can` decides; a colleague in the same organisation without a share is a stranger here.
+    if project is None or not await can(db, user, "use", "agent", project.owner_id, project.id):
         raise HTTPException(status_code=404, detail="Not found")
     if project.owner_id == user.id:
         return AgentAccess(OwnerScope(db, user.id), project, user, "owner", user)
-    shared = await db.scalar(
-        select(ProjectCollaborator).where(
-            ProjectCollaborator.project_id == project.id,
-            ProjectCollaborator.user_id == user.id,
-        )
-    )
-    # An AI employee is shared in helper mode: its owner-only routes (routines, pause, the
-    # owner's chat, outside access, approvals) stay keyed on the owner's id.
-    owner = await db.get(User, project.owner_id) if shared is not None else None
+    # A collaborator. An AI employee is shared in helper mode: its owner-only routes
+    # (routines, pause, the owner's chat, outside access, approvals) stay keyed on the owner's id.
+    owner = await db.get(User, project.owner_id)
     if owner is None or owner.disabled_at is not None:
         raise HTTPException(status_code=404, detail="Not found")
     return AgentAccess(OwnerScope(db, owner.id), project, user, "collaborator", owner)

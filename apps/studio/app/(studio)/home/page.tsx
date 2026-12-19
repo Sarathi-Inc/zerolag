@@ -11,6 +11,8 @@ import { NeedsYou } from "@/components/studio/home/needs-you";
 import { TeamLine } from "@/components/studio/home/team-line";
 import { WeekCard } from "@/components/studio/home/week-card";
 import { RecentActivity } from "@/components/studio/home/recent-activity";
+import { InviteNotices } from "@/components/studio/home/invite-notice";
+import { useSession } from "@/components/studio/session";
 
 const TODAY = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long" });
 
@@ -102,8 +104,10 @@ function HomeContent() {
     setAttempt((n) => n + 1);
   }
 
+  const user = useSession();
   return (
     <div className="mx-auto w-full max-w-[1160px] pt-6 pb-16 md:pt-12">
+      <InviteNotices invites={user.pending_invites ?? []} />
       {failed ? (
         <div className="flex flex-col items-start gap-4">
           <h1 className="text-[30px] font-bold tracking-[-0.04em] text-text">Home</h1>

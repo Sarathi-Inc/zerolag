@@ -5,6 +5,7 @@ from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 
 from zerolag.accounts import service
 from zerolag.accounts.admin import disabled_sentence, is_admin, is_founding_admin
@@ -12,11 +13,22 @@ from zerolag.accounts.deps import COOKIE, Db, current_user
 from zerolag.accounts.models import User
 from zerolag.http import require_json
 from zerolag.memory import store
+from zerolag.orgs import service as orgs
+from zerolag.orgs.models import Organisation, OrgMember
 from zerolag.proxy.limits import monthly_cap
 
 router = APIRouter(prefix="/api/auth")
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$")
+
+
+def valid_email(v: str) -> str:
+    """The normalised address, or ValueError (a 422 in a request body). Sign-up and
+    organisation invites check addresses the same way."""
+    v = service.normalize_email(v)
+    if len(v) > 254 or not _EMAIL_RE.match(v):
+        raise ValueError("invalid email address")
+    return v
 
 
 class Credentials(BaseModel):
@@ -26,10 +38,7 @@ class Credentials(BaseModel):
     @field_validator("email")
     @classmethod
     def _email(cls, v: str) -> str:
-        v = service.normalize_email(v)
-        if len(v) > 254 or not _EMAIL_RE.match(v):
-            raise ValueError("invalid email address")
-        return v
+        return valid_email(v)
 
 
 def _set_cookie(request: Request, response: Response, token: str) -> None:
@@ -88,12 +97,33 @@ async def logout(
     return response
 
 
-def _me(request: Request, user: User) -> dict:
+async def _me(request: Request, db: Db, user: User) -> dict:
     cap = user.daily_cap_usd
     if cap is None:
         cap = request.app.state.settings.default_daily_cap_usd
     settings = request.app.state.settings
     monthly = monthly_cap(user, settings)
+    mine = await db.scalar(select(OrgMember).where(OrgMember.user_id == user.id))
+    organisation = None
+    if mine is not None:
+        organisation = {
+            "id": mine.org_id,
+            "name": (await db.get(Organisation, mine.org_id)).name,
+            "role": mine.role,
+        }
+    pending = []
+    for inv in await orgs.pending_invites_for(db, user):
+        org = await db.get(Organisation, inv.org_id)
+        by = await db.get(User, inv.invited_by) if inv.invited_by else None
+        pending.append(
+            {
+                "id": inv.id,
+                "organisation_name": org.name,
+                "invited_by_email": by.email if by else None,
+                "role": inv.role,
+                "expires_at": inv.expires_at.isoformat(),
+            }
+        )
     return {
         "id": user.id,
         "email": user.email,
@@ -106,12 +136,14 @@ def _me(request: Request, user: User) -> dict:
         "memory_sensitive": user.memory_sensitive,
         # where outside code reaches the model gateway (Settings shows it and its snippets)
         "gateway_url": f"{settings.public_base_url.rstrip('/')}/gateway",
+        "organisation": organisation,
+        "pending_invites": pending,
     }
 
 
 @router.get("/me")
-async def me(request: Request, user: Annotated[User, Depends(current_user)]) -> dict:
-    return _me(request, user)
+async def me(request: Request, db: Db, user: Annotated[User, Depends(current_user)]) -> dict:
+    return await _me(request, db, user)
 
 
 @cache
@@ -145,6 +177,6 @@ async def change_me(
         user.memory_sensitive = body.memory_sensitive
     if body.memory_enabled is not None and body.memory_enabled != user.memory_enabled:
         await store.set_enabled(db, user.id, body.memory_enabled)
-    out = _me(request, user)
+    out = await _me(request, db, user)
     await db.commit()
     return out

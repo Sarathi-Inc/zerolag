@@ -333,6 +333,7 @@ class Stand:
 
 async def _owner(app: Any, case: HandoffCase) -> str:
     from zerolag.accounts.models import User
+    from zerolag.orgs.service import create_personal_org
 
     async with app.state.sessionmaker() as s:
         user = User(
@@ -341,6 +342,8 @@ async def _owner(app: Any, case: HandoffCase) -> str:
             daily_cap_usd=DAILY_CAP,
         )
         s.add(user)
+        await s.flush()
+        await create_personal_org(s, user)
         await s.commit()
         return user.id
 
