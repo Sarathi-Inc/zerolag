@@ -26,7 +26,8 @@ async def retrieve_passages(
     k: int | None = None,
 ) -> tuple[list[dict], bool]:
     """Cited passages {n, text, document, unit, page} for a query, and whether nothing
-    relevant was found. An empty scope refuses without touching the models."""
+    relevant was found. An empty scope refuses without touching the models. `owner_id`: the
+    account whose knowledge graph graph mode reads (the scope's agent's owner)."""
     if not agent_scope.document_ids:
         return [], True
     embedder, reranker = await jobs.models(app)

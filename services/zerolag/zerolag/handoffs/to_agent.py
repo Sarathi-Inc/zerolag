@@ -30,6 +30,7 @@ import httpx
 from sqlalchemy import func, select
 
 from zerolag.assistant import runtime as jobs
+from zerolag.builder.models import Project
 from zerolag.handoffs import chain, members
 from zerolag.handoffs.models import Handoff
 from zerolag.handoffs.to_employee import STOPPED, caller_seq
@@ -112,8 +113,14 @@ async def call(
     send_back_of: Handoff | None,
     what_to_fix: str | None,
 ) -> jobs.ToolOutcome:
-    """Record the hand-off, ask the deployed agent once, and return its answer."""
+    """Record the hand-off, ask the deployed agent once, and return its answer. Only the
+    person's own deployed agents: one runs on its owner's account and cost, so a shared lead's
+    run never calls its owner's (`members.in_run` doesn't offer them)."""
     app, settings = ctx.app, ctx.settings
+    async with app.state.sessionmaker() as db:
+        owner_id = await db.scalar(select(Project.owner_id).where(Project.id == member.project_id))
+    if owner_id != ctx.owner_id:
+        return jobs.ToolOutcome({"ok": False, "error": chain.NOT_READY.format(name=member.name)})
     given: dict[str, str] = {"request": request}
     earlier: str | None = None
     if send_back_of is not None and what_to_fix is not None:

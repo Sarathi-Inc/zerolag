@@ -8,7 +8,8 @@ or to a deployed chat or io agent (answered at once). Refusals are plain sentenc
 
 What comes back is another agent's reply: it reaches the model only as untrusted data
 (`assistant/tools.py` `wrap_result` sends every `ask_` tool through `jobs.wrap_untrusted`).
-A collaborator's helper thread gets no ask tools.
+A collaborator's helper thread gets no ask tools. In a person's run of a lead shared with them
+the members are the lead's (`members.in_run`), and they work as that person.
 """
 
 import logging
@@ -164,10 +165,10 @@ def _runner(project_id: str, offered_name: str):
             what_to_fix = fix
         async with ctx.app.state.sessionmaker() as db:
             caller = _caller(ctx)
-            listed = await members.members_for(db, ctx.owner_id, caller)
+            team_owner, listed = await members.in_run(db, ctx.owner_id, caller)
             member = next((m for m in listed if m.project_id == project_id), None)
             if member is None:
-                still = await members._member_of(db, ctx.owner_id, project_id)
+                still = await members._member_of(db, team_owner, project_id)
                 if caller is not None and still is not None:
                     return _refused(chain.NOT_ALLOWED.format(name=still.name))
                 return _refused(chain.NOT_READY.format(name=offered_name))
@@ -219,7 +220,7 @@ async def ask_tools(
         )
         if helper is not None:
             return [], ""
-        listed = await members.members_for(db, ctx.owner_id, _caller(ctx))
+        _team_owner, listed = await members.in_run(db, ctx.owner_id, _caller(ctx))
     # Named over every member, ready or not, so a member keeps its tool name whether or not
     # another of the same name is deployed (a lead's saved tests replay these names). Only
     # members that are ready now are offered; one paused after the offer still refuses at

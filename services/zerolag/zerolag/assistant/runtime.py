@@ -636,8 +636,10 @@ async def start_job(
 
     `agent_id` None: the job runs as the owner's Assistant. Otherwise it is an AI employee's
     project id: the employee must be the owner's, or shared with them for use (then the job
-    runs as them; a share withdrawn since they used it is SHARED_AWAY; outside tasks and
-    hand-offs stay the owner's), and the thread theirs and that employee's (a routine's or a
+    runs as them; a share withdrawn since they used it is SHARED_AWAY; outside tasks stay the
+    owner's), or, for a hand-off, a member on the Can ask list of a lead shared with them,
+    asked by their own job on that lead (`who.team_hand_off`), and the thread theirs and that
+    employee's (a routine's or a
     collaborator's helper thread also needs the employee active, not paused).
 
     Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
@@ -673,13 +675,22 @@ async def start_job(
             from zerolag.employees import who
 
             # The owner's own AI employee, or one shared with this person (`employees/who`).
+            # Someone else's hand-off job runs only as a member of a lead shared with them.
+            found = None
             try:
-                employee, access = await who.employee_for(db, owner_id, agent_id)
+                found, access = await who.employee_for(db, owner_id, agent_id)
             except who.SharedAway:
-                raise JobRefused(SHARED_AWAY) from None
+                if handoff_id is None:
+                    raise JobRefused(SHARED_AWAY) from None
             except LookupError:
-                raise JobRefused(NO_EMPLOYEE) from None
-            status = employee.status
+                if handoff_id is None:
+                    raise JobRefused(NO_EMPLOYEE) from None
+            if handoff_id is not None and (found is None or access != "owner"):
+                found = await who.team_hand_off(db, owner_id, agent_id, handoff_id)
+                access = "team"
+            if found is None:
+                raise JobRefused(NO_EMPLOYEE)
+            status = found.status
         thread = await db.scalar(
             select(AssistantThread).where(
                 AssistantThread.id == thread_id, AssistantThread.owner_id == owner_id
@@ -691,8 +702,12 @@ async def start_job(
             raise LookupError("a helper thread is a chat")
         if (handoff_id is not None) != thread.handoff or (thread.handoff and agent_id is None):
             raise LookupError("a hand-off's job runs on its own hand-off thread")
-        if access != "owner" and (outside or thread.handoff or thread.helper_user_id is not None):
-            # Outside tasks stay the owner's; shared hand-offs come with teams (plan 2a Task 5).
+        if access == "team" and (outside or not thread.handoff or thread.helper_user_id):
+            raise JobRefused(NO_EMPLOYEE)  # a team member works only on its hand-off thread
+        if access in ("use", "edit") and (
+            outside or thread.handoff or thread.helper_user_id is not None
+        ):
+            # Outside tasks stay the owner's; a shared lead's members are reached as "team".
             raise JobRefused(NO_EMPLOYEE)
         if thread.helper_user_id is not None and not await _still_shared(db, thread):
             # Checked under the per-owner lock `stop_helper_jobs` also takes: a send that

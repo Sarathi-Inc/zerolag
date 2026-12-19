@@ -37,8 +37,9 @@ register(replace(knowledge_local.TOOL, run=_not_wired, timeout_s=20))
 async def project_id_for(db: AsyncSession, owner_id: str, agent_id: str) -> str | None:
     """Deploy and preview tokens carry the AgentRuntime id (agt_...); resolve it to its
     project, checking the owner. Failing that, a project id counts if it is the owner's, or an
-    agent shared with them for use (a person's run of a shared AI employee: the agent's own
-    permissions and knowledge, through the agent)."""
+    agent they reach: shared with them for use, or a member of a lead shared with them (a
+    person's run of a shared AI employee: the agent's own permissions and knowledge, through
+    the agent)."""
     runtime = await db.scalar(
         select(AgentRuntime).where(AgentRuntime.id == agent_id, AgentRuntime.owner_id == owner_id)
     )
@@ -47,11 +48,9 @@ async def project_id_for(db: AsyncSession, owner_id: str, agent_id: str) -> str 
     project = await db.scalar(select(Project).where(Project.id == agent_id))
     if project is None:
         return None
-    if project.owner_id == owner_id:
-        return project.id
-    from zerolag.employees.who import shared_level
+    from zerolag.employees.who import reaches
 
-    return project.id if await shared_level(db, owner_id, project) is not None else None
+    return project.id if await reaches(db, owner_id, project) else None
 
 
 async def search(
@@ -66,12 +65,17 @@ async def search(
 ) -> dict:
     """`everything`: all of the owner's knowledge bases (the owner's Assistant), else the
     agent's own scope."""
+    account_id = owner_id  # whose knowledge graph graph-mode retrieval reads
     if everything:
         scope = await scope_for_owner(db, owner_id)
     else:
         project_id = await project_id_for(db, owner_id, agent_id)
         scope = await scope_for_agent(db, project_id) if project_id else Scope.of([])
-    passages, refused = await retrieve_passages(db, app, scope, query, owner_id=owner_id, k=k)
+        if project_id:
+            # The agent's own and attached knowledge is its owner's account, also in a
+            # person's run of a shared agent; nothing outside the agent's scope is read.
+            account_id = await db.scalar(select(Project.owner_id).where(Project.id == project_id))
+    passages, refused = await retrieve_passages(db, app, scope, query, owner_id=account_id, k=k)
     return {"passages": passages, "refused": refused, "note": NOTE}
 
 

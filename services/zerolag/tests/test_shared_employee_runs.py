@@ -324,10 +324,11 @@ async def test_agent_knowledge_readable_not_writable_for_user(app, kdb, monkeypa
     await search_as(rahul)
     await search_as(stranger)
     await search_as(priya)
-    # Rahul searches the agent's own documents (charged to him); a stranger reaches none
+    # Rahul searches the agent's own documents (its graph is Priya's account); a stranger
+    # reaches none
     assert seen == [
         (rahul, set()),
-        (rahul, {"d_own"}),
+        (priya, {"d_own"}),
         (stranger, set()),
         (priya, {"d_own"}),
     ]

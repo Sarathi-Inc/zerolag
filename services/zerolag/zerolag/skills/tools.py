@@ -101,7 +101,10 @@ def _schemas() -> dict[str, tuple[str, dict]]:
     }
 
 
-def _tools(allowed: set[str], find: Finder) -> list[jobs.JobTool]:
+def _tools(allowed: set[str], find: Finder, library_owner: str | None = None) -> list[jobs.JobTool]:
+    """`library_owner`: whose library the skills come from (None: the job's person). A skill
+    use is noted in the person's own preferences only when it is their library."""
+
     async def load(ctx: jobs.JobContext, data: dict, *, file: bool) -> jobs.ToolOutcome:
         name = data.get("name")
         if not isinstance(name, str) or name not in allowed:
@@ -112,10 +115,11 @@ def _tools(allowed: set[str], find: Finder) -> list[jobs.JobTool]:
             doc = await find(db, name)
             if doc is None:
                 return _say(NOT_AVAILABLE)
-            skill = await library.get(db, ctx.owner_id, name)
-            if skill is not None:
-                await library.touch(db, ctx.owner_id, skill.id)
-            await db.commit()
+            if library_owner in (None, ctx.owner_id):
+                skill = await library.get(db, ctx.owner_id, name)
+                if skill is not None:
+                    await library.touch(db, ctx.owner_id, skill.id)
+                await db.commit()
         if not file:
             files = sorted(doc.files)
             tail = (
@@ -157,10 +161,17 @@ async def pinned_refs(db, project_id: str, prd_version: int) -> list[dict]:
     return [r for r in refs or [] if isinstance(r, dict) and isinstance(r.get("name"), str)]
 
 
-async def for_agent(ctx: jobs.JobContext, refs: list[dict]) -> tuple[list[jobs.JobTool], str]:
+async def for_agent(
+    ctx: jobs.JobContext, refs: list[dict], *, owner_id: str | None = None
+) -> tuple[list[jobs.JobTool], str]:
     """The tools and prompt section for the skills a plan pins ((), "" when it pins none).
     A pin that can't be read now (deleted, no such version) is left out of the list and
-    answers "This skill isn't available." when asked for."""
+    answers "This skill isn't available." when asked for.
+
+    `owner_id`: the agent's owner, whose library the pins resolve in (default the job's
+    person). A person using a shared agent loads its pinned skills from the owner's library,
+    only those, and none of their own of the same name."""
+    library_owner = owner_id or ctx.owner_id
     pins = {r["name"]: r.get("version") for r in refs}
     if not pins:
         return [], ""
@@ -169,11 +180,11 @@ async def for_agent(ctx: jobs.JobContext, refs: list[dict]) -> tuple[list[jobs.J
         version = pins[name]
         if not isinstance(version, int) or isinstance(version, bool):
             return None  # a pin that isn't a version number can't be read
-        return await library.resolve(db, ctx.owner_id, name, version)
+        return await library.resolve(db, library_owner, name, version)
 
     async with ctx.app.state.sessionmaker() as db:
         docs = [d for n in pins if (d := await find(db, n)) is not None]
-    return _tools(set(pins), find), section(docs)
+    return _tools(set(pins), find, library_owner), section(docs)
 
 
 async def for_delegate(ctx: jobs.JobContext) -> tuple[list[jobs.JobTool], str]:

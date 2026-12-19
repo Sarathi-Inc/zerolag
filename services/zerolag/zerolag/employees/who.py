@@ -5,6 +5,10 @@ permissions, slots and cost. The plan, current version, app permissions, the age
 knowledge and its pinned skills are the agent's, kept by its owner. The owner is the person
 for their own AI employee; anyone else reaches it only through a use share (`orgs.access`).
 
+A shared lead brings its team: when a person runs a lead shared with them, the members on
+the lead's Can ask list (the lead owner's own) work for them too, as them, but only as hand-offs
+from a job of theirs on that lead (`team_hand_off`), never directly.
+
 Collaborators keep helper mode in Level 10 plan 2a (their helper threads are owned by the
 owner's account), so a collaborator without a share is not given a run of their own here."""
 
@@ -21,7 +25,7 @@ from zerolag.orgs.access import can, same_organisation, share_level
 
 SHARED_AWAY = "This AI employee isn't shared with you any more."
 
-Access = Literal["owner", "use", "edit"]
+Access = Literal["owner", "use", "edit", "team"]
 
 
 class SharedAway(LookupError):
@@ -89,15 +93,81 @@ async def _used_before(db: AsyncSession, person_id: str, project_id: str) -> boo
     return job is not None
 
 
+async def shared_lead_of(db: AsyncSession, person: User | str, member: Project) -> Project | None:
+    """A lead AI employee shared with `person` for use whose Can ask list names `member`, both
+    kept by the same owner; None when the member isn't in reach through any shared lead."""
+    from zerolag.handoffs.models import CanAsk
+
+    leads = await db.scalars(
+        select(Project)
+        .join(CanAsk, CanAsk.employee_project_id == Project.id)
+        .where(
+            CanAsk.member_project_id == member.id,
+            CanAsk.owner_id == member.owner_id,
+            Project.owner_id == member.owner_id,
+        )
+        .order_by(Project.id)
+    )
+    for lead in leads:
+        if await shared_level(db, person, lead) is not None:
+            return lead
+    return None
+
+
+async def reaches(db: AsyncSession, person: User | str, project: Project) -> bool:
+    """`person` owns the project, may use it through a share, or reaches it as a member of a
+    lead shared with them. Read access only: starting a member is `team_hand_off`'s."""
+    person_id = person if isinstance(person, str) else person.id
+    if project.owner_id == person_id:
+        return True
+    if await shared_level(db, person, project) is not None:
+        return True
+    return await shared_lead_of(db, person, project) is not None
+
+
+async def team_hand_off(
+    db: AsyncSession, person_id: str, member_id: str, handoff_id: str
+) -> Employee | None:
+    """The member AI employee when `handoff_id` is the person's own hand-off to it from a job
+    of theirs on a lead shared with them (whose Can ask list names it, both the same owner's);
+    None otherwise. The only way a person starts someone else's member."""
+    from zerolag.handoffs.models import CanAsk, Handoff
+
+    row = await db.get(Handoff, handoff_id)
+    if (
+        row is None
+        or row.owner_id != person_id
+        or row.callee_project_id != member_id
+        or row.callee_kind != "employee"
+    ):
+        return None
+    caller = await db.get(AssistantJob, row.caller_job_id)
+    if caller is None or caller.owner_id != person_id or caller.agent_id != row.caller_agent_id:
+        return None
+    lead = await db.get(Project, row.caller_agent_id)
+    employee = await db.scalar(select(Employee).where(Employee.project_id == member_id))
+    if lead is None or employee is None or lead.owner_id != employee.owner_id:
+        return None
+    listed = await db.scalar(
+        select(CanAsk.member_project_id).where(
+            CanAsk.employee_project_id == lead.id,
+            CanAsk.member_project_id == member_id,
+            CanAsk.owner_id == lead.owner_id,
+        )
+    )
+    if listed is None or await shared_level(db, person_id, lead) is None:
+        return None
+    return employee
+
+
 async def usable_projects(db: AsyncSession, person: User, ids: set[str]) -> list[Project]:
-    """Of these projects, the ones `person` owns (Delegate's included) or may use through a
-    share now: what their approvals, standing permissions and memories may name."""
+    """Of these projects, the ones `person` owns (Delegate's included), may use through a
+    share now, or reaches as a shared lead's member: what their approvals, standing
+    permissions and memories may name."""
     if not ids:
         return []
     rows = (await db.scalars(select(Project).where(Project.id.in_(ids)))).all()
-    return [
-        p for p in rows if p.owner_id == person.id or await shared_level(db, person, p) is not None
-    ]
+    return [p for p in rows if await reaches(db, person, p)]
 
 
 async def may_use(db: AsyncSession, person: User, project_id: str) -> Project | None:
