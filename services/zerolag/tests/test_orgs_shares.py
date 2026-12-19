@@ -234,3 +234,31 @@ async def test_owner_deleted_cascades_shares(db):
     await db.delete(priya)
     await db.flush()
     assert await db.scalar(select(Share.id)) is None
+
+
+async def test_admin_removing_a_member_drops_their_shared_access_at_once(db):
+    priya = await _user(db, "priya@x.io")
+    rahul = await _colleague(db, priya, "rahul@x.io")
+    sales = await service.create_department(db, priya, "Sales")
+    await service.set_department_members(db, priya, sales.id, [rahul.id])
+    p = await _agent(db, priya)
+    await shares.share(db, priya, "agent", p.id, "organisation", await _everyone(db, priya))
+    await shares.share(db, priya, "agent", p.id, "department", sales.id)
+    assert await _allowed(db, rahul, p) == {"use"}
+    await service.remove_member(db, priya, rahul.id)  # Priya is the admin
+    assert await _allowed(db, rahul, p) == set()
+    assert await visible_ids(db, rahul, "agent") == {}
+
+
+async def test_department_share_needs_the_department_in_the_viewers_own_org(db):
+    """Defence in depth: a department row left behind for someone now in another
+    organisation (never written by the service) reaches nothing."""
+    priya = await _user(db, "priya@x.io")
+    sales = await service.create_department(db, priya, "Sales")
+    p = await _agent(db, priya)
+    await shares.share(db, priya, "agent", p.id, "department", sales.id)
+    outsider = await _user(db, "outsider@x.io")  # their own organisation
+    db.add(DepartmentMember(department_id=sales.id, user_id=outsider.id))
+    await db.flush()
+    assert await _allowed(db, outsider, p) == set()
+    assert await visible_ids(db, outsider, "agent") == {}

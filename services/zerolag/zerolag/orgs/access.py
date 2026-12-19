@@ -42,6 +42,8 @@ def _reaching(user: User, kind: str):
             DepartmentMember.user_id == user.id,
             Department.id == DepartmentMember.department_id,
             Department.org_id == owner_org,
+            # Defence in depth: the department is in the person's own organisation too.
+            Department.org_id == mine,
         )
         .correlate(Share)
     )

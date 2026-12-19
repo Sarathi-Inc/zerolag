@@ -94,11 +94,9 @@ def outside_messages(input: str, data: dict | None, key_name: str) -> list[dict]
 
 async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     async with ctx.app.state.sessionmaker() as db:
-        employee = await db.scalar(
-            select(Employee).where(
-                Employee.project_id == ctx.agent_id, Employee.owner_id == ctx.owner_id
-            )
-        )
+        # By project: the job may be a person's run of an employee shared with them (its
+        # access was checked when `start_job` created it; work already running finishes).
+        employee = await db.scalar(select(Employee).where(Employee.project_id == ctx.agent_id))
         if employee is None:
             raise LookupError("no such employee")
         plan = await load_plan(db, employee.project_id, employee.prd_version)

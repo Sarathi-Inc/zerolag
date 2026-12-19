@@ -68,6 +68,8 @@ HELPER_BUSY = "Collaborators already have 2 test conversations running. Try agai
 HELPER_WAITING_FULL = "Collaborators have 5 test conversations waiting. Try again later."
 NOT_SHARED = "That wasn't found."  # a helper thread whose collaborator was just removed
 NO_EMPLOYEE = "That AI employee isn't available."
+# A person whose use share of an AI employee was withdrawn (`employees/who.SHARED_AWAY`).
+SHARED_AWAY = "This AI employee isn't shared with you any more."
 EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
 NOT_SET_UP = "Delegate isn't available on this Zerolag."
@@ -633,8 +635,10 @@ async def start_job(
     per-owner lock as the job count. Raises JobRefused.
 
     `agent_id` None: the job runs as the owner's Assistant. Otherwise it is an AI employee's
-    project id: the employee must be the owner's, and the thread that employee's (a routine's
-    or a collaborator's helper thread also needs the employee active, not paused).
+    project id: the employee must be the owner's, or shared with them for use (then the job
+    runs as them; a share withdrawn since they used it is SHARED_AWAY; outside tasks and
+    hand-offs stay the owner's), and the thread theirs and that employee's (a routine's or a
+    collaborator's helper thread also needs the employee active, not paused).
 
     Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
     routines waiting overnight on cards never lock out the person. Waiting jobs have their
@@ -664,16 +668,18 @@ async def start_job(
         # Counted under a per-owner lock, so two requests can't both take the third slot.
         count = await _owner_counts(db, owner_id)
         status = None
+        access = "owner"
         if agent_id is not None:
-            from zerolag.employees.models import Employee
+            from zerolag.employees import who
 
-            status = await db.scalar(
-                select(Employee.status).where(
-                    Employee.project_id == agent_id, Employee.owner_id == owner_id
-                )
-            )
-            if status is None:
-                raise JobRefused(NO_EMPLOYEE)
+            # The owner's own AI employee, or one shared with this person (`employees/who`).
+            try:
+                employee, access = await who.employee_for(db, owner_id, agent_id)
+            except who.SharedAway:
+                raise JobRefused(SHARED_AWAY) from None
+            except LookupError:
+                raise JobRefused(NO_EMPLOYEE) from None
+            status = employee.status
         thread = await db.scalar(
             select(AssistantThread).where(
                 AssistantThread.id == thread_id, AssistantThread.owner_id == owner_id
@@ -685,6 +691,9 @@ async def start_job(
             raise LookupError("a helper thread is a chat")
         if (handoff_id is not None) != thread.handoff or (thread.handoff and agent_id is None):
             raise LookupError("a hand-off's job runs on its own hand-off thread")
+        if access != "owner" and (outside or thread.handoff or thread.helper_user_id is not None):
+            # Outside tasks stay the owner's; shared hand-offs come with teams (plan 2a Task 5).
+            raise JobRefused(NO_EMPLOYEE)
         if thread.helper_user_id is not None and not await _still_shared(db, thread):
             # Checked under the per-owner lock `stop_helper_jobs` also takes: a send that
             # passed the route's check just before the collaborator was removed starts nothing.
