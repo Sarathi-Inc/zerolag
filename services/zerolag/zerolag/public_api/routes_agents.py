@@ -154,9 +154,18 @@ async def list_versions_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     }
 
 
+WRITING_TESTS = (
+    "Zerolag is writing and checking this agent's own tests in the background, after its plan "
+    "was approved. It is model spend (about $1 to $2 for an AI employee). Wait for it to end "
+    "before you start the next build."
+)
+
+
 @call("GET", "/v1/agents/{project_id}/tests", "list_tests", "read")
 async def list_tests(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    """The agent's saved tests and how the latest test run went."""
+    """The agent's saved tests, how the latest test run went, and `running`: what holds the
+    agent's one run slot (`kind` `test_run`, `version_check`, `improvement` or `writing_tests`,
+    Zerolag's own test writer after a plan approval, with `about`), or null."""
     return await list_tests_view(ctx, project_id)
 
 
@@ -176,6 +185,8 @@ async def list_tests_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     # a test run, a version check, an improvement or Zerolag writing the agent's tests.
     held = await runs.holder(ctx.db, project_id)
     running = None if held is None else {**held, "status": "running"}
+    if running is not None and running["kind"] == "writing_tests":
+        running["about"] = WRITING_TESTS
     try:
         run = await version_routes.get_latest_run(access, ctx.request)
     except HTTPException:  # no run yet

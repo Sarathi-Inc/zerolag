@@ -136,6 +136,7 @@ async def test_list_tests(app, client):
 async def test_tests_show_what_holds_the_run_slot(app, client):
     """While the build's tests are written there is no run row yet, but a new run waits: the
     tests view says what is going, and the refusal says a test run is already going."""
+    from zerolag.public_api import routes_agents
     from zerolag.versions import runs
 
     oid, pid, h = await _setup(app, permissions=["read", "build"])
@@ -152,7 +153,12 @@ async def test_tests_show_what_holds_the_run_slot(app, client):
     try:
         body = (await client.get(url, headers=h)).json()
         assert body["latest_run"] is None
-        assert body["running"] == {"kind": "writing_tests", "status": "running"}
+        assert body["running"] == {
+            "kind": "writing_tests",
+            "status": "running",
+            "about": routes_agents.WRITING_TESTS,
+        }
+        assert "$1 to $2" in body["running"]["about"]
         r = await client.post(f"{url}/runs", headers=h, json={})
         assert (r.status_code, r.json()["detail"]) == (409, runs.WRITING)
         assert runs.WRITING.startswith("A test run is already going for this agent")
