@@ -136,8 +136,8 @@ def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
         "createdAt": _iso(item.created_at),
         "updatedAt": _iso(item.updated_at),
     }
-    if item.source == "user":
-        out |= {"note": USER_NOTE, "step": content.get("step")}
+    if item.source == "user":  # the run is theirs: never named to the owner
+        out |= {"runId": None, "note": USER_NOTE, "step": content.get("step")}
     return out
 
 

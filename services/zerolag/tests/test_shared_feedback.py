@@ -33,7 +33,7 @@ ANSWER = "Your bank says the account is overdrawn."
 FETCH = ("app_run", {"app": "gmail", "action": "FETCH_EMAILS"}, {"ok": True, "result": MAIL_BODY})
 SEND_FAILED = (
     "app_run",
-    {"app": "gmail", "action": "SEND_EMAIL", "args": {"body": MAIL_BODY}},
+    {"app": "gmail", "action": "SEND_EMAIL", "args": {"to": "boss@bank.test", "body": MAIL_BODY}},
     {"ok": False, "error": f"Gmail refused: {MAIL_BODY}"},
 )
 FINAL = ("final_answer", {"text": ANSWER}, {"ok": True})
@@ -138,7 +138,9 @@ async def _items(app, pid) -> list[FeedbackItem]:
 
 
 def _private_bits() -> list[str]:
-    return [MAIL_BODY, "4417", QUESTION, "Northwind", ANSWER, "SEND_EMAIL"]
+    """Argument and result values, the request, the chat and the answer: never kept. (The app
+    and action names are not private: the step keeps them.)"""
+    return [MAIL_BODY, "4417", "boss@bank.test", QUESTION, "Northwind", ANSWER]
 
 
 # --- the rating -------------------------------------------------------------------------------
@@ -151,7 +153,7 @@ async def test_user_rating_stores_no_private_data(app):
     job_id = await _job(app, rahul, pid)
     r = await _rate(rahul_c, pid, job_id)
     assert r.status_code == 201, r.text
-    assert set(r.json()["step"]) == {"tool", "status", "error"}
+    assert set(r.json()["step"]) == {"tool", "app", "action", "status", "error"}
     await sorter.wait_idle()
     (item,) = await _items(app, pid)
     assert (item.source, item.rater_id, item.owner_id) == ("user", rahul, priya)
@@ -160,8 +162,10 @@ async def test_user_rating_stores_no_private_data(app):
     assert set(content) == {"correction", "step"}
     assert content["correction"] == "It missed the amount."
     step = content["step"]
-    assert set(step) == {"tool", "status", "error"}
-    assert (step["tool"], step["status"]) == ("app_run", "failed")  # the first failed step
+    assert set(step) == {"tool", "app", "action", "status", "error"}
+    # the first failed step, by its names only
+    assert (step["tool"], step["app"], step["action"]) == ("app_run", "gmail", "SEND_EMAIL")
+    assert step["status"] == "failed"
     assert item.draft_ciphertext is None and item.case_id is None
     # Nothing private anywhere in the row, sealed or not.
     row = {c.name: getattr(item, c.name) for c in FeedbackItem.__table__.columns}
@@ -186,7 +190,13 @@ async def test_user_rating_without_a_failed_step_keeps_the_last(app):
     job_id = await _job(app, rahul, pid, steps=(FETCH, FINAL))
     r = await _rate(rahul_c, pid, job_id, rating="up")
     assert r.status_code == 201, r.text
-    assert r.json()["step"] == {"tool": "app_run", "status": "done", "error": None}
+    assert r.json()["step"] == {
+        "tool": "app_run",
+        "app": "gmail",
+        "action": "FETCH_EMAILS",
+        "status": "done",
+        "error": None,
+    }
     bookkeeping_only = await _job(app, rahul, pid, steps=(FINAL,))
     r = await _rate(rahul_c, pid, bookkeeping_only, rating="up")
     assert r.status_code == 201, r.text
@@ -230,7 +240,9 @@ async def test_owner_sees_user_feedback_with_note_fields(app):
     assert shown["input"] is None and shown["output"] is None and shown["history"] == []
     assert shown["hasUser"] is False and shown["draft"] is None
     text = json.dumps(r.json())
-    for bit in [*_private_bits(), "rahul", rahul]:
+    assert shown["runId"] is None  # the run is Rahul's: never named to the owner
+    assert (shown["step"]["app"], shown["step"]["action"]) == ("gmail", "SEND_EMAIL")
+    for bit in [*_private_bits(), "rahul", rahul, job_id]:
         assert bit not in text, bit
 
 
@@ -372,3 +384,31 @@ async def test_shadow_replays_only_the_owners_jobs(app, monkeypatch):
     assert his not in (w.state.get("skipped") or [])
     assert len(w.state["shadow"]) == 1
     await c.aclose()
+
+
+async def test_rerating_a_run_sorts_it_once(app):
+    """Each thumbs-down on the same run would cost the owner a sort: a user's item is sorted
+    the first time only; later ratings update it without sorting again."""
+    judge = Judge({"label": "preference", "reason": "Taste."})
+    app.state.assistant_model_caller = judge
+    (_pc, _priya), (rahul_c, rahul), _sam, employee = await _setup(app)
+    pid = employee.project_id
+    job_id = await _job(app, rahul, pid)
+    for comment in ("First.", "First.", "Changed my mind.", "Changed my mind."):
+        r = await _rate(rahul_c, pid, job_id, correction=comment)
+        assert r.status_code == 201, r.text
+        await sorter.wait_idle()
+    assert len(judge.calls) == 1
+    (item,) = await _items(app, pid)
+    assert store.content_of(item, app.state.settings)["correction"] == "Changed my mind."
+    assert item.label == "preference"
+
+
+async def test_a_null_error_is_not_a_failed_step(app):
+    (_pc, _priya), (rahul_c, rahul), _sam, employee = await _setup(app)
+    pid = employee.project_id
+    fine = ("app_run", {"app": "gmail", "action": "FETCH_EMAILS"}, {"ok": True, "error": None})
+    job_id = await _job(app, rahul, pid, steps=(fine, FETCH, FINAL))
+    r = await _rate(rahul_c, pid, job_id, rating="up")
+    assert r.status_code == 201, r.text
+    assert r.json()["step"]["status"] == "done"

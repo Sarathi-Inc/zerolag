@@ -495,11 +495,14 @@ async def rate_shared_run(
             )
             db.add(item)
             resort = body.rating == "down"
-        else:  # a second rating on the same run replaces the first
+        else:
+            # A second rating on the same run replaces the first, and is sorted only if it
+            # never was (a first thumbs-up): each sort is the owner's cost, so re-rating a
+            # run never sorts it again.
+            never_sorted = item.rating == "up" and item.label == "unlabelled"
             item.rating, item.content_ciphertext = body.rating, sealed
             item.origin = body.origin
-            store.reset_unsorted(item)
-            resort = body.rating == "down"
+            resort = body.rating == "down" and never_sorted
         await db.flush()
         await db.refresh(item)
         out, item_id = store.raters_item_json(item, settings), item.id

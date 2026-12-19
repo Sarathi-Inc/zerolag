@@ -4,11 +4,18 @@ The owner's own job (`read_job`): what it was asked, the chat before it, its ans
 app results recorded for replay. Someone else's job on a shared AI employee (`failing_step`):
 only which step went wrong, never what it was asked, answered or read."""
 
+import re
 from typing import Any
 
 from sqlalchemy import select
 
-from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantStep, AssistantThread
+from zerolag.assistant.models import (
+    AssistantJob,
+    AssistantMessage,
+    AssistantStep,
+    AssistantThread,
+    on_helper_thread,
+)
 from zerolag.assistant.runtime import unseal
 from zerolag.employees.cases import BOOKKEEPING, MAX_INPUT_CHARS, MAX_ROUTINE_CHARS, record_steps
 from zerolag.employees.models import EmployeeRoutine
@@ -18,6 +25,8 @@ FINISHED_ONLY = "Rate a finished answer."
 # carry the person's data.
 STEP_FAILED = "This step didn't work."
 STEP_UNFINISHED = "This step never finished."
+# An app or action name as a step names it (never its arguments or results).
+_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 HISTORY_MAX = 10
 ROUTINE_FALLBACK = "Routine"  # a routine dropped from the plan since the run
 
@@ -60,13 +69,17 @@ def conversation(turns: list[dict]) -> list[dict]:
     return out
 
 
-async def _finished_job(db: Any, project_id: str, person_id: str, job_id: str) -> Any:
-    """The person's job on this employee, or None; NotFinished unless it is done."""
+async def _finished_job(
+    db: Any, project_id: str, person_id: str, job_id: str, helper_ok: bool = True
+) -> Any:
+    """The person's job on this employee, or None (a helper thread's too unless `helper_ok`);
+    NotFinished unless it is done."""
     job = await db.scalar(
         select(AssistantJob).where(
             AssistantJob.id == job_id,
             AssistantJob.agent_id == project_id,
             AssistantJob.owner_id == person_id,
+            *(() if helper_ok else (~on_helper_thread(),)),
         )
     )
     if job is not None and job.status != "done":
@@ -138,19 +151,26 @@ async def read_job(app: Any, project_id: str, person_id: str, job_id: str) -> di
 def _failed(status: str, body: dict) -> bool:
     result = body.get("result")
     return status == "unknown" or (
-        isinstance(result, dict) and (result.get("ok") is False or "error" in result)
+        isinstance(result, dict) and (result.get("ok") is False or bool(result.get("error")))
     )
+
+
+def _named(data: Any, key: str) -> str | None:
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if isinstance(value, str) and _NAME.fullmatch(value) else None
 
 
 async def failing_step(app: Any, project_id: str, person_id: str, job_id: str) -> dict | None:
     """What may be kept of `person_id`'s own finished job on someone else's shared AI employee:
-    `{"step": {tool, status, error} | None}`, the first tool step that failed, else the last
-    one (bookkeeping left out). Its `error` is one of Zerolag's sentences, never the app's.
+    `{"step": {tool, app, action, status, error} | None}`, the first tool step that failed,
+    else the last one (bookkeeping left out). `app` and `action` are the names an app call
+    gave (None otherwise), never its arguments; `error` is one of Zerolag's sentences, never
+    the app's. Helper-thread jobs are left out.
     None when it isn't the person's job on this employee; raises like `read_job`. Results are
     opened only to tell whether a step failed, and nothing of them is returned."""
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
-        job = await _finished_job(db, project_id, person_id, job_id)
+        job = await _finished_job(db, project_id, person_id, job_id, helper_ok=False)
         if job is None:
             return None
         rows = await db.scalars(
@@ -163,8 +183,14 @@ async def failing_step(app: Any, project_id: str, person_id: str, job_id: str) -
             if row.name in BOOKKEEPING or not 1 <= len(row.name) <= 64:
                 continue
             body = unseal(row.body_json, settings) if row.body_json else None
-            if _failed(row.status, body if isinstance(body, dict) else {}):
+            body = body if isinstance(body, dict) else {}
+            names = {
+                "tool": row.name,
+                "app": _named(body.get("input"), "app"),
+                "action": _named(body.get("input"), "action"),
+            }
+            if _failed(row.status, body):
                 error = STEP_UNFINISHED if row.status == "unknown" else STEP_FAILED
-                return {"step": {"tool": row.name, "status": "failed", "error": error}}
-            last = {"tool": row.name, "status": row.status, "error": None}
+                return {"step": {**names, "status": "failed", "error": error}}
+            last = {**names, "status": row.status, "error": None}
     return {"step": last}
