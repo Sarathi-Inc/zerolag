@@ -19,6 +19,7 @@ from zerolag.public_api import views
 from zerolag.public_api.core import Ctx, agent, call
 from zerolag.versions import cases as saved
 from zerolag.versions import routes as version_routes
+from zerolag.versions import runs
 from zerolag.versions.models import CaseRun
 
 KINDS = ("chat", "io", "task")
@@ -62,6 +63,7 @@ async def _agent_rows(ctx: Ctx, projects: list[Any]) -> list[dict[str, Any]]:
 
 @call("GET", "/v1/agents", "list_agents", "read")
 async def list_agents(ctx: Ctx) -> dict[str, Any]:
+    """The agents and AI employees this token reaches."""
     return await list_agents_view(ctx)
 
 
@@ -72,6 +74,7 @@ async def list_agents_view(ctx: Ctx) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}", "get_agent", "read")
 async def get_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """One agent: its status, deployment, build and team."""
     return await get_agent_view(ctx, project_id)
 
 
@@ -96,6 +99,7 @@ async def get_agent_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/plan", "get_plan", "read")
 async def get_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's latest plan and whether it is approved."""
     return await get_plan_view(ctx, project_id)
 
 
@@ -126,6 +130,7 @@ async def _within_reach(ctx: Ctx, plan: dict[str, Any]) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/versions", "list_versions", "read")
 async def list_versions(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's versions and which one is live."""
     return await list_versions_view(ctx, project_id)
 
 
@@ -151,6 +156,7 @@ async def list_versions_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/tests", "list_tests", "read")
 async def list_tests(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's saved tests and how the latest test run went."""
     return await list_tests_view(ctx, project_id)
 
 
@@ -166,14 +172,19 @@ async def list_tests_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
         }
         for c in listed["cases"]
     ]
+    # What holds the agent's one run slot right now (a new test run waits for it to end):
+    # a test run, a version check, an improvement or Zerolag writing the agent's tests.
+    held = await runs.holder(ctx.db, project_id)
+    running = None if held is None else {**held, "status": "running"}
     try:
         run = await version_routes.get_latest_run(access, ctx.request)
     except HTTPException:  # no run yet
-        return {"cases": cases, "latest_run": None}
+        return {"cases": cases, "latest_run": None, "running": running}
     row = await ctx.db.get(CaseRun, run["id"])
     finished = run["status"] == "done"  # a running or errored run has no honest tally
     return {
         "cases": cases,
+        "running": running,
         "latest_run": {
             "id": run["id"],
             "status": run["status"],
@@ -186,6 +197,7 @@ async def list_tests_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 @call("GET", "/v1/agents/{project_id}/feedback", "list_feedback", "read")
 async def list_feedback(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's feedback inbox, newest first, a page at a time."""
     return await list_feedback_view(ctx, project_id, cursor=ctx.request.query_params.get("cursor"))
 
 
@@ -215,6 +227,7 @@ async def list_feedback_view(
 
 @call("GET", "/v1/agents/{project_id}/improvements/latest", "get_improvement", "read")
 async def get_improvement(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's latest improvement and its results."""
     return await get_improvement_view(ctx, project_id)
 
 
@@ -226,13 +239,16 @@ async def get_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     return {
         "id": latest["id"],
         "status": latest["status"],
-        "summary": latest["sentence"],
+        "summary": views.untrusted(latest["sentence"]),  # the improver's model wrote it
+        # why a failed improvement stopped: Zerolag's own plain sentence, never a secret
+        "error": latest["error"],
         "at": latest["createdAt"],
     }
 
 
 @call("GET", "/v1/agents/{project_id}/autonomy", "get_autonomy", "read")
 async def get_autonomy(ctx: Ctx, project_id: str) -> dict[str, Any]:
+    """The agent's autonomy mode and what it has earned."""
     return await get_autonomy_view(ctx, project_id)
 
 
@@ -242,6 +258,7 @@ async def get_autonomy_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     view = await autonomy_routes._view(ctx.request, access.scope, project, plan)
     watch = view["watch"]
     return {
+        "mode": view["mode"],  # earned, suggest or off: what `PUT …/autonomy` takes
         # Earned autonomy reaches Automatic; Suggest and Off never act by themselves
         "level": "automatic"
         if view["mode"] == "earned" and view["standing"] == "automatic"

@@ -14,14 +14,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 const DAYS = 30;
 
 const SOURCES: { source: UsageSource; label: string; hint: string }[] = [
-  { source: "builder", label: "Building agents", hint: "Planning and building with Zerolag" },
-  { source: "test", label: "Test sessions", hint: "Your agents in Try and their build checks" },
+  { source: "builder", label: "Building agents", hint: "Planning, building and improving with Zerolag" },
+  { source: "test", label: "Test sessions", hint: "Your agents in Try, their build checks and saved tests" },
   { source: "deployed", label: "Deployed agents", hint: "Calls to your live agents" },
   { source: "api", label: "Your API tokens", hint: "Your own code, through the gateway" },
   { source: "tools", label: "Tools", hint: "Web search, page reads and other built-in tools" },
   { source: "knowledge", label: "Knowledge (adding documents)", hint: "Reading and indexing the documents you upload" },
   { source: "assistant", label: "Delegate", hint: "Tasks you handed to Delegate" },
   { source: "employees", label: "AI employees", hint: "Routine runs and chats with your AI employees" },
+  { source: "other", label: "Other", hint: "Memory upkeep and other background work" },
 ];
 
 const calls = (n: number) => `${n.toLocaleString("en-US")} call${n === 1 ? "" : "s"}`;

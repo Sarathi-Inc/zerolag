@@ -48,7 +48,11 @@ SOURCES = {
     "assistant": "assistant",  # the Assistant's jobs (and its browser jobs)
     "assistant_outside": "assistant",  # its outside tasks (a personal token's)
     "employee": "employees",  # AI employees' routine runs and chats
+    "judge": "test",  # judging saved tests' answers and sorting feedback
+    "improver": "builder",  # the improver's and autonomy's rewrites: building agents
 }
+# Memory upkeep, and any purpose this table doesn't know yet: counted, never a crash
+OTHER_SOURCE = "other"
 TOOLS = "tools"
 BUILDING = "Building agents"
 OTHER = "Other API use"
@@ -132,7 +136,7 @@ async def usage_summary(
         args = (cost, r.calls, int(r.inp), int(r.out))
         per_day[r.day.date()].add(*args)
         per_model[r.model_id].add(*args)
-        per_source[SOURCES[r.purpose]].add(*args)
+        per_source[SOURCES.get(r.purpose, OTHER_SOURCE)].add(*args)
         if r.project_id is not None:
             key = (r.project_id, r.title)
         elif r.purpose == "builder":

@@ -19,6 +19,7 @@ from zerolag.public_api.core import ANY, Ctx, call
 
 @call("GET", "/v1/me", "whoami", ANY)
 async def me(ctx: Ctx) -> dict[str, Any]:
+    """This token: its permissions, reach, cap, expiry and confirmations."""
     return await me_view(ctx)
 
 
@@ -53,5 +54,6 @@ async def me_view(ctx: Ctx) -> dict[str, Any]:
 
 @call("GET", "/v1/capabilities", "capabilities", ANY)
 async def get_capabilities(ctx: Ctx) -> dict[str, Any]:
+    """What Zerolag can build today, and what it can't yet."""
     state = ctx.request.app.state
     return capabilities(state.catalog, state.provider_keys).model_dump()

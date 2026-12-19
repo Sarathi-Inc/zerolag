@@ -78,12 +78,12 @@ def test_added_actions_that_act_are_named_once():
             {"app": "google_calendar", "actions": ["GOOGLECALENDAR_DELETE_EVENT"]},
         ]
     )
-    assert risky_additions(None, latest) == ["sends with Gmail", "deletes with Google Calendar"]
+    assert risky_additions(None, latest) == ["sending with Gmail", "deleting with Google Calendar"]
     # what the approved plan already had isn't added
     previous = _plan([{"app": "gmail", "actions": ["GMAIL_SEND_EMAIL", "GMAIL_REPLY"]}])
-    assert risky_additions(previous, latest) == ["deletes with Google Calendar"]
+    assert risky_additions(previous, latest) == ["deleting with Google Calendar"]
     # an unknown name counts as a write
-    assert risky_additions(None, _plan([{"app": "x", "actions": ["X_FROB"]}])) == ["writes with X"]
+    assert risky_additions(None, _plan([{"app": "x", "actions": ["X_FROB"]}])) == ["writing with X"]
 
 
 def test_all_actions_counts_as_risky():
@@ -97,9 +97,9 @@ def test_all_actions_counts_as_risky():
 
 
 def test_app_tools_are_risky():
-    assert risky_additions(None, _plan(tools=["app_run", "apps_list"])) == ["uses connected apps"]
+    assert risky_additions(None, _plan(tools=["app_run", "apps_list"])) == ["connected apps"]
     assert risky_additions(None, _plan(tools=["app_propose", "browser_task"])) == [
-        "uses connected apps",
+        "connected apps",
         "the browser",
     ]
     assert risky_additions(_plan(tools=["app_run"]), _plan(tools=["app_run"])) == []
@@ -149,6 +149,34 @@ async def test_a_safe_plan_approves_at_once_and_builds(app, client):
     # approving again is the Studio's refusal, as a plain sentence
     r = await client.post(_url(pid), headers=_auth(plain))
     assert r.status_code == 409 and isinstance(r.json()["detail"], str)
+
+
+def test_every_phrase_reads_after_adds():
+    """The request summary is "adds <phrases>": every kind of phrase is a noun phrase."""
+    latest = _plan([{"app": "gmail", "actions": ["GMAIL_SEND_EMAIL"]}, {"app": "slack",
+                    "actions": None}], tools=["app_run", "browser_task"])  # fmt: skip
+    latest["skills"] = [{"name": "research-brief", "version": 1}]
+    phrases = risky_additions(None, latest)
+    assert phrases == [
+        "sending with Gmail",
+        "all Slack actions",
+        "connected apps",
+        "the browser",
+        'the skill "research-brief"',
+    ]
+    verbs = ("adds", "uses", "sends", "writes", "deletes", "pays")
+    assert not [p for p in phrases if p.split()[0] in verbs]
+
+
+async def test_a_plan_adding_a_skill_reads_plainly(app, client):
+    _c, _oid, pid, plain = await _world(
+        app, skills=[{"name": "research-brief", "version": 1}], changed=["skills"]
+    )
+    r = await client.post(_url(pid), headers=_auth(plain))
+    assert r.status_code == 202, r.text
+    assert r.json()["request"]["summary"] == (
+        'Approve plan version 1 of Refund helper: adds the skill "research-brief"'
+    )
 
 
 async def test_a_plan_adding_the_browser_becomes_a_request(app, client):
@@ -413,7 +441,7 @@ async def test_a_team_request_names_its_members_risks(app, client):
     r = await client.post(_url(lead_id), headers=_auth(plain))
     assert r.status_code == 202, r.text
     assert r.json()["request"]["summary"] == (
-        "Put plan version 1 of Lead live, with its team: Inbox triage adds sends with Gmail"
+        "Put plan version 1 of Lead live, with its team: Inbox triage adds sending with Gmail"
     )
     async with app.state.sessionmaker() as db:
         row = await db.get(TokenRequest, r.json()["request"]["id"])

@@ -66,15 +66,67 @@ def release(project_id: str) -> None:
     _active.discard(project_id)
 
 
-async def busy_detail(db: Any, project_id: str) -> str:
-    """The sentence for a refused run: a rebuild check holding the slot says so."""
+WRITING = (
+    "A test run is already going for this agent: Zerolag is writing and checking its saved "
+    "tests. Try again in a few minutes."
+)
+IMPROVING = (
+    "A test run is already going for this agent: an improvement is checking its saved tests. "
+    "Try again when the improvement ends."
+)
+
+
+async def holder(db: Any, project_id: str) -> dict[str, Any] | None:
+    """What holds the agent's run slot in this process, None when it is free: `kind` is
+    `test_run` (`id` its run, when it has a row), `version_check` (`version`), `improvement`
+    (`id`) or `writing_tests` (its Core and Hidden tests being written and proved)."""
+    if not busy(project_id):
+        return None
+    from zerolag.autonomy.models import AgentAutonomy  # here: autonomy imports this module
+    from zerolag.improve.models import Improvement
+
+    run_id = await db.scalar(
+        select(CaseRun.id)
+        .where(CaseRun.project_id == project_id, CaseRun.status == "running")
+        .order_by(CaseRun.created_at.desc(), CaseRun.id.desc())
+        .limit(1)
+    )
+    if run_id is not None:
+        return {"kind": "test_run", "id": run_id}
     number = await db.scalar(
         select(AgentVersion.number)
         .where(AgentVersion.project_id == project_id, AgentVersion.check_status == "running")
         .order_by(AgentVersion.number.desc())
         .limit(1)
     )
-    return CHECKING.format(n=number) if number is not None else BUSY
+    if number is not None:
+        return {"kind": "version_check", "version": number}
+    improvement = await db.scalar(
+        select(Improvement.id)
+        .where(Improvement.project_id == project_id, Improvement.status == "running")
+        .order_by(Improvement.created_at.desc())
+        .limit(1)
+    )
+    if improvement is not None:
+        return {"kind": "improvement", "id": improvement}
+    pools = await db.scalar(
+        select(AgentAutonomy.pools_status).where(AgentAutonomy.project_id == project_id)
+    )
+    if pools == "generating":
+        return {"kind": "writing_tests"}
+    return {"kind": "test_run", "id": None}  # a run with no row of its own (the weekly re-run)
+
+
+async def busy_detail(db: Any, project_id: str) -> str:
+    """The sentence for a refused run: what holds the slot says so."""
+    held = await holder(db, project_id) or {"kind": "test_run"}
+    if held["kind"] == "version_check":
+        return CHECKING.format(n=held["version"])
+    if held["kind"] == "improvement":
+        return IMPROVING
+    if held["kind"] == "writing_tests":
+        return WRITING
+    return BUSY
 
 
 def busy(project_id: str) -> bool:

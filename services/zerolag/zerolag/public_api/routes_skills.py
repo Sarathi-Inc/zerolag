@@ -48,6 +48,7 @@ async def _saved(ctx: Ctx, work: Any) -> dict[str, Any]:
 
 @call("GET", "/v1/skills", "skills_list", "read")
 async def list_skills(ctx: Ctx) -> dict[str, Any]:
+    """The skills in your library."""
     return await list_skills_view(ctx)
 
 
@@ -71,6 +72,7 @@ async def list_skills_view(ctx: Ctx) -> dict[str, Any]:
 
 @call("GET", "/v1/skills/{name}", "skill_get", "read")
 async def get_skill(ctx: Ctx, name: str) -> dict[str, Any]:
+    """One skill in your library, with its instructions."""
     return await get_skill_view(ctx, name)
 
 
@@ -96,8 +98,18 @@ async def get_skill_view(ctx: Ctx, name: str) -> dict[str, Any]:
     }
 
 
-@call("POST", "/v1/skills", "skill_create", "build")
+SKILL_CREATE_BODY = {
+    "name": "text, up to 200 characters: the skill's name",
+    "description": "text, up to 2,000 characters: when an agent should use it",
+    "body": "text, up to 200,000 characters: its instructions, in Markdown",
+    "files": "optional object of file name to text: the skill's other files",
+    "license": "optional text, up to 200 characters",
+}
+
+
+@call("POST", "/v1/skills", "skill_create", "build", body=SKILL_CREATE_BODY)
 async def create_skill(ctx: Ctx) -> Any:
+    """Add a skill to your library."""
     body = await json_body(ctx.request, BAD_SKILL)
     return created(await create_skill_view(ctx, body), 201)
 
@@ -110,8 +122,14 @@ async def create_skill_view(ctx: Ctx, body: dict[str, Any]) -> dict[str, Any]:
     return await _saved(ctx, manage.create(ctx.db, ctx.owner.id, given, token_id=ctx.token.id))
 
 
-@call("POST", "/v1/skills/upload", "skill_upload", "build")
+SKILL_UPLOAD_BODY = {
+    "file": "a multipart form file: a SKILL.md or a zip of its folder, up to 5 MB",
+}
+
+
+@call("POST", "/v1/skills/upload", "skill_upload", "build", body=SKILL_UPLOAD_BODY)
 async def upload_skill(ctx: Ctx) -> Any:
+    """Upload a skill (a SKILL.md or a zip) to your library."""
     # The body is read only here, after the token is checked, and only up to a declared size.
     length = ctx.request.headers.get("content-length", "")
     if not length.isdigit():
@@ -134,8 +152,14 @@ async def upload_skill(ctx: Ctx) -> Any:
     return created(await _saved(ctx, work), 201)
 
 
-@call("POST", "/v1/skills/import", "skill_import", "build")
+SKILL_IMPORT_BODY = {
+    "url": "text, up to 500 characters: a GitHub folder that holds a SKILL.md",
+}
+
+
+@call("POST", "/v1/skills/import", "skill_import", "build", body=SKILL_IMPORT_BODY)
 async def import_skill(ctx: Ctx) -> Any:
+    """Import a skill from a GitHub folder that holds a SKILL.md."""
     body = await json_body(ctx.request, BAD_URL)
     return created(await import_skill_view(ctx, body.get("url")), 201)
 
@@ -153,8 +177,17 @@ async def import_skill_view(ctx: Ctx, url: Any) -> dict[str, Any]:
     return {"name": doc.name, "version": doc.version, "license": views.untrusted(parsed.license)}
 
 
-@call("PUT", "/v1/skills/{name}", "skill_edit", "build")
+SKILL_EDIT_BODY = {
+    "description": "text, up to 2,000 characters: when an agent should use it",
+    "body": "text, up to 200,000 characters: its instructions, in Markdown",
+    "files": "optional object of file name to text: the skill's other files",
+    "license": "optional text, up to 200 characters",
+}
+
+
+@call("PUT", "/v1/skills/{name}", "skill_edit", "build", body=SKILL_EDIT_BODY)
 async def edit_skill(ctx: Ctx, name: str) -> dict[str, Any]:
+    """Change a skill in your library; it becomes a new version."""
     body = await json_body(ctx.request, BAD_EDIT)
     return await edit_skill_view(ctx, name, body)
 

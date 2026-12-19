@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { LogoMark } from "@/components/studio/logo";
 import { ChittanshLockup } from "./chittansh-mark";
 import { CHITTANSH_URL, ExternalLink, GITHUB_URL } from "./links";
@@ -21,6 +22,7 @@ export function SiteFooter() {
               {l.label}
             </a>
           ))}
+          <Link href="/docs">Docs</Link>
           <ExternalLink href={GITHUB_URL}>GitHub</ExternalLink>
         </nav>
         <ExternalLink className="maker" href={CHITTANSH_URL}>

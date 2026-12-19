@@ -23,6 +23,7 @@ PUBLIC = {
     ("POST", "/api/auth/signup"),
     ("POST", "/api/auth/login"),
     ("GET", "/api/capabilities"),
+    ("GET", "/api/docs/reference"),  # the /v1 and /mcp reference, the same for everyone
     # Signed out it redirects to /connections?failed=connection (tested in
     # test_connections_routes) instead of answering 401, since a browser lands here.
     ("GET", "/api/connections/callback"),

@@ -26,6 +26,7 @@ export function SiteNav() {
               {l.label}
             </a>
           ))}
+          <Link href="/docs">Docs</Link>
         </nav>
         <div className="nav-cta">
           <ExternalLink className="gh" href={GITHUB_URL} aria-label="Zerolag on GitHub">

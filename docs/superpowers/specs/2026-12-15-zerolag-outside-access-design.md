@@ -3,8 +3,12 @@
 Date: 2026-12-15. Status: draft for the owner's review.
 
 > Note, 2026-12-17: the non-goal "changing what an employee is from outside" is lifted by the
-> design `2026-12-17-zerolag-build-from-your-ai-tool-design.md`. Personal tokens now carry
-> permissions (`read`, `read:sensitive`, `use`, `delegate`), and a read API at `/v1` was added.
+> design `2026-12-17-zerolag-build-from-your-ai-tool-design.md`: a token with `build` changes an
+> employee's plan through the builder. Personal tokens now carry permissions (`read`,
+> `read:sensitive`, `build`, `use`, `approve`, `delegate`, `deploy`, `admin`), and the API at
+> `/v1` was added. Note, 2026-12-19: "Approving from outside" and "Delegate over REST" are lifted
+> by the same design too: a use token with `approve` can answer its own tasks' approvals (some
+> stay in Zerolag), and `POST /v1/delegate` asks Delegate.
 
 ## Why
 

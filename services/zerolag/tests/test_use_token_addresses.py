@@ -30,7 +30,7 @@ from test_runtime_deploy import (
 )
 
 from zerolag.assistant.runtime import unseal
-from zerolag.outside import keys, tokens
+from zerolag.outside import audit, keys, tokens
 from zerolag.outside.models import EmployeeTask, PersonalToken, TokenEvent
 from zerolag.proxy.tokens import hash_token
 from zerolag.runtime import proxy
@@ -401,11 +401,14 @@ async def test_without_a_secret_key_agents_deploy_and_tokens_are_refused(
 
 
 async def test_proxied_agent_calls_have_no_per_minute_limit_like_an_agent_key(
-    app, upstream_mock, agents
+    app, upstream_mock, agents, monkeypatch
 ):
     """A use token calling its agent behaves as the agent's own key: 61 calls in a minute all
-    pass, none counts against the token's minute limit, and every one is still audited."""
+    pass, none counts against the token's minute limit, and every one is still audited, on
+    one row for the minute ("61 calls")."""
     c, owner, pid, _out = await deployed(app, upstream_mock)
+    minute = datetime.now(UTC).replace(second=0, microsecond=0)
+    monkeypatch.setattr(audit, "_now", lambda: minute)
     token, plaintext = await _token(app, owner, [pid])
     limit = app.state.settings.outside_requests_per_minute
     assert limit == 60
@@ -418,8 +421,10 @@ async def test_proxied_agent_calls_have_no_per_minute_limit_like_an_agent_key(
         await proxy.shutdown(app)
     assert statuses == [200] * (limit + 1)
     assert token.id not in app.state.outside_hits  # the token's /v1 and /mcp minute untouched
-    events = await _events(app, token.id)
-    assert len(events) == limit + 1 and set(events) == {("use_agent", "done", 200, pid)}
+    assert await _events(app, token.id) == [("use_agent", "done", 200, pid)]
+    async with app.state.sessionmaker() as s:
+        [event] = await s.scalars(select(TokenEvent).where(TokenEvent.token_id == token.id))
+    assert event.detail == f"{limit + 1} calls"
     await c.aclose()
 
 

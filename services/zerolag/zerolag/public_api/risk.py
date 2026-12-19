@@ -3,7 +3,9 @@
 `risky_additions` compares two stored plans (the last approved one, None for a new agent, and
 the latest) and names, in plain phrases, each app action added whose risk (by its name, as
 `connections.risk` reads it) isn't a read, each app widened to all its actions, connected apps
-when `app_run` or `app_propose` is added, and the browser when a browser tool is added."""
+when `app_run` or `app_propose` is added, the browser when a browser tool is added, and each
+skill added. Every phrase is a noun phrase, so it reads after "adds": "adds sending with
+Gmail", "adds the skill "x""."""
 
 from typing import Any
 
@@ -12,9 +14,9 @@ from zerolag.builder.prd import BROWSER_TOOLS
 from zerolag.connections.risk import _from_name
 
 BROWSER = "the browser"
-APPS = "uses connected apps"
+APPS = "connected apps"
 APP_ACTING_TOOLS = ("app_run", "app_propose")  # a chat, io or task agent's way to act in apps
-_VERBS = {"write": "writes", "send": "sends", "delete": "deletes", "pay": "pays"}
+_VERBS = {"write": "writing", "send": "sending", "delete": "deleting", "pay": "paying"}
 
 
 def _grants(data: dict[str, Any] | None) -> dict[str, list[str] | None]:
@@ -43,7 +45,7 @@ def _skills(data: dict[str, Any] | None) -> list[str]:
 
 
 def risky_additions(previous: dict[str, Any] | None, latest: dict[str, Any]) -> list[str]:
-    """Plain phrases for what `latest` adds over `previous` that isn't a read: "sends with
+    """Plain phrases for what `latest` adds over `previous` that isn't a read: "sending with
     Gmail", "all Slack actions", "the browser". Empty when it adds nothing risky."""
     phrases: list[str] = []
 
@@ -73,5 +75,5 @@ def risky_additions(previous: dict[str, Any] | None, latest: dict[str, Any]) -> 
     had_skills = set(_skills(previous))
     for name in _skills(latest):
         if name not in had_skills:
-            add(f'uses the skill "{name}"')
+            add(f'the skill "{name}"')
     return phrases
