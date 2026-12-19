@@ -12,6 +12,18 @@ export interface Me {
   monthly_cap_usd?: string | null;
   /** the model gateway's public address, for Settings and its code snippets */
   gateway_url?: string;
+  /** the organisation this person is in, with their role there */
+  organisation?: { id: string; name: string; role: "admin" | "member" } | null;
+  /** invites waiting for an answer */
+  pending_invites?: PendingInvite[];
+}
+
+export interface PendingInvite {
+  id: string;
+  organisation_name: string;
+  invited_by_email: string;
+  role: "admin" | "member";
+  expires_at: string;
 }
 
 export const AUTH_ERRORS = {
