@@ -24,6 +24,7 @@ from zerolag.employees.models import Employee
 from zerolag.orgs.access import can, same_organisation, share_level
 
 SHARED_AWAY = "This AI employee isn't shared with you any more."
+NOT_AVAILABLE = "That AI employee isn't available."  # the runtime's NO_EMPLOYEE
 
 Access = Literal["owner", "use", "edit", "team"]
 
@@ -123,6 +124,27 @@ async def reaches(db: AsyncSession, person: User | str, project: Project) -> boo
     if await shared_level(db, person, project) is not None:
         return True
     return await shared_lead_of(db, person, project) is not None
+
+
+async def refusal(db: AsyncSession, person: User | str, project_id: str | None) -> str | None:
+    """None while `person` may still act through this project (their own, Delegate's or any
+    agent of theirs, one shared with them, or a shared lead's member: `reaches`); else what to
+    tell them: SHARED_AWAY for a colleague whose share is gone, NOT_AVAILABLE otherwise (a
+    former member). Checked again where a person's earlier work on it would carry on: a card
+    approved, a waiting job resumed, an approved action run."""
+    if project_id is None:
+        return None
+    person_id = person if isinstance(person, str) else person.id
+    project = await db.get(Project, project_id)
+    if project is None or project.owner_id == person_id or await reaches(db, person, project):
+        return None
+    try:
+        await employee_for(db, person, project_id)
+    except SharedAway:
+        return SHARED_AWAY
+    except LookupError:
+        pass
+    return NOT_AVAILABLE
 
 
 async def team_hand_off(

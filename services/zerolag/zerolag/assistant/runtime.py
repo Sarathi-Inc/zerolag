@@ -26,7 +26,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -919,6 +919,58 @@ async def stop_helper_jobs(
     return [j.id for j in found]
 
 
+async def stop_jobs_out_of_reach(db: AsyncSession, people: Iterable[str]) -> list[str]:
+    """Some people's access to others' AI employees changed (a share withdrawn or moved, they
+    left or were removed from an organisation, a department changed): ask each of their
+    active jobs on an AI employee they no longer reach (`who.reaches`) to stop, and expire
+    the approvals those jobs wait on now, as `stop_helper_jobs` does, so a waiting job can't
+    be woken by a card answered later. Their own agents' jobs (and Delegate's), and helper
+    jobs (the owner's), are never touched. Call after the change is flushed; the caller
+    commits. Returns the job ids.
+
+    Each person's job lock (`start_job`'s) is taken in a fixed order before their jobs are
+    read: a start either committed before this looks (and is stopped here) or waits for the
+    change's commit and is refused by it."""
+    from zerolag.browser import runs as browser_runs
+    from zerolag.employees import who
+
+    stopped: list[str] = []
+    for person in sorted(set(people)):
+        key = f"assistant_jobs:{person}"
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+        found = (
+            await db.scalars(
+                select(AssistantJob)
+                .join(Project, Project.id == AssistantJob.agent_id)
+                .where(
+                    AssistantJob.owner_id == person,
+                    AssistantJob.status.in_(ACTIVE),
+                    Project.owner_id != person,
+                )
+                .order_by(AssistantJob.id)
+                .with_for_update(of=AssistantJob)
+            )
+        ).all()
+        for job in found:
+            project = await db.get(Project, job.agent_id)
+            if project is None or await who.reaches(db, person, project):
+                continue
+            job.stop_requested = True
+            approval_ids = (
+                await db.scalars(
+                    select(AssistantStep.approval_id).where(
+                        AssistantStep.job_id == job.id, AssistantStep.approval_id.is_not(None)
+                    )
+                )
+            ).all()
+            for approval_id in approval_ids:
+                await browser_runs.expire_approval(db, approval_id, owner_id=person)
+            await _expire_job_approvals(db, job)
+            stopped.append(job.id)
+    await db.flush()
+    return stopped
+
+
 # --- the workflow and its steps -------------------------------------------------------------
 # The workflow body is deterministic: it only calls steps and DBOS.sleep_async, and branches
 # on their (recorded) outputs.
@@ -1307,6 +1359,13 @@ async def wait_poll(job_id: str, seq: int, polls: int) -> str:
             return "stop"
         if job.stop_requested:
             return "stop"
+        if job.agent_id is not None:
+            from zerolag.employees import who
+
+            # Someone else's AI employee they no longer reach (left the organisation, the
+            # share withdrawn): a waiting job never resumes, whatever answered its wait.
+            if await who.refusal(db, job.owner_id, job.agent_id) is not None:
+                return "stop"
         body = unseal(row.body_json, settings) or {}
         wait = body.get("wait") or {}
         ctx = _ctx(app, job)

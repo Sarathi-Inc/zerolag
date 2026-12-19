@@ -1351,9 +1351,21 @@ async def test_route_sweep_own_threads_on_a_shared_employee_follow_access(app, k
     withdrawn B is told so; once B has left the organisation, B finds nothing."""
     a = await _user_client(app, "a@example.com")
     b = await _user_client(app, "b@example.com")
+    from zerolag.assistant import runtime as jobs
+
+    app = a._transport.app  # type: ignore[attr-defined]
     try:
         ids, reads = await _used(a, b)
         assert await _statuses(b, reads) == dict.fromkeys(reads, 200)
+        chat = reads[0].rsplit("/", 1)[1]
+        async with app.state.sessionmaker() as s:  # a proposal in B's chat with it
+            proposal = await jobs.post_message(
+                s, app.state.settings, chat, "employee", {"name": "n", "why": "w", "request": "r"}
+            )
+            await s.commit()
+        create = f"/api/assistant/messages/{proposal}/create-employee"
+        # B's own runs: B may always stop them
+        stops = [p.replace("/steps", "/stop") for p in reads if p.endswith("/steps")]
         r = await a.put(f"/api/agents/{ids['project_id']}/shares", json={"audience": "only_me"})
         assert r.status_code == 200, r.text
         assert await _statuses(b, reads) == dict.fromkeys(reads, 409)
@@ -1361,10 +1373,16 @@ async def test_route_sweep_own_threads_on_a_shared_employee_follow_access(app, k
         assert r.json()["detail"] == "This AI employee isn't shared with you any more."
         r = await b.post(f"{reads[0]}/messages", json={"message": "hi"})
         assert r.status_code == 409, r.text
+        assert (await b.post(create, json={})).status_code == 409
+        for stop in stops:
+            assert (await b.post(stop, json={})).status_code == 204, stop
         assert (await b.post("/api/organisation/leave", json={})).status_code == 204
         assert await _statuses(b, reads) == dict.fromkeys(reads, 404)
         r = await b.post(f"{reads[0]}/messages", json={"message": "hi"})
         assert r.status_code == 404, r.text
+        assert (await b.post(create, json={})).status_code == 404
+        for stop in stops:
+            assert (await b.post(stop, json={})).status_code == 204, stop
     finally:
         await a.aclose()
         await b.aclose()

@@ -38,6 +38,7 @@ from zerolag.connections.service import (
     provider_for,
     refusal_for,
 )
+from zerolag.employees.who import refusal as access_refusal
 from zerolag.tools.models import ToolEvent
 
 log = logging.getLogger(__name__)
@@ -114,6 +115,8 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
         assert item is not None
         app_slug, action, risk = item.app, item.action, item.risk
         knowledge = approvals.is_knowledge(item)
+        # Someone else's AI employee the person no longer reaches: nothing of theirs runs.
+        away = await access_refusal(db, who.owner_id, who.agent_id)
         # The agent's app permission, as of now (dev tokens have no agent: unchanged).
         allowed = knowledge or (
             who.agent_id is None
@@ -126,7 +129,9 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
             args = None
 
     ok, out = False, UNREADABLE_ARGS
-    if knowledge:
+    if away is not None:
+        ok, out = False, away
+    elif knowledge:
         if args is not None and who.agent_id is not None:
             ok, out = await _write_knowledge(app, who, args)
     elif not allowed:

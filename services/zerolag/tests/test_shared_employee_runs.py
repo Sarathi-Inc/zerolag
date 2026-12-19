@@ -391,7 +391,9 @@ async def test_withdrawn_share_refuses_new_job_409(running, gmail):
         assert (r.status_code, r.json()["detail"]) == (409, who.SHARED_AWAY)
 
 
-async def test_running_job_finishes_after_withdraw(running, gmail):
+async def test_running_job_stops_after_withdraw(running, gmail):
+    """Withdrawing stops the work of the people it reached at once (final review of plan 2a:
+    a job left running could later be woken by a card no access check stood behind)."""
     app = running
     priya, rahul, employee, share_id = await _setup(app)
     thread_id = await _thread(app, rahul, employee)
@@ -414,7 +416,7 @@ async def test_running_job_finishes_after_withdraw(running, gmail):
     await _withdraw(app, priya, share_id)  # while the job is running
     go_on.set()
     job = await _ended(app, job_id)
-    assert (job.status, job.owner_id) == ("done", rahul)
+    assert (job.status, job.owner_id) == ("stopped", rahul)
     with pytest.raises(jobs.JobRefused, match="isn't shared with you any more"):
         await _start(app, rahul, thread_id, employee)
 

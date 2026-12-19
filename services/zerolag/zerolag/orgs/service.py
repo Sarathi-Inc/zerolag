@@ -224,6 +224,7 @@ async def accept(db: AsyncSession, user: User, invite_id: str) -> OrgMember:
     db.add(member)
     inv.accepted_at = datetime.now(UTC)
     await db.flush()
+    await _stop_out_of_reach(db, [user.id])
     return member
 
 
@@ -270,10 +271,25 @@ async def _take_out(db: AsyncSession, org_id: str, target: OrgMember) -> None:
     if target.role == "admin" and await _admin_count(db, org_id) <= 1:
         raise OrgError(409, LAST_ADMIN)
     user = await db.get(User, target.user_id)
+    # Those left behind: what the member shared reaches none of them any more.
+    others = await _members(db, org_id)
     await _drop_department_rows(db, target.user_id)
     await db.delete(target)
     await db.flush()
     await create_personal_org(db, user)
+    await _stop_out_of_reach(db, others)
+
+
+async def _members(db: AsyncSession, org_id: str) -> list[str]:
+    return list(await db.scalars(select(OrgMember.user_id).where(OrgMember.org_id == org_id)))
+
+
+async def _stop_out_of_reach(db: AsyncSession, people: list[str]) -> None:
+    """After a membership change (flushed, under the organisation lock): these people's jobs
+    on AI employees they no longer reach stop, and the cards those jobs wait on expire."""
+    from zerolag.assistant import runtime as jobs
+
+    await jobs.stop_jobs_out_of_reach(db, people)
 
 
 async def remove_member(db: AsyncSession, by: User, user_id: str) -> None:
@@ -349,8 +365,10 @@ async def delete_department(db: AsyncSession, by: User, department_id: str) -> N
     d = await _department(db, m.org_id, department_id)
     if d.is_default:
         raise OrgError(409, EVERYONE_FIXED)
+    were = await _department_members(db, d.id)
     await db.delete(d)
     await db.flush()
+    await _stop_out_of_reach(db, were)
 
 
 async def set_department_members(
@@ -370,11 +388,21 @@ async def set_department_members(
     )
     if in_org != set(wanted):
         raise OrgError(422, NOT_IN_ORG)
+    were = await _department_members(db, d.id)
     await db.execute(delete(DepartmentMember).where(DepartmentMember.department_id == d.id))
     for uid in wanted:
         db.add(DepartmentMember(department_id=d.id, user_id=uid))
     await db.flush()
+    await _stop_out_of_reach(db, [u for u in were if u not in wanted])
     return wanted
+
+
+async def _department_members(db: AsyncSession, department_id: str) -> list[str]:
+    return list(
+        await db.scalars(
+            select(DepartmentMember.user_id).where(DepartmentMember.department_id == department_id)
+        )
+    )
 
 
 async def departments_of(db: AsyncSession, user_id: str) -> list[Department]:

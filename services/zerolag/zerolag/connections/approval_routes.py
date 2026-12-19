@@ -31,6 +31,7 @@ from zerolag.connections.executor import RUNNABLE, run_approved
 from zerolag.connections.models import AppCall, Approval, ApprovalItem, StandingPermission
 from zerolag.connections.risk import call_risk
 from zerolag.connections.service import connection_for, provider_for
+from zerolag.employees import who
 from zerolag.employees.who import may_use, usable_projects
 from zerolag.http import require_json
 from zerolag.memory.store import propose_correction
@@ -378,7 +379,10 @@ async def decide(
 ) -> dict:
     settings = request.app.state.settings
     await _expire_now(db)
-    was_pending = (await _owned(db, user.id, approval_id)).status == "pending"
+    card = await _owned(db, user.id, approval_id)
+    was_pending = card.status == "pending"
+    if was_pending:
+        await _still_reaches(db, user, card)
     try:
         a = await approvals.decide(
             db,
@@ -430,6 +434,24 @@ async def decide(
         # The session commits (and closes) before the response, so the runner sees the decision.
         background.add_task(run_approved, request.app, a.id)
     return dto
+
+
+async def _still_reaches(db: AsyncSession, user: User, card: Approval) -> None:
+    """A card from someone else's AI employee is answered only while the person still reaches
+    it. Once they don't (they left the organisation, the share was withdrawn), the card
+    expires, their jobs on it stop, and they are told (404 for a former member, 409 for a
+    colleague whose share is gone). Checked before the card is locked for the decision."""
+    sentence = await who.refusal(db, user, card.agent_id)
+    if sentence is None:
+        return
+    from zerolag.assistant import runtime as jobs
+    from zerolag.browser import runs as browser_runs
+
+    # Jobs before the card: a job ending now locks its row, then its cards (`_end`).
+    await jobs.stop_jobs_out_of_reach(db, [user.id])
+    await browser_runs.expire_approval(db, card.id, owner_id=user.id)
+    await db.commit()
+    raise HTTPException(status_code=409 if sentence == who.SHARED_AWAY else 404, detail=sentence)
 
 
 async def _own_agent(db: AsyncSession, owner_id: str, agent_id: str) -> None:

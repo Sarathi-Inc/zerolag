@@ -36,7 +36,7 @@ In 2a, existing collaborators and helper mode keep working unchanged.
   - `job.owner_id = Rahul`, so connections, memory, approvals, standing permissions, slots, usage and caps are Rahul's;
   - the agent's plan, current version, `agent_app_permissions`, its own knowledge base (through the agent only) and pinned skills from the **agent owner**.
 - Rahul never sees Priya's threads, runs, approvals, memory, connections or feedback items, and Priya never sees Rahul's. The exception is redacted feedback (Task 6).
-- Withdrawing a share refuses new jobs at once. Running jobs finish (spec: "Work already running finishes").
+- Withdrawing a share refuses new jobs at once. Running jobs finish (spec: "Work already running finishes"). Changed in the final review (2026-12-19): running and waiting jobs stop too, their cards expire (`jobs.stop_jobs_out_of_reach`).
 - Outside access (REST/MCP/A2A, use tokens, `employee_tasks`) stays owner-only and runs as the owner. Personal tokens are unchanged in 2a.
 - **Shared users' routines start off.** Rahul turns each one on for himself, so nothing runs on his accounts without his choice. Owner rows are unchanged.
 - Studio copy (verbatim):

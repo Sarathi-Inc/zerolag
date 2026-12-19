@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.orgs import service
-from zerolag.orgs.models import Department, OrgMember, Share
+from zerolag.orgs.models import Department, DepartmentMember, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
 from zerolag.skills.models import Skill
 
@@ -91,8 +91,24 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
         )
         if admin is None:
             raise OrgError(404, NOT_FOUND)
+    audience = await _audience(db, s) if s.kind == "agent" else []
     await db.delete(s)
     await db.flush()
+    if audience:  # their jobs on it stop now, and the cards those wait on expire
+        from zerolag.assistant import runtime as jobs
+
+        await jobs.stop_jobs_out_of_reach(db, audience)
+
+
+async def _audience(db: AsyncSession, s: Share) -> list[str]:
+    """Everyone the share reaches today (besides its owner)."""
+    if s.audience_kind == "organisation":
+        stmt = select(OrgMember.user_id).where(OrgMember.org_id == s.audience_id)
+    else:
+        stmt = select(DepartmentMember.user_id).where(
+            DepartmentMember.department_id == s.audience_id
+        )
+    return [u for u in await db.scalars(stmt) if u != s.owner_id]
 
 
 async def shares_of(db: AsyncSession, kind: str, thing_id: str) -> list[Share]:

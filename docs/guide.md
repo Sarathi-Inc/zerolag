@@ -455,8 +455,9 @@ employee's health, without their content.
 
 **Stopping.** Choose **Only you** to withdraw it (an admin of your organisation can also withdraw
 a share made to it). New runs are refused at once, with "This AI employee isn't shared with
-you any more."; a run already going finishes, and their routines turn off (they turn them on
-again if you share it again). Someone who left the organisation finds nothing at all.
+you any more."; a run already going stops and the approvals it waits on expire, and their
+routines turn off (they turn them on again if you share it again). The same happens when someone
+leaves the organisation, and they then find nothing at all. Anyone can always stop their own run.
 
 **Not in this release yet:** editing an AI employee together, making your own copy of one,
 sharing chat or io agents, sharing skills from your library, and reaching shared AI employees

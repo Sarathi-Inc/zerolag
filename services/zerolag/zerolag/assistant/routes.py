@@ -565,7 +565,11 @@ async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict
 
 @router.post("/jobs/{job_id}/stop", status_code=204)
 async def stop_job(job_id: str, db: Db, owner: Owner) -> Response:
-    job = await _job_thread(db, owner, job_id)
+    # A person can always stop their own job, even on an AI employee they no longer reach;
+    # anyone else's only on a thread they may see (a collaborator's helper thread).
+    job = await db.scalar(select(AssistantJob).where(AssistantJob.id == job_id))
+    if job is None or job.owner_id != owner.id:
+        job = await _job_thread(db, owner, job_id)
     await jobs.request_stop(db, job.owner_id, job_id)
     return Response(status_code=204)
 
@@ -576,5 +580,14 @@ async def create_employee(
 ) -> dict[str, str]:
     from zerolag.scoped import OwnerScope
 
+    # A proposal on a thread of theirs with someone else's AI employee: only while they still
+    # reach it (`still_reaches`).
+    thread = await db.scalar(
+        select(AssistantThread)
+        .join(AssistantMessage, AssistantMessage.thread_id == AssistantThread.id)
+        .where(AssistantMessage.id == message_id, AssistantThread.owner_id == owner.id)
+    )
+    if thread is not None:
+        await still_reaches(db, owner, thread)
     project_id = await handoff.create_employee(request, OwnerScope(db, owner.id), message_id)
     return {"project_id": project_id}
