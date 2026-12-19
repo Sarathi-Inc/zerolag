@@ -51,6 +51,10 @@ FIELDS = frozenset(
         "allow_other",
         "conversation_id",
         "daily_cap_usd",
+        "owner_daily_cap_usd",
+        "token_daily_cap_usd",
+        "writing_tests",
+        "already_asked",
         "expires_in_days",
         "member_ids",
         "model_tier",
@@ -313,6 +317,17 @@ async def test_each_skill_covers_its_calls(client):
         assert text.count("/v1/skills") == 1
 
 
+async def test_build_skill_covers_the_live_runs_lessons(client):
+    """From the company setup live run: the test writer's cost and slot, an employee's plan
+    examples, a yes with a change, documents uploaded in Zerolag, and the two caps."""
+    build = await _skill(client, "zerolag-build")
+    assert "`writing_tests`" in build and "about $1 to $2 for an AI employee" in build
+    assert "`examples` become saved tests only for a chat or io agent" in build
+    assert "get a yes for that version before approving" in build
+    assert "/agents/$AGENT/setup" in build and "not the agent's fault" in build
+    assert "`owner_daily_cap_usd`" in build and "`token_daily_cap_usd`" in build
+
+
 async def test_company_setup_drives_the_other_skills(client):
     text = await _skill(client, SETUP)
     guard = text.partition("## Guardrails")[2].split("\n## ", 1)[0]
@@ -359,6 +374,14 @@ async def test_company_setup_drives_the_other_skills(client):
     assert "I can't build that yet." in text.split("## The roster", 1)[1]
     interview = text.split("## The interview", 1)[1].split("\n## ", 1)[0]
     assert "one question at a time" in interview and "at most eight" in interview
+    # roles and who uses what are always asked, and "Used by" is never guessed
+    assert "always ask 1 and 5" in interview and "head-count alone" in interview
+    assert "1. The roles in the firm" in interview and "5. Who would use each helper" in interview
+    assert '"Used by" comes from their answers, never from a guess' in interview
+    # one ask per app; requests re-read before reporting; the test writer waited for
+    assert "Ask once per app for the whole roster" in build
+    assert "Re-read each open request (`GET /v1/requests/$REQUEST`)" in build
+    assert "writing_tests" in build and "/setup" in build
     # the firm-wide checklist, before the nine items
     tail = text.rsplit("## Before you finish", 1)[1]
     for item in (
