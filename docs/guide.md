@@ -978,7 +978,7 @@ Skills page).
   of AI employees and agents as a table, and waits for your yes. Then it builds them one at a
   time through the other three skills, connects each one's apps before testing it, notes any
   failure and moves on, and ends with one checklist for the whole firm. It needs a token with
-  `read`, `build`, `deploy`, `admin` and `use`. It is a skill only: it adds no new API.
+  `read`, `build`, `deploy`, `admin` and `use`. It is a skill: it adds no new call (the live run's fixes refined three answers: connection requests, `/v1/usage` caps and the tests view).
 - Each opens with the same guardrails, ahead of everything else: keep the token in
   `ZEROLAG_TOKEN` and never print it, never ask for or pass on a secret (send the Zerolag link
   instead), confirm the plan with you before approving it, never turn confirmations off or
