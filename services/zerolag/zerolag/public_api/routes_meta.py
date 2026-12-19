@@ -17,6 +17,13 @@ from zerolag.proxy.limits import effective_cap, token_spent_today
 from zerolag.public_api.core import ANY, Ctx, call
 
 
+def token_cap(ctx: Ctx) -> Decimal:
+    """The cap that applies to the token: its own, never above the owner's (as the gateway
+    counts it)."""
+    owner_cap = effective_cap(ctx.owner, ctx.request.app.state.settings)
+    return min(ctx.token.daily_cap_usd, owner_cap)
+
+
 @call("GET", "/v1/me", "whoami", ANY)
 async def me(ctx: Ctx) -> dict[str, Any]:
     """This token: its permissions, reach, cap, expiry and confirmations."""
@@ -35,8 +42,7 @@ async def me_view(ctx: Ctx) -> dict[str, Any]:
         )
         names = {pid: name for pid, name in found.all() if name}
     spent = await token_spent_today(ctx.db, token.id, datetime.now(UTC), ctx.owner.timezone)
-    # the cap that applies: the token's, never above the owner's (as the gateway counts it)
-    cap = min(token.daily_cap_usd, effective_cap(ctx.owner, ctx.request.app.state.settings))
+    cap = token_cap(ctx)
     return {
         "name": token.name,
         "permissions": list(token.permissions or []),
