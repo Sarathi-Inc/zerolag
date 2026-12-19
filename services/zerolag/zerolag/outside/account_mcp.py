@@ -362,11 +362,15 @@ def _read_tools(server: MCPServer, app: FastAPI) -> None:
     @server.tool(
         description=(
             "One of this token's confirmation requests: its status and, once answered, its "
-            "result or error."
+            "result or error. A use token is never shown here: when the result says "
+            "token_ready, read this request with the save-use-token script."
         )
     )
     async def get_request(request_id: str) -> dict[str, Any]:
-        return await _view(app, "get_request", v1_requests.get_request_view, request_id)
+        answer = await _view(app, "get_request", v1_requests.get_request_view, request_id)
+        if answer.get("result") == {"token_ready": True}:
+            answer["note"] = "Read this request with the save-use-token script."
+        return answer
 
     @server.tool(
         description="The agents this token reaches: id, name, kind, status and deployment."

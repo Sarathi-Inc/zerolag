@@ -867,15 +867,17 @@ curl -s -X POST $ZEROLAG/v1/agents/<id>/tokens/requests -H "Authorization: Beare
   -H 'content-type: application/json' \
   -d '{"name": "billing backend", "expires_in_days": 90, "daily_cap_usd": 5, "approve": false}'
 # 202 with {"request": {"id": "trq_…", "status": "pending", …}}. After you approve it:
-curl -s $ZEROLAG/v1/requests/trq_… -H "Authorization: Bearer $BUILD_TOKEN"
+curl -s "$ZEROLAG/v1/requests/trq_…?reveal=token" -H "Authorization: Bearer $BUILD_TOKEN"
 # "result": {"token": "zlp_…"} once, then {"token_shown": true}.
+# A read without ?reveal=token shows {"token_ready": true}: not shown, not used up.
 ```
 
 - `expires_in_days` is 30, 90 (the default) or 365. `daily_cap_usd` is from $0.50 up to the asking
   token's own cap (its cap when left out). `approve` is `false` unless you ask.
 - Only the token that asked sees the new token, and only once. Your AI tool should put it straight
   into your secret store: never print it, paste it in a chat or commit it. On `/mcp` the tool is
-  `request_use_token`, and `get_request` shows the token once.
+  `request_use_token`; `get_request` never shows the token (it says `token_ready` and to read
+  the request with the save-use-token script from the `zerolag-connect` skill).
 - Revoking the token that asked leaves the use token working; the token list shows "Requested by
   {name}". Revoke the use token itself to stop it.
 
