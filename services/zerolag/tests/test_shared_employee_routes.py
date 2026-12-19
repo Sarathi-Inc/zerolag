@@ -630,3 +630,134 @@ async def test_use_share_is_not_a_collaborator_on_agent_routes(app, kdb):
     finally:
         for c in (priya_c, rahul_c, carol_c):
             await c.aclose()
+
+
+async def _used(app, person: str, employee: Employee) -> str:
+    """The person's own chat thread with a finished job on it: they used the employee."""
+    async with app.state.sessionmaker() as db:
+        thread = AssistantThread(owner_id=person, agent_id=employee.project_id, title="Chat")
+        db.add(thread)
+        await db.flush()
+        db.add(
+            AssistantJob(
+                thread_id=thread.id,
+                owner_id=person,
+                agent_id=employee.project_id,
+                kind="employee",
+                model="m",
+                status="done",
+                max_steps=10,
+                max_usd=1,
+                max_seconds=60,
+                ended_at=datetime.now(UTC),
+                input_json=jobs.seal([], app.state.settings),
+            )
+        )
+        await db.commit()
+        return thread.id
+
+
+async def test_former_member_finds_nothing_current_member_is_told(running):
+    """Someone removed from (or who left) the organisation finds nothing, even after using
+    the employee; a member whose share was withdrawn is told it isn't shared any more."""
+    from zerolag.employees import spec as employee_spec
+
+    app = running
+    (priya_c, priya), (rahul_c, rahul), employee = await _setup(app)
+    sam_c, sam = await _person(app, "sam@x.io")
+    tom_c, tom = await _person(app, "tom@x.io")
+    await _join(app, priya, sam)
+    await _join(app, priya, tom)
+    pid = employee.project_id
+    threads = {p: await _used(app, p, employee) for p in (rahul, sam, tom)}
+    async with app.state.sessionmaker() as db:
+        await orgs.remove_member(db, await db.get(User, priya), rahul)  # removed by an admin
+        await orgs.leave(db, await db.get(User, sam))  # left
+        await db.commit()
+
+    async def start(person: str) -> None:
+        await jobs.start_job(
+            app,
+            owner_id=person,
+            thread_id=threads[person],
+            kind=employee_spec.KIND,
+            messages=[{"role": "user", "content": "hi"}],
+            agent_id=pid,
+        )
+
+    try:
+        for c, person in ((rahul_c, rahul), (sam_c, sam)):
+            for method, path in (
+                ("GET", f"/api/employees/{pid}"),
+                ("GET", f"/api/employees/{pid}/thread"),
+                ("POST", f"/api/employees/{pid}/thread/new"),
+            ):
+                r = await c.request(method, path, json={})
+                assert (r.status_code, r.json()["detail"]) == (404, NOT_FOUND), (person, path)
+            r = await c.post(
+                f"/api/assistant/threads/{threads[person]}/messages", json={"message": "hi"}
+            )
+            assert r.status_code == 404, r.text
+            with pytest.raises(jobs.JobRefused, match="That AI employee isn't available."):
+                await start(person)
+        # Tom is still a member: the share is withdrawn, and he is told so
+        assert (await tom_c.get(f"/api/employees/{pid}")).status_code == 200
+        async with app.state.sessionmaker() as db:
+            (row,) = await shares.shares_of(db, "agent", pid)
+            await shares.withdraw(db, await db.get(User, priya), row.id)
+            await db.commit()
+        for method, path in (
+            ("GET", f"/api/employees/{pid}"),
+            ("GET", f"/api/employees/{pid}/thread"),
+            ("POST", f"/api/employees/{pid}/thread/new"),
+        ):
+            r = await tom_c.request(method, path, json={})
+            assert (r.status_code, r.json()["detail"]) == (
+                409,
+                "This AI employee isn't shared with you any more.",
+            ), path
+        with pytest.raises(jobs.JobRefused, match="isn't shared with you any more"):
+            await start(tom)
+    finally:
+        for c in (priya_c, rahul_c, sam_c, tom_c):
+            await c.aclose()
+
+
+async def test_own_rules_stay_listable_and_revocable_after_share_ends(app, gmail):
+    """A person's own "always allow" rules on an AI employee no longer shared with them can
+    still be listed and revoked; nothing of the owner's shows."""
+    (priya_c, priya), (rahul_c, rahul), employee = await _setup(app)
+    pid = employee.project_id
+    stranger_c, _ = await _person(app, "stranger@y.io")
+    async with app.state.sessionmaker() as db:
+        mine = StandingPermission(owner_id=rahul, agent_id=pid, app="gmail", action=SEND)
+        hers = StandingPermission(owner_id=priya, agent_id=pid, app="gmail", action=FETCH)
+        db.add_all([mine, hers])
+        await db.commit()
+        mine_id, hers_id = mine.id, hers.id
+        (row,) = await shares.shares_of(db, "agent", pid)
+        await shares.withdraw(db, await db.get(User, priya), row.id)
+        await db.commit()
+    try:
+        listed = (await rahul_c.get(f"/api/agents/{pid}/permissions")).json()["permissions"]
+        assert [(p["id"], p["action"]) for p in listed] == [(mine_id, SEND)]
+        r = await rahul_c.delete(f"/api/agents/{pid}/permissions/{hers_id}")
+        assert r.status_code == 404
+        r = await rahul_c.delete(f"/api/agents/{pid}/permissions/gmail/{FETCH}")
+        assert r.status_code == 404
+        assert (await rahul_c.delete(f"/api/agents/{pid}/permissions/{mine_id}")).status_code == 204
+        assert (await rahul_c.get(f"/api/agents/{pid}/permissions")).status_code == 404
+        # by app and action too
+        async with app.state.sessionmaker() as db:
+            db.add(StandingPermission(owner_id=rahul, agent_id=pid, app="gmail", action=SEND))
+            await db.commit()
+        r = await rahul_c.delete(f"/api/agents/{pid}/permissions/gmail/{SEND}")
+        assert r.status_code == 204
+        async with app.state.sessionmaker() as db:
+            left = (await db.execute(select(StandingPermission.owner_id))).scalars().all()
+        assert left == [priya]
+        # without rules of their own and without access: still not found
+        assert (await stranger_c.get(f"/api/agents/{pid}/permissions")).status_code == 404
+    finally:
+        for c in (priya_c, rahul_c, stranger_c):
+            await c.aclose()

@@ -486,7 +486,8 @@ async def _runs(db: AsyncSession, rows: list[StandingPermission]) -> dict[str, i
 
 @router.get("/agents/{agent_id}/permissions")
 async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
-    await _usable_agent(db, user, agent_id)
+    """The person's own rules for this agent. Listed even once it is no longer shared with
+    them (only their own rows, so they can revoke them); otherwise they need access to it."""
     rows = (
         await db.scalars(
             select(StandingPermission)
@@ -494,6 +495,8 @@ async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
             .order_by(StandingPermission.app, StandingPermission.action)
         )
     ).all()
+    if not rows:
+        await _usable_agent(db, user, agent_id)
     logins = await _login_names(db, user.id, rows)
     runs = await _runs(db, list(rows))
     return {"permissions": [_permission(r, logins, runs) for r in rows]}
@@ -550,7 +553,8 @@ async def _login_names(db: AsyncSession, owner_id: str, rows: list) -> dict[str,
 
 @router.delete("/agents/{agent_id}/permissions/{rule_id}", status_code=204)
 async def revoke_rule(agent_id: str, rule_id: str, db: Db, user: Owner) -> None:
-    await _usable_agent(db, user, agent_id)
+    # Only the person's own rule is ever touched, so no access to the agent is needed: a rule
+    # on an AI employee no longer shared with them can still be revoked.
     if not await approvals.revoke_rule(db, user.id, agent_id, rule_id):
         raise HTTPException(status_code=404, detail=MSG_NO_PERMISSION)
 
@@ -584,7 +588,7 @@ async def set_auto_limit(agent_id: str, request: Request, db: Db, user: Owner) -
 
 @router.delete("/agents/{agent_id}/permissions/{app_slug}/{action}", status_code=204)
 async def revoke_permission(agent_id: str, app_slug: str, action: str, db: Db, user: Owner) -> None:
-    await _usable_agent(db, user, agent_id)
+    # The person's own rules only, like `revoke_rule`.
     if not await approvals.revoke_standing(db, user.id, agent_id, app_slug, action):
         raise HTTPException(status_code=404, detail=MSG_NO_PERMISSION)
 

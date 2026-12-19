@@ -17,7 +17,7 @@ from zerolag.accounts.models import User
 from zerolag.assistant.models import AssistantJob
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
-from zerolag.orgs.access import can, share_level
+from zerolag.orgs.access import can, same_organisation, share_level
 
 SHARED_AWAY = "This AI employee isn't shared with you any more."
 
@@ -57,8 +57,8 @@ async def employee_for(
     db: AsyncSession, person: User | str, project_id: str
 ) -> tuple[Employee, Access]:
     """The AI employee on this project, and how `person` reaches it. LookupError without
-    access; SharedAway when the person ran it before (a job of theirs on it) and the share is
-    gone."""
+    access; SharedAway when the person ran it before (a job of theirs on it), is still in the
+    owner's organisation, and the share is gone."""
     person_id = person if isinstance(person, str) else person.id
     employee = await db.scalar(select(Employee).where(Employee.project_id == project_id))
     if employee is None:
@@ -70,7 +70,11 @@ async def employee_for(
         level = await shared_level(db, person, project)
         if level is not None:
             return employee, level
-    if await _used_before(db, person_id, project_id):
+    # Told only while still a colleague of the owner: someone removed from (or who left) the
+    # organisation finds nothing, like anyone else.
+    if await _used_before(db, person_id, project_id) and await same_organisation(
+        db, person_id, employee.owner_id
+    ):
         raise SharedAway(SHARED_AWAY)
     raise LookupError("no such employee for this person")
 

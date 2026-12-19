@@ -82,6 +82,14 @@ async def share_level(
     return await _shared_level(db, user, kind, thing_id)
 
 
+async def same_organisation(db: AsyncSession, user_id: str, other_id: str) -> bool:
+    """Both people are in one organisation now (read on every call, never cached)."""
+    orgs = (
+        await db.scalars(select(OrgMember.org_id).where(OrgMember.user_id.in_((user_id, other_id))))
+    ).all()
+    return len(orgs) == 2 and orgs[0] == orgs[1]
+
+
 async def is_collaborator(db: AsyncSession, user: User, project_id: str) -> bool:
     """A collaborator of this agent (a `ProjectCollaborator` row): they edit it acting as its
     owner. Someone it is only shared with (a share) is not one."""
