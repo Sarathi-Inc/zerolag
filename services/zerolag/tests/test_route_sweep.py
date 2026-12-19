@@ -1239,21 +1239,50 @@ async def test_route_sweep_isolation_shared_use(app, kdb):
         await b.aclose()
 
 
-async def _used_then_left(a: httpx.AsyncClient, b: httpx.AsyncClient) -> tuple[dict, str]:
-    """B, A's colleague, used A's shared AI employee (a finished run in their chat, a routine
-    turned on with a run in its thread), then left A's organisation. Returns A's ids and B's
-    routine thread."""
+async def _b_job(app, b_id: str, thread_id: str, agent_id: str) -> str:
     from decimal import Decimal
 
+    from zerolag.assistant import runtime as jobs
+    from zerolag.assistant.models import AssistantJob
+
+    async with app.state.sessionmaker() as s:
+        job = AssistantJob(
+            thread_id=thread_id,
+            owner_id=b_id,
+            agent_id=agent_id,
+            kind="employee",
+            model="m",
+            status="done",
+            max_steps=1,
+            max_usd=Decimal(1),
+            max_seconds=1,
+            input_json=jobs.seal([], app.state.settings),
+        )
+        s.add(job)
+        await s.commit()
+        return job.id
+
+
+async def _used(a: httpx.AsyncClient, b: httpx.AsyncClient) -> tuple[dict, list[str]]:
+    """B, A's colleague, used A's shared AI employee: a finished run in their chat, a routine
+    turned on with a run in its thread, and a hand-off from it to a member of its team (on A's
+    Can ask list) with a run in the hand-off's thread. Returns A's ids and the reads of B's own
+    threads and runs on A's employees."""
     from sqlalchemy import select
 
-    from zerolag.assistant import runtime as jobs
-    from zerolag.assistant.models import AssistantJob, AssistantThread
+    from zerolag.assistant.models import AssistantThread
+    from zerolag.employees.models import Employee
+    from zerolag.handoffs import members
 
     app = a._transport.app  # type: ignore[attr-defined]
     await _join_org(a, b, "b@example.com")
     ids = await _shared_with_activity(a)
     pid = ids["project_id"]
+    member_employee, _ = await _make_employee(a)
+    async with app.state.sessionmaker() as s:
+        member = await s.scalar(select(Employee.project_id).where(Employee.id == member_employee))
+        await members.set_can_ask(s, ids["owner"], pid, [member])
+        await s.commit()
     b_id = (await b.get("/api/auth/me")).json()["id"]
     chat = (await b.get(f"/api/employees/{pid}/thread")).json()["id"]
     r = await b.put(f"/api/employees/{pid}/routines/weekly/me", json={"enabled": True})
@@ -1265,27 +1294,29 @@ async def _used_then_left(a: httpx.AsyncClient, b: httpx.AsyncClient) -> tuple[d
                 AssistantThread.routine_id == ids["routine_id"],
             )
         )
-        assert routine_thread is not None
-        for thread_id in (chat, routine_thread):
-            s.add(
-                AssistantJob(
-                    thread_id=thread_id,
-                    owner_id=b_id,
-                    agent_id=pid,
-                    kind="employee",
-                    model="m",
-                    status="done",
-                    max_steps=1,
-                    max_usd=Decimal(1),
-                    max_seconds=1,
-                    input_json=jobs.seal([], app.state.settings),
-                )
-            )
+        handoff = AssistantThread(owner_id=b_id, agent_id=member, handoff=True, title="Asked")
+        s.add(handoff)
         await s.commit()
-    # while a member, B reads their own routine thread
-    assert (await b.get(f"/api/assistant/threads/{routine_thread}")).status_code == 200
-    assert (await b.post("/api/organisation/leave", json={})).status_code == 204
-    return ids, routine_thread
+        handoff_thread = handoff.id
+    assert routine_thread is not None
+    reads = []
+    for thread_id, agent_id in (
+        (chat, pid),
+        (routine_thread, pid),
+        (handoff_thread, member),
+    ):
+        job_id = await _b_job(app, b_id, thread_id, agent_id)
+        reads += [
+            f"/api/assistant/threads/{thread_id}",
+            f"/api/assistant/threads/{thread_id}/events",
+            f"/api/assistant/jobs/{job_id}/steps",
+            f"/api/handoffs/trace/{job_id}",
+        ]
+    return ids, reads
+
+
+async def _statuses(c: httpx.AsyncClient, paths: list[str]) -> dict[str, int]:
+    return {p: (await c.get(p)).status_code for p in paths}
 
 
 async def test_route_sweep_former_member_finds_none_of_the_routes_opened_for_use(app, kdb):
@@ -1294,7 +1325,8 @@ async def test_route_sweep_former_member_finds_none_of_the_routes_opened_for_use
     a = await _user_client(app, "a@example.com")
     b = await _user_client(app, "b@example.com")
     try:
-        ids, _routine_thread = await _used_then_left(a, b)
+        ids, _reads = await _used(a, b)
+        assert (await b.post("/api/organisation/leave", json={})).status_code == 204
         by_name = dict(ids, employee_id=ids["project_id"])
         wrong = []
         for method, path in sorted(OPENED_FOR_USE):
@@ -1312,24 +1344,41 @@ async def test_route_sweep_former_member_finds_none_of_the_routes_opened_for_use
         await b.aclose()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Not built: a person's own threads on an AI employee no longer shared with them "
-    "stay readable after they leave the organisation (assistant/routes.py `_thread` checks "
-    "only that the thread is theirs). Reported to the controller, Level 10 plan 2a Task 8.",
-)
-async def test_route_sweep_former_member_finds_no_leftover_routine_thread(app, kdb):
-    """Someone who used A's shared AI employee and then left A's organisation finds nothing of
-    it: not the leftover routine thread, nor its events."""
+async def test_route_sweep_own_threads_on_a_shared_employee_follow_access(app, kdb):
+    """B's own threads and runs on A's shared AI employee (chat, routine, and a hand-off to a
+    member of its team) are B's to read while it is shared with them. Once the share is
+    withdrawn B is told so; once B has left the organisation, B finds nothing."""
     a = await _user_client(app, "a@example.com")
     b = await _user_client(app, "b@example.com")
     try:
-        _ids, routine_thread = await _used_then_left(a, b)
-        for path in (
-            f"/api/assistant/threads/{routine_thread}",
-            f"/api/assistant/threads/{routine_thread}/events",
-        ):
-            assert (await b.get(path)).status_code == 404, path
+        ids, reads = await _used(a, b)
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 200)
+        r = await a.put(f"/api/agents/{ids['project_id']}/shares", json={"audience": "only_me"})
+        assert r.status_code == 200, r.text
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 409)
+        r = await b.get(reads[0])
+        assert r.json()["detail"] == "This AI employee isn't shared with you any more."
+        r = await b.post(f"{reads[0]}/messages", json={"message": "hi"})
+        assert r.status_code == 409, r.text
+        assert (await b.post("/api/organisation/leave", json={})).status_code == 204
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 404)
+        r = await b.post(f"{reads[0]}/messages", json={"message": "hi"})
+        assert r.status_code == 404, r.text
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_route_sweep_former_member_finds_no_leftover_routine_thread(app, kdb):
+    """Someone who used A's shared AI employee and then left A's organisation (the share still
+    in place) finds nothing of it: not their chat, routine or hand-off threads, their events,
+    their runs' steps or traces."""
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    try:
+        _ids, reads = await _used(a, b)
+        assert (await b.post("/api/organisation/leave", json={})).status_code == 204
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 404)
     finally:
         await a.aclose()
         await b.aclose()

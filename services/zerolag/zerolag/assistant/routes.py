@@ -126,13 +126,37 @@ async def _helps(db: Db, user: User, thread: AssistantThread) -> bool:
     return access.role == "collaborator" and access.owner.id == thread.owner_id
 
 
+async def still_reaches(db: Db, user: User, thread: AssistantThread) -> None:
+    """A person's own thread on someone else's AI employee (a shared one, or a member reached
+    through a shared lead) is theirs only while they still reach it, checked on every read:
+    someone who left the organisation (or never had it) finds nothing, and a colleague whose
+    share was withdrawn is told so (409). Threads on their own agents, or on none, pass."""
+    from zerolag.builder.models import Project
+    from zerolag.employees import who
+
+    if thread.owner_id != user.id or not thread.agent_id:
+        return
+    project = await db.get(Project, thread.agent_id)
+    if project is None or project.owner_id == user.id or await who.reaches(db, user, project):
+        return
+    try:
+        await who.employee_for(db, user, project.id)
+    except who.SharedAway:
+        raise HTTPException(status_code=409, detail=who.SHARED_AWAY) from None
+    except LookupError:
+        pass
+    raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+
+
 async def _thread(db: Db, user: User, thread_id: str, lock: bool = False) -> AssistantThread:
-    """A thread the signed-in person may see: their own, or the helper thread they test an
-    AI employee in (owned by its owner's account). Anything else is not found."""
+    """A thread the signed-in person may see: their own (on someone else's AI employee, only
+    while they still reach it: `still_reaches`), or the helper thread they test an AI
+    employee in (owned by its owner's account). Anything else is not found."""
     stmt = select(AssistantThread).where(AssistantThread.id == thread_id)
     row = await db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None or (row.owner_id != user.id and not await _helps(db, user, row)):
         raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    await still_reaches(db, user, row)
     return row
 
 
