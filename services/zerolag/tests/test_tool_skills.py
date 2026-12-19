@@ -200,8 +200,19 @@ async def test_each_skill_is_served_filled(client, settings):
 async def test_served_sizes(client):
     """zerolag-build stays short enough to read whole; company setup points to the other
     skills instead of repeating them."""
-    assert len((await _skill(client, "zerolag-build")).splitlines()) <= 260
-    assert len((await _skill(client, SETUP)).splitlines()) <= 200
+    caps = Capabilities.model_validate((await client.get("/api/capabilities")).json())
+    filled = capability_text(caps)
+
+    async def size(name: str) -> int:
+        """Served lines with the capability text as one line: a new "Not yet" entry on the
+        server can't fail this (the 300-line served cap above still counts it)."""
+        text = await _skill(client, name)
+        assert filled in text, name
+        return len(text.replace(filled, "{{capabilities}}").splitlines())
+
+    # 260 and 200 served lines with today's 20-line capability text
+    assert await size("zerolag-build") <= 241
+    assert await size(SETUP) <= 181
 
 
 async def test_guardrails_open_and_checklist_closes(client):
@@ -340,6 +351,11 @@ async def test_company_setup_drives_the_other_skills(client):
     assert "builds nothing new until the revised roster gets a yes" in text
     assert "note it in the checklist and move on to the next one" in text
     assert "Never retry in a loop" in text
+    # a team reuses the members built for it; a missing connection is not a failed test
+    build = text.split("## Build each one", 1)[1].split("\n## ", 1)[0]
+    assert "as an existing agent, not a new one" in build
+    assert build.index("missing app connection") < build.index("Test it once")
+    assert "is not a failure" in build
     assert "I can't build that yet." in text.split("## The roster", 1)[1]
     interview = text.split("## The interview", 1)[1].split("\n## ", 1)[0]
     assert "one question at a time" in interview and "at most eight" in interview
