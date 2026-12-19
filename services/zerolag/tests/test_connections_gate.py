@@ -105,6 +105,28 @@ async def test_the_daily_limit_turns_rules_back_into_cards(app, fake):
     assert item.note == "Daily limit of 2 automatic actions reached."
 
 
+async def test_another_persons_automatic_actions_dont_use_up_the_daily_limit(app, fake):
+    """On a shared AI employee each person has their own daily limit of automatic actions:
+    someone else's always-allowed calls on the same agent don't count toward the owner's."""
+    from zerolag.accounts.models import User
+
+    plain, row = await _agent(app)
+    await _connect(app, row.owner_id)
+    await _rule(app, row.owner_id, SEND)
+    await _limit(app, row.owner_id, 2)
+    async with app.state.sessionmaker() as s:
+        rahul = User(email="rahul-auto@example.com", password_hash="x")
+        s.add(rahul)
+        await s.commit()
+    await _auto_calls(app, rahul.id, 5)  # Rahul's, on the same agent
+    await _auto_calls(app, row.owner_id, 1)
+    async with _client(app) as c:
+        first = await _post(c, plain, "app_run", _mail("a@b.co"))
+        second = await _post(c, plain, "app_run", _mail("b@b.co"))
+    assert first["ok"] is True
+    assert second["status"] == "approval_required"
+
+
 async def test_a_zero_limit_always_asks(app, fake):
     plain, row = await _agent(app)
     await _connect(app, row.owner_id)

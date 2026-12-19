@@ -90,8 +90,9 @@ async def decide(
         )
         if rule is None:
             return Decision(False, risk)
-        # Count and reserve under one lock per agent, so calls at once can't all pass the limit.
-        key = f"auto_daily:{token.agent_id}"
+        # Count and reserve under one lock per person and agent, so calls at once can't all
+        # pass the limit. Each person using a shared AI employee has the limit to themselves.
+        key = f"auto_daily:{token.owner_id}:{token.agent_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
         limit = await db.scalar(
             select(Project.auto_daily_limit).where(Project.id == token.agent_id)
@@ -101,6 +102,7 @@ async def decide(
             select(func.count())
             .select_from(AppCall)
             .where(
+                AppCall.owner_id == token.owner_id,
                 AppCall.agent_id == token.agent_id,
                 AppCall.outcome == "auto_approved",
                 AppCall.created_at >= datetime.now(UTC) - WINDOW,
