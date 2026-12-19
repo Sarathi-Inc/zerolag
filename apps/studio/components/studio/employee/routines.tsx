@@ -7,6 +7,7 @@ import { errorMessage } from "@/lib/api";
 import type { EmployeePlan } from "@/lib/data";
 import {
   NO_ROUTINES,
+  OWNER_ROUTINES_NOTE,
   getEmployee,
   lastRunText,
   routineSchedule,
@@ -109,6 +110,7 @@ export function RoutinesView({
           ))}
         </ul>
       )}
+      {detail.routines.length ? <p className="text-[13px] text-muted">{OWNER_ROUTINES_NOTE}</p> : null}
     </div>
   );
 }

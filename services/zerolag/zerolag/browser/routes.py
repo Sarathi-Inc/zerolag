@@ -20,10 +20,10 @@ from zerolag.browser import runs
 from zerolag.browser.loop import check_open
 from zerolag.browser.models import BrowserProfile, BrowserRun
 from zerolag.browser.provider import BrowserError
-from zerolag.builder.models import Project
 from zerolag.connections import approvals, crypto
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import StandingPermission
+from zerolag.employees import who
 from zerolag.http import require_json
 from zerolag.proxy.limits import studio_sentence
 from zerolag.tools.public_fetch import system_resolver
@@ -60,19 +60,15 @@ class LoginIn(BaseModel):
     start_url: str = Field(min_length=1, max_length=2000)
 
 
-async def _agent_names(db: Any, owner_id: str, rows: list[BrowserRun]) -> dict[str, str]:
+async def _agent_names(db: Any, person: User, rows: list[BrowserRun]) -> dict[str, str]:
+    """The names of the agents behind these runs that the person reaches: their own (the
+    Assistant's shown as Delegate) and AI employees shared with them."""
     ids = {r.agent_id for r in rows if r.agent_id}
     if not ids:
         return {}
-    found = await db.execute(
-        select(Project.id, Project.title, Project.kind).where(
-            Project.owner_id == owner_id, Project.id.in_(ids)
-        )
-    )
+    found = await who.usable_projects(db, person, ids)
     # the Assistant's own runs show as Delegate, its name in everything people see
-    return {
-        pid: SHOWN_NAME if kind == ASSISTANT_KIND else title for pid, title, kind in found.all()
-    }
+    return {p.id: SHOWN_NAME if p.kind == ASSISTANT_KIND else p.title for p in found}
 
 
 def _summary(r: BrowserRun, names: dict[str, str], settings: Any) -> dict[str, Any]:
@@ -101,7 +97,7 @@ def _summary(r: BrowserRun, names: dict[str, str], settings: Any) -> dict[str, A
 
 
 async def _detail(request: Request, db: Any, owner: User, r: BrowserRun) -> dict[str, Any]:
-    names = await _agent_names(db, owner.id, [r])
+    names = await _agent_names(db, owner, [r])
     out = _summary(r, names, request.app.state.settings)
     out["approval_id"] = r.approval_id if r.status == "waiting_approval" else None
     out["live_view_url"] = runs.live_view(request.app, r)
@@ -138,7 +134,7 @@ async def list_runs(request: Request, db: Db, owner: Owner) -> list[dict[str, An
             )
         ).all()
     )
-    names = await _agent_names(db, owner.id, rows)
+    names = await _agent_names(db, owner, rows)
     return [_summary(r, names, request.app.state.settings) for r in rows]
 
 

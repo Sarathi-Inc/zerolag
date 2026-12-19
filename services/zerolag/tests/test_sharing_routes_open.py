@@ -467,8 +467,10 @@ OWNER_ONLY = [
     ("POST", "/api/projects/{pid}/team-build/retry", {}),
 ]
 # Sharing management: owner-only except a collaborator removing themselves; tested in
-# test_sharing_routes.py.
+# test_sharing_routes.py (invite links) and test_share_routes.py (organisation shares).
 SHARING = [
+    ("GET", "/api/agents/{pid}/shares", None),
+    ("PUT", "/api/agents/{pid}/shares", {"audience": "only_me"}),
     ("POST", "/api/projects/{pid}/invite-links", {}),
     ("GET", "/api/projects/{pid}/sharing", None),
     ("PUT", "/api/projects/{pid}/sharing/allowance", {"helperAllowanceUsd": "1.00"}),

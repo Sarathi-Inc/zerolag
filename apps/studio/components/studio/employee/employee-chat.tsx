@@ -515,7 +515,8 @@ function OwnerChat({
   );
 }
 
-function ThreadView({
+/** One thread of an AI employee: its messages, polled, with the composer on the chat thread. */
+export function ThreadView({
   projectId,
   threadId,
   isChat,
@@ -524,6 +525,7 @@ function ThreadView({
   note,
   handoff,
   ownerApproves = false,
+  shared = false,
 }: {
   projectId: string;
   threadId: string;
@@ -536,6 +538,8 @@ function ThreadView({
   note?: string;
   /** a collaborator's own conversation: approvals show their own words */
   ownerApproves?: boolean;
+  /** the person's own thread with an AI employee shared with them (rated on their own route) */
+  shared?: boolean;
 }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [job, setJob] = useState<Job | null>(null);
@@ -650,7 +654,7 @@ function ThreadView({
               ? "Ask this AI employee to do something to test it."
               : isChat
                 ? CHAT_EMPTY
-                : note || handoff
+                : note || handoff || shared
                   ? "Nothing here yet."
                   : "This routine hasn't run yet. Use Run now on the Routines tab to try it."}
           </p>
@@ -658,9 +662,9 @@ function ThreadView({
         <EmployeeMessages
           messages={messages}
           highlight={highlight}
-          rate={{ projectId, from: threadOrigin(isChat), job }}
+          rate={{ projectId, from: threadOrigin(isChat), job, shared }}
           ownerApproves={ownerApproves}
-          traces={handoff || note || ownerApproves ? undefined : { job }}
+          traces={handoff || note || ownerApproves || shared ? undefined : { job }}
         />
         {job?.status === "error" ? (
           <p role="alert" className="text-[15px] text-danger">

@@ -469,6 +469,46 @@ async def _create_token_request(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _shared_employee(client: httpx.AsyncClient) -> tuple[str, str]:
+    """A's AI employee shared with A's organisation: (project id, share id)."""
+    from sqlalchemy import select
+
+    from zerolag.employees.models import Employee
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    employee_id, _routine_id = await _make_employee(client)
+    async with app.state.sessionmaker() as s:
+        project_id = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+    r = await client.put(f"/api/agents/{project_id}/shares", json={"audience": "organisation"})
+    assert r.status_code == 200, r.text
+    return project_id, r.json()["shares"][0]["id"]
+
+
+async def _verify_shared(client_a: httpx.AsyncClient, project_id: str, share_id: str) -> None:
+    shares = (await client_a.get(f"/api/agents/{project_id}/shares")).json()["shares"]
+    assert [x["id"] for x in shares] == [share_id]
+
+
+async def _create_shares(client: httpx.AsyncClient):
+    """For the owner's share routes: B (a stranger, or a colleague it reaches) finds nothing."""
+    project_id, share_id = await _shared_employee(client)
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_shared(client_a, project_id, share_id)
+
+    return project_id, verify
+
+
+async def _create_share(client: httpx.AsyncClient):
+    """One share: only its owner or an admin of its organisation withdraws it."""
+    project_id, share_id = await _shared_employee(client)
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_shared(client_a, project_id, share_id)
+
+    return share_id, verify
+
+
 async def _create_employee_routine(client: httpx.AsyncClient):
     employee_id, routine_id = await _make_employee(client)
 
@@ -617,6 +657,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {}}
     if "/improvements" in path and method == "POST":
         return {"json": {}}
+    if path.endswith("/shares") and method == "PUT":
+        return {"json": {"audience": "only_me"}}
     if path.endswith("/sharing/allowance"):
         return {"json": {"helperAllowanceUsd": "1.00"}}
     if path.endswith("/autonomy") and method == "PUT":
@@ -679,6 +721,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/changes"): _create_project,
     ("POST", "/api/projects/{project_id}/invite-links"): _create_project,
     ("GET", "/api/projects/{project_id}/sharing"): _create_project,
+    ("GET", "/api/agents/{project_id}/shares"): _create_shares,
+    ("PUT", "/api/agents/{project_id}/shares"): _create_shares,
+    ("DELETE", "/api/shares/{share_id}"): _create_share,
     ("PUT", "/api/projects/{project_id}/sharing/allowance"): _create_project,
     ("DELETE", "/api/projects/{project_id}/invite-links/{link_id}"): _create_project,
     ("DELETE", "/api/projects/{project_id}/collaborators/{user_id}"): _create_project,

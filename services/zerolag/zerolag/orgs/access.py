@@ -8,12 +8,14 @@ row, in any organisation) may use and edit it, never manage it."""
 
 from typing import Literal
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, false, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
+from zerolag.builder.models import Project
 from zerolag.orgs.models import Department, DepartmentMember, OrgMember, Share
 from zerolag.sharing.models import ProjectCollaborator
+from zerolag.skills.models import Skill
 
 # `manage` covers delete, sharing and owner-only settings.
 Action = Literal["use", "edit", "manage"]
@@ -23,6 +25,18 @@ Level = Literal["use", "edit"]
 _RANK = {"use": 1, "edit": 2}
 # What each share level covers. `manage` is never reached through a share.
 _COVERS: dict[str, tuple[str, ...]] = {"use": ("use",), "edit": ("use", "edit")}
+
+
+def _live(kind: str):
+    """The shared thing still exists (a share has no foreign key: it names an agent or a
+    skill), so a deleted one's share reaches nobody."""
+    if kind == "agent":
+        return (
+            exists().where(Project.id == Share.thing_id, Project.kind == "agent").correlate(Share)
+        )
+    if kind == "skill":
+        return exists().where(Skill.id == Share.thing_id).correlate(Share)
+    return false()
 
 
 def _reaching(user: User, kind: str):
@@ -50,6 +64,7 @@ def _reaching(user: User, kind: str):
     return select(Share).where(
         Share.kind == kind,
         Share.owner_id != user.id,
+        _live(kind),
         or_(
             (Share.audience_kind == "organisation")
             & (Share.audience_id == mine)

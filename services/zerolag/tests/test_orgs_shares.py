@@ -262,3 +262,28 @@ async def test_department_share_needs_the_department_in_the_viewers_own_org(db):
     await db.flush()
     assert await _allowed(db, outsider, p) == set()
     assert await visible_ids(db, outsider, "agent") == {}
+
+
+async def test_a_deleted_thing_reaches_nobody(db):
+    """A share names its thing without a foreign key: once the agent or skill is gone, it
+    reaches nobody, and deleting a skill deletes its shares."""
+    from zerolag.skills import library
+    from zerolag.skills.models import Skill
+
+    priya = await _user(db, "priya@x.io")
+    rahul = await _colleague(db, priya, "rahul@x.io")
+    org_id = await _everyone(db, priya)
+    p = await _agent(db, priya)
+    skill = Skill(owner_id=priya.id, name="tone", description="d", source="yours")
+    db.add(skill)
+    await db.flush()
+    await shares.share(db, priya, "agent", p.id, "organisation", org_id)
+    await shares.share(db, priya, "skill", skill.id, "organisation", org_id)
+    assert await visible_ids(db, rahul, "agent") == {p.id: "use"}
+    assert await visible_ids(db, rahul, "skill") == {skill.id: "use"}
+    await db.execute(delete(Project).where(Project.id == p.id))
+    assert await visible_ids(db, rahul, "agent") == {}
+    assert not await can(db, rahul, "use", "agent", priya.id, p.id)
+    await library.delete(db, priya.id, "tone")
+    assert await visible_ids(db, rahul, "skill") == {}
+    assert (await db.scalars(select(Share).where(Share.kind == "skill"))).all() == []

@@ -13,7 +13,7 @@ import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from test_browser_loop import LOGIN, RESULTS, SEARCH, FakePage, public_resolver
 from test_tools_gateway import _auth, _token
 
@@ -24,6 +24,7 @@ from zerolag.browser.models import BrowserProfile, BrowserRun
 from zerolag.builder.models import Project
 from zerolag.config import Settings
 from zerolag.connections.models import Approval
+from zerolag.orgs.models import Share
 from zerolag.proxy.tokens import ModelToken
 from zerolag.tools.models import ToolEvent
 
@@ -638,6 +639,39 @@ async def test_studio_lists_the_assistants_runs_as_delegate(app, world):
     listed = (await owner.get("/api/browser/runs")).json()
     # stored as "Assistant", shown as Delegate
     assert listed[0]["agent"] == "Delegate"
+    await owner.aclose()
+
+
+async def test_studio_names_a_shared_employees_run(app, world):
+    """A run of an AI employee shared with the person shows its name, like their own agents'."""
+    from zerolag.orgs import service as orgs
+    from zerolag.orgs import shares
+
+    owner = await _owner(app)
+    plain, _ = await _token(app, email=EMAIL)
+    run_id = (await _start(app, plain))["run_id"]
+    await _ended(app, run_id)
+    async with app.state.sessionmaker() as s:
+        me = await s.scalar(select(User).where(User.email == EMAIL))
+        priya = User(email="priya@example.com", password_hash="x")
+        s.add(priya)
+        await s.flush()
+        await orgs.create_personal_org(s, priya)
+        await orgs.accept(s, me, (await orgs.invite(s, priya, EMAIL, "member")).id)
+        shared = Project(owner_id=priya.id, title="Inbox helper", prompt="")
+        s.add(shared)
+        await s.flush()
+        org_id = (await orgs.membership(s, priya.id)).org_id
+        await shares.share(s, priya, "agent", shared.id, "organisation", org_id)
+        (await s.get(BrowserRun, run_id)).agent_id = shared.id
+        await s.commit()
+    listed = (await owner.get("/api/browser/runs")).json()
+    assert listed[0]["agent"] == "Inbox helper"
+    assert (await owner.get(f"/api/browser/runs/{run_id}")).json()["agent"] == "Inbox helper"
+    async with app.state.sessionmaker() as s:  # withdrawn: no longer named
+        await s.execute(delete(Share))
+        await s.commit()
+    assert (await owner.get("/api/browser/runs")).json()[0]["agent"] != "Inbox helper"
     await owner.aclose()
 
 

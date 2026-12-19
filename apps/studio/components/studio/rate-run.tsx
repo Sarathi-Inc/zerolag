@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { errorMessage } from "@/lib/api";
-import { rateRun, type RateFrom } from "@/lib/data";
+import { rateRun, rateSharedRun, type RateFrom } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -68,7 +68,18 @@ export function RateRunView(p: RateRunViewProps) {
 }
 
 /** Thumbs under an answer. A thumbs-down asks what it should have said; after sending it shows what became of it. */
-export function RateRun({ projectId, runId, from }: { projectId: string; runId: string; from: RateFrom }) {
+export function RateRun({
+  projectId,
+  runId,
+  from,
+  shared = false,
+}: {
+  projectId: string;
+  runId: string;
+  from: RateFrom;
+  /** the person's own run of an AI employee shared with them */
+  shared?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,7 +92,8 @@ export function RateRun({ projectId, runId, from }: { projectId: string; runId: 
     setError(null);
     try {
       const correction = rating === "down" ? text.trim() : "";
-      const item = await rateRun(projectId, { runId, rating, ...(correction ? { correction } : {}), from });
+      const body = { runId, rating, ...(correction ? { correction } : {}), from };
+      const item = await (shared ? rateSharedRun : rateRun)(projectId, body);
       setDone(item.statusText);
       setRated(rating);
       setOpen(false);
