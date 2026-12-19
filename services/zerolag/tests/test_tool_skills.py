@@ -2,6 +2,7 @@
 by the API at `/skills/<name>/SKILL.md` with live capabilities. Not the account's skill library
 (`/v1/skills`): these are what an AI tool loads to work with Zerolag."""
 
+import json
 import os
 import re
 import stat
@@ -15,6 +16,7 @@ from zerolag.outside import permissions
 from zerolag.outside.account_mcp import TOOL_PERMISSIONS
 from zerolag.public_api.core import CALLS
 from zerolag.tool_skills import routes as tool_skill_routes
+from zerolag.versions.cases import check_case
 
 NAMES = ("zerolag-build", "zerolag-connect", "zerolag-operate")
 
@@ -55,6 +57,7 @@ FIELDS = frozenset(
         "run_id",
         "task_id",
         "token_shown",
+        "token_ready",
         "waiting_for",
         "build_failed",
         "decided_via",
@@ -189,7 +192,7 @@ async def test_each_skill_is_served_filled(client, settings):
         assert isinstance(front["description"], str) and "\n" not in front["description"]
         assert settings.public_base_url.rstrip("/") in text
         assert settings.studio_base_url.rstrip("/") + "/approvals" in text
-        assert len(text.splitlines()) <= 260
+        assert len(text.splitlines()) <= 300  # the helper scripts are about 45 of these
 
 
 async def test_guardrails_open_and_checklist_closes(client):
@@ -335,76 +338,160 @@ def test_the_studio_docs_copy_the_skills():
     assert tuple(re.findall(r'label: "([^"]+)"', checklist)) == CHECKLIST
 
 
-def _fake_curl(tmp_path: Path, answer: str) -> dict[str, str]:
-    """A PATH whose `curl` records its arguments (one per line) and prints `answer`, then a
-    status, the way `-w '\\n%{http_code}'` does."""
+def _fake_curl(
+    tmp_path: Path, answer: str, code: int = 202, headers: str = "", fail: int = 0
+) -> dict[str, str]:
+    """A PATH whose `curl` records its arguments (one per line) and the config it reads on
+    stdin (`-K -`), writes `headers` to a `-D` file and prints `answer`, then `code`, the way
+    `-w '\\n%{http_code}'` does. With `fail` it exits with that code instead (28: timed out)."""
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
+    (tmp_path / "headers").write_text(headers)
+    (tmp_path / "answer").write_text(answer)
     curl = bin_dir / "curl"
     curl.write_text(
         "#!/usr/bin/env bash\n"
         f'printf "%s\\n" "$@" > "{tmp_path}/args"\n'
-        f"printf '%s\\n202' '{answer}'\n"
+        'prev=""\n'
+        'for a in "$@"; do\n'
+        f'  [ "$prev" = -K ] && [ "$a" = - ] && cat > "{tmp_path}/config"\n'
+        f'  [ "$prev" = -D ] && cat "{tmp_path}/headers" > "$a"\n'
+        "  prev=$a\n"
+        "done\n"
+        f"[ {fail} = 0 ] || exit {fail}\n"
+        f'cat "{tmp_path}/answer"; printf "\\n{code}"\n'
     )
     curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
     return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)}
 
 
+TOKEN = "zlp_not_a_real_token"
+
+
+def _helpers(tmp_path: Path) -> None:
+    for name in ("zl.sh", "zl-wait.sh"):
+        (tmp_path / name).write_text(tool_skill_routes.script(name))
+
+
+def _env(tmp_path: Path, answer: str, **kw) -> dict[str, str]:
+    return {**_fake_curl(tmp_path, answer, **kw), "ZEROLAG_API": "http://api.test",
+            "ZEROLAG_TOKEN": TOKEN}  # fmt: skip
+
+
+def _bash(tmp_path: Path, env: dict[str, str], *args: str, shell: str = "bash"):
+    return subprocess.run([shell, *args], env=env, capture_output=True, text=True,
+                          check=False, timeout=60, cwd=tmp_path)  # fmt: skip
+
+
 def test_zl_sh_makes_one_call_and_never_prints_the_token(tmp_path):
-    script = tmp_path / "zl.sh"
-    script.write_text(tool_skill_routes.script("zl.sh"))
-    env = {
-        **_fake_curl(tmp_path, '{"ok": true}'),
-        "ZEROLAG_API": "http://api.test",
-        "ZEROLAG_TOKEN": "zlp_not_a_real_token",
-    }
-    run = subprocess.run(
-        ["bash", str(script), "POST", "/v1/agents", '{"message": "x"}', "key-1"],
-        env=env, capture_output=True, text=True, check=False,
-    )  # fmt: skip
+    _helpers(tmp_path)
+    env = _env(tmp_path, '{"ok": true}')
+    run = _bash(tmp_path, env, "zl.sh", "POST", "/v1/agents", '{"message": "x"}', "key-1")
     assert run.returncode == 0, run.stderr
     assert run.stdout == '{"ok": true}\n' and run.stderr == "HTTP 202\n"
     args = (tmp_path / "args").read_text().splitlines()
     assert args[args.index("-X") + 1] == "POST" and args[-1] == "http://api.test/v1/agents"
     assert '{"message": "x"}' in args and "Idempotency-Key: key-1" in args
-    assert "Authorization: Bearer zlp_not_a_real_token" in args
-    assert "zlp_not_a_real_token" not in run.stdout + run.stderr
+    assert args[args.index("--connect-timeout") + 1] == "10"
+    assert args[args.index("--max-time") + 1] == "60"
+    # the token goes on stdin, never in curl's arguments (other processes can read those)
+    assert not any(TOKEN in a for a in args)
+    config = (tmp_path / "config").read_text()
+    assert config == f'header = "Authorization: Bearer {TOKEN}"\n'
+    assert TOKEN not in run.stdout + run.stderr
     # no token: a plain sentence, and no call
     (tmp_path / "args").unlink()
     env.pop("ZEROLAG_TOKEN")
-    run = subprocess.run(["bash", str(script), "GET", "/v1/me"], env=env, capture_output=True,
-                         text=True, check=False)  # fmt: skip
+    run = _bash(tmp_path, env, "zl.sh", "GET", "/v1/me")
     assert run.returncode != 0 and "ZEROLAG_TOKEN" in run.stderr
     assert not (tmp_path / "args").exists()
 
 
+def test_zl_sh_exits_1_on_a_refusal_and_says_when_to_retry(tmp_path):
+    _helpers(tmp_path)
+    refused = '{"detail": "That token isn\'t valid."}'
+    run = _bash(tmp_path, _env(tmp_path, refused, code=401), "zl.sh", "GET", "/v1/me")
+    assert (run.returncode, run.stdout, run.stderr) == (1, refused + "\n", "HTTP 401\n")
+    busy = '{"detail": "This token has used its 10 builder turns this hour. Try again later."}'
+    env = _env(tmp_path, busy, code=429, headers="HTTP/1.1 429\r\nretry-after: 1800\r\n\r\n")
+    run = _bash(tmp_path, env, "zl.sh", "POST", "/v1/agents/prj_1/messages", '{"message": "x"}')
+    assert run.returncode == 1 and run.stdout == busy + "\n"
+    assert run.stderr == "HTTP 429\nRetry-After: 1800 seconds\n"
+    assert TOKEN not in run.stdout + run.stderr
+    run = _bash(tmp_path, _env(tmp_path, "", fail=28), "zl.sh", "GET", "/v1/me")
+    assert run.returncode == 1 and "timed out" in run.stderr and TOKEN not in run.stderr
+
+
 def test_zl_wait_sh_stops_at_a_wanted_value(tmp_path):
-    for name in ("zl.sh", "zl-wait.sh"):
-        (tmp_path / name).write_text(tool_skill_routes.script(name))
-    env = {
-        **_fake_curl(tmp_path, '{"status": "ready"}'),
-        "ZEROLAG_API": "http://api.test",
-        "ZEROLAG_TOKEN": "zlp_not_a_real_token",
-    }
-    run = subprocess.run(
-        ["bash", str(tmp_path / "zl-wait.sh"), "/v1/agents/prj_1", ".status", "ready build_failed"],
-        env=env, capture_output=True, text=True, check=False, timeout=30,
-    )  # fmt: skip
+    _helpers(tmp_path)
+    env = _env(tmp_path, '{"status": "ready"}')
+    run = _bash(tmp_path, env, "zl-wait.sh", "/v1/agents/prj_1", ".status", "ready build_failed")
     assert (run.returncode, run.stdout) == (0, "ready\n"), run.stderr
 
 
-def test_save_use_token_takes_the_request_id_as_its_argument(tmp_path):
+def test_zl_wait_sh_stops_on_a_refusal(tmp_path):
+    """A 401 or 404 is not an empty value (`"free"`): it stops at once and says why."""
+    _helpers(tmp_path)
+    gone = '{"detail": "That agent wasn\'t found."}'
+    for code in (401, 404):
+        env = _env(tmp_path, gone, code=code)
+        run = _bash(tmp_path, env, "zl-wait.sh", "/v1/agents/prj_1/tests",
+                    '.running.status // "free"', "free")  # fmt: skip
+        assert run.returncode == 1 and run.stdout == "", run.stderr
+        assert gone in run.stderr and f"HTTP {code}" in run.stderr
+
+
+def test_zl_wait_sh_needs_jq(tmp_path):
+    _helpers(tmp_path)
+    env = _env(tmp_path, '{"status": "ready"}')
+    bin_dir = tmp_path / "bin"
+    for tool in (
+        "bash",
+        "date",
+        "dirname",
+        "sed",
+        "mktemp",
+        "rm",
+        "tail",
+        "cat",
+        "tr",
+        "sleep",
+        "grep",
+        "cut",
+    ):
+        found = subprocess.run(["which", tool], capture_output=True, text=True, check=False)
+        if found.returncode == 0:
+            (bin_dir / tool).symlink_to(found.stdout.strip())
+    env["PATH"] = str(bin_dir)  # curl and the basics, no jq
+    run = _bash(tmp_path, env, "zl-wait.sh", "/v1/agents/prj_1", ".status", "ready",
+                shell=str(bin_dir / "bash"))  # fmt: skip
+    assert run.returncode == 1 and "jq is needed" in run.stderr
+
+
+def _save_script(tmp_path: Path) -> Path:
     text = tool_skill_routes._source("zerolag-connect")  # the script has no placeholder
     body = text.split("```bash\n#!/usr/bin/env bash\nset -u\nREQUEST=", 1)[1].split("```", 1)[0]
     script = tmp_path / "save-use-token.sh"
     script.write_text("#!/usr/bin/env bash\nset -u\nREQUEST=" + body)
+    return script
+
+
+def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     (repo / ".gitignore").write_text(".env\n")
+    return repo
+
+
+def test_save_use_token_takes_the_request_id_as_its_argument(tmp_path):
+    script = _save_script(tmp_path)
+    repo = _repo(tmp_path)
     token = "zlp_" + "a" * 20
     env = {
-        **_fake_curl(tmp_path, f'{{"status": "approved", "result": {{"token": "{token}"}}}}'),
+        **_fake_curl(
+            tmp_path, f'{{"status": "approved", "result": {{"token": "{token}"}}}}', code=200
+        ),
         "ZEROLAG_API": "http://api.test",
         "ZEROLAG_TOKEN": "zlp_personal",
     }
@@ -417,4 +504,58 @@ def test_save_use_token_takes_the_request_id_as_its_argument(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout == "Saved the use token to .env.\n" and token not in run.stderr
     assert (repo / ".env").read_text() == f"ZEROLAG_USE_TOKEN={token}\n"
-    assert (tmp_path / "args").read_text().splitlines()[1] == "http://api.test/v1/requests/trq_1"
+    assert stat.S_IMODE((repo / ".env").stat().st_mode) == 0o600
+    args = (tmp_path / "args").read_text().splitlines()
+    assert args[-1] == "http://api.test/v1/requests/trq_1?reveal=token"  # the one reveal
+    assert args[args.index("--max-time") + 1] == "60"
+    assert not any("zlp_personal" in a for a in args)  # on stdin, never in the arguments
+    assert "zlp_personal" in (tmp_path / "config").read_text()
+
+
+def test_save_use_token_stops_on_a_refusal(tmp_path):
+    script = _save_script(tmp_path)
+    repo = _repo(tmp_path)
+    env = {**_fake_curl(tmp_path, '{"detail": "That token isn\'t valid."}', code=401),
+           "ZEROLAG_API": "http://api.test", "ZEROLAG_TOKEN": "zlp_personal"}  # fmt: skip
+    run = subprocess.run(["bash", str(script), "trq_1"], cwd=repo, env=env,
+                         capture_output=True, text=True, check=False, timeout=30)  # fmt: skip
+    assert run.returncode == 1 and "HTTP 401" in run.stdout
+    assert not (repo / ".env").exists()
+
+
+# --- the test cases the skills show ----------------------------------------------------------
+
+
+def _cases_in(text: str) -> list[dict]:
+    """Each `{"case": …}` the skill shows (an `…` placeholder read as text)."""
+    found, decoder, at = [], json.JSONDecoder(), 0
+    while (at := text.find('{"case":', at)) != -1:
+        case, end = decoder.raw_decode(text.replace("…", "x"), at)
+        found.append(case["case"])
+        at = end
+    return found
+
+
+def _valid(case: dict, template: str) -> bool:
+    try:
+        check_case(case, {"template": template, "tools": []})
+    except ValueError:
+        return False
+    return True
+
+
+def test_each_test_case_the_skills_show_is_valid_for_its_kind():
+    """An agent's case (chat, io) takes `example`; an AI employee's refuses it. Each case shown
+    passes the real validator for exactly one of the two, and each skill that adds tests shows
+    both."""
+    for name in ("zerolag-build", "zerolag-operate"):
+        cases = _cases_in(tool_skill_routes._source(name))
+        kinds = set()
+        for case in cases:
+            agent = all(_valid(case, t) for t in ("chat", "io"))
+            employee = _valid(case, "employee")
+            assert agent != employee, (name, case)
+            assert agent == ("example" in case), (name, case)
+            kinds.add("agent" if agent else "employee")
+        assert kinds == {"agent", "employee"}, name
+        assert "copy the shape" not in tool_skill_routes._source(name).lower()

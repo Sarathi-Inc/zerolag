@@ -52,10 +52,14 @@ What Zerolag can do today, filled in from the server:
   give them the answer's `link`, or {{studio}}/approvals. Check `GET /v1/requests/$REQUEST`
   every 30 seconds for up to 10 minutes, or until they say they are done. `status` is
   `pending`, `approving`, `approved` (see `result`), `declined`, `expired`, `stale` (ask again)
-  or `failed` (read `error`). Only the person answers requests, in Zerolag. **Never read a
-  use-token request this way:** only with the script under Use tokens.
+  or `failed` (read `error`). Only the person answers requests, in Zerolag. An approved
+  use-token request shows only `{"token_ready": true}` this way: save the token with the
+  script under Use tokens.
 - **Other 202 work** (tasks, runs): check it every 30 seconds, up to 10 minutes, then say its id.
-- **429:** wait a minute. **Errors** are `{"detail": "<sentence>"}`: show it as it is.
+- **429:** `zl.sh` prints the seconds to wait (`Retry-After`); wait that long and try once
+  more. When the sentence says "this hour", stop and tell the person: it can last up to an
+  hour. **Errors** are `{"detail": "<sentence>"}` (`zl.sh` exits 1 on any 4xx or 5xx): show
+  the sentence as it is.
 
 ## Connections: use what exists first
 
@@ -107,12 +111,15 @@ bash zl.sh POST /v1/agents/AGENT/tokens/requests '{"name": "billing backend", "e
 
 `expires_in_days` is 30, 90 or 365; `daily_cap_usd` is $0.50 up to this token's cap. Keep its `id`.
 
-Once the person approves, the **next read** of `GET /v1/requests/$REQUEST` holds the new token,
-`"result": {"token": "zlp_…"}`, once; every read after shows `{"token_shown": true}`. So poll a
-use-token request **only with this script**: never with MCP `get_request`, `zl.sh`, a plain
-curl or jq read, and never echo its body. Save it as `save-use-token.sh` in the project folder
-(no secret in it) and run it from the repo's root with the request's id as its argument,
-`bash save-use-token.sh trq_…`. It waits 30 seconds between tries, at most 20 times:
+Once the person approves, a read of `GET /v1/requests/$REQUEST` shows
+`"result": {"token_ready": true}`: the token waits, not shown and not used up. Only a read that
+asks for it, `GET /v1/requests/$REQUEST?reveal=token`, holds the new token,
+`"result": {"token": "zlp_…"}`, once; every read after shows `{"token_shown": true}`. MCP
+`get_request` never shows it. So reveal it **only with this script**, never with `zl.sh`, a
+plain curl or jq read, and never echo its body. Save it as `save-use-token.sh` in the project
+folder (no secret in it) and run it from the repo's root with the request's id as its
+argument, `bash save-use-token.sh trq_…`. It waits 30 seconds between tries, at most 20 times,
+and passes the token to curl on stdin, never on its command line:
 
 ```bash
 #!/usr/bin/env bash
@@ -123,10 +130,17 @@ for tool in curl jq git; do
   command -v "$tool" >/dev/null || { echo "$tool is needed. Install it, then run this again."; exit 1; }
 done
 git check-ignore -q .env || { echo ".env isn't git-ignored. Stop and tell the person."; exit 1; }
-H=(-H "Authorization: Bearer $ZEROLAG_TOKEN")
 lost() { echo "$1 Ask the person to revoke the new token and request another."; exit 1; }
 for try in $(seq 1 20); do
-  resp=$(curl -s "$ZEROLAG_API/v1/requests/$REQUEST" "${H[@]}")   # never echo "$resp"
+  resp=$(printf 'header = "Authorization: Bearer %s"\n' "$ZEROLAG_TOKEN" \
+    | curl -s --connect-timeout 10 --max-time 60 -K - -w '\n%{http_code}' \
+      "$ZEROLAG_API/v1/requests/$REQUEST?reveal=token")   # never echo "$resp"
+  code=${resp##*$'\n'}; resp=${resp%$'\n'*}
+  case "$code" in
+    2*) ;;
+    429|5*|000|"") unset resp; sleep 30; continue ;;  # busy, or no answer this time: retry
+    *) unset resp; echo "Zerolag refused the read (HTTP $code). Tell the person."; exit 1 ;;
+  esac
   status=$(printf '%s' "$resp" | jq -r '.status // empty' 2>/dev/null)
   if [ "$status" = approved ]; then
     token=$(printf '%s' "$resp" | jq -r '.result.token // empty'); unset resp
@@ -135,15 +149,15 @@ for try in $(seq 1 20); do
     umask 077; tmp=$(mktemp) || lost "Couldn't write .env."
     touch .env && { grep -v '^ZEROLAG_USE_TOKEN=' .env > "$tmp" || true; } \
       && printf 'ZEROLAG_USE_TOKEN=%s\n' "$token" >> "$tmp" && cat "$tmp" > .env \
-      || { rm -f "$tmp"; unset token; lost "Couldn't write .env."; }
+      && chmod 600 .env || { rm -f "$tmp"; unset token; lost "Couldn't write .env."; }
     rm -f "$tmp"; unset token
     [ "$(grep -c '^ZEROLAG_USE_TOKEN=zlp_' .env)" = 1 ] || lost "The token in .env doesn't read back."
     echo "Saved the use token to .env."; exit 0
   fi
   unset resp
   case "$status" in
-    pending|approving|"") sleep 30 ;;  # "": no answer this time (network, 429): try again
-    *) echo "The request ended as '$status'. Tell the person."; exit 1 ;;
+    pending|approving) sleep 30 ;;
+    *) echo "The request ended as '${status:-unknown}'. Tell the person."; exit 1 ;;
   esac
 done
 echo "Still waiting for the person's approval. Run this again later."; exit 1
