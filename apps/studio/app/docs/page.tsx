@@ -1,4 +1,5 @@
 import { Code, DocsSection, DocsTitle, TextLink } from "@/components/docs/prose";
+import { QuickStart } from "@/components/docs/quick-start";
 
 export default function DocsHome() {
   return (
@@ -35,7 +36,8 @@ export default function DocsHome() {
             Make a token in <TextLink href="/settings/personal-access">Settings</TextLink>, with only the permissions you need.
           </li>
           <li>
-            Give your AI tool the <TextLink href="/docs/api">API address</TextLink> and the token as <Code>ZEROLAG_TOKEN</Code>.
+            Give your AI tool the <TextLink href="/docs/api">API address</TextLink> as <Code>ZEROLAG_API</Code> and the token as{" "}
+            <Code>ZEROLAG_TOKEN</Code>, in its environment.
           </li>
           <li>
             Give it the <TextLink href="/docs/skills">skill links</TextLink>.
@@ -46,6 +48,9 @@ export default function DocsHome() {
           Every call is in the <TextLink href="/docs/api">API reference</TextLink>. What a token can and can&apos;t do is on the{" "}
           <TextLink href="/docs/security">Security</TextLink> page.
         </p>
+      </DocsSection>
+      <DocsSection title="Quick start" id="quick-start">
+        <QuickStart />
       </DocsSection>
     </>
   );
