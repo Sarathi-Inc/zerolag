@@ -325,7 +325,9 @@ Plan 2 (build and change: the `build` permission, background builder turns, appr
 Plan 3 (connect, deploy and use: the `deploy`, `admin` and `approve` permissions, deploy and pause, use tokens for backends on agent and employee addresses, connection and autonomy requests, approvals in the firm's app, the builder kept to a token's reach) built 2026-12-18, merged.
 Plan 4 (docs, skills and security: employee tasks and Delegate on `/v1`, the public `/v1` and `/mcp` reference, the public Docs, API, Skills and Security pages, the three skills for your AI tool at `/skills`, untrusted approval titles, grouped audit rows for use tokens) built 2026-12-19, not merged yet; live run pending.
 Not built yet: the owner moving high-risk approvals to the app per agent, and a notice for approvals made in an app.
-Next: the plan 4 live end-to-end run, then plan 5 (company setup skill).
+Plan 5 (the `zerolag-company-setup` skill: a whole firm set up from your AI tool, one employee at a time; a skill only, no new API) built 2026-12-19, not merged yet; live run pending.
+With plan 5 every phase of the design is built.
+Next: the live end-to-end runs for plans 4 and 5.
 
 **What it is:** a developer gives their AI tool (Claude Code or any MCP client) Zerolag's address,
 an API token and the links to Zerolag's skills and docs. The tool then designs, builds, connects,

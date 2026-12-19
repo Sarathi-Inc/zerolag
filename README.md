@@ -102,7 +102,8 @@ Claude Code, Cursor or any MCP client can build, test, deploy and run your AI em
    install's) and the token, kept in an environment variable as `ZEROLAG_TOKEN`.
 3. **Give it the skills:** `<api>/skills/zerolag-build/SKILL.md` (build and change agents),
    `<api>/skills/zerolag-connect/SKILL.md` (connect apps, and your own software calling agents)
-   and `<api>/skills/zerolag-operate/SKILL.md` (deploy, give tasks, ask Delegate, watch).
+   `<api>/skills/zerolag-operate/SKILL.md` (deploy, give tasks, ask Delegate, watch) and
+   `<api>/skills/zerolag-company-setup/SKILL.md` (set up a whole firm, one AI employee at a time).
 4. **Ask for what you want.** Risky steps, like deploying, wait for you in Zerolag (on by
    default), and connecting an app always does.
 
