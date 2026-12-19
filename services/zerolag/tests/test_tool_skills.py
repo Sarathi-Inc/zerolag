@@ -1,4 +1,5 @@
-"""The skills for your AI tool (`zerolag-build`, `zerolag-connect`, `zerolag-operate`), served
+"""The skills for your AI tool (`zerolag-build`, `zerolag-connect`, `zerolag-operate`,
+`zerolag-company-setup`), served
 by the API at `/skills/<name>/SKILL.md` with live capabilities. Not the account's skill library
 (`/v1/skills`): these are what an AI tool loads to work with Zerolag."""
 
@@ -18,7 +19,8 @@ from zerolag.public_api.core import CALLS
 from zerolag.tool_skills import routes as tool_skill_routes
 from zerolag.versions.cases import check_case
 
-NAMES = ("zerolag-build", "zerolag-connect", "zerolag-operate")
+NAMES = ("zerolag-build", "zerolag-connect", "zerolag-operate", "zerolag-company-setup")
+SETUP = "zerolag-company-setup"
 
 # The six guardrails each skill opens with (key phrases).
 GUARDRAILS = (
@@ -49,6 +51,10 @@ FIELDS = frozenset(
         "allow_other",
         "conversation_id",
         "daily_cap_usd",
+        "owner_daily_cap_usd",
+        "token_daily_cap_usd",
+        "writing_tests",
+        "already_asked",
         "expires_in_days",
         "member_ids",
         "model_tier",
@@ -166,7 +172,7 @@ def _paths_in(text: str) -> set[str]:
     return out
 
 
-async def test_index_lists_the_three(client, settings):
+async def test_index_lists_the_four(client, settings):
     r = await client.get("/skills")
     assert r.status_code == 200
     rows = r.json()
@@ -193,6 +199,24 @@ async def test_each_skill_is_served_filled(client, settings):
         assert settings.public_base_url.rstrip("/") in text
         assert settings.studio_base_url.rstrip("/") + "/approvals" in text
         assert len(text.splitlines()) <= 300  # the helper scripts are about 45 of these
+
+
+async def test_served_sizes(client):
+    """zerolag-build stays short enough to read whole; company setup points to the other
+    skills instead of repeating them."""
+    caps = Capabilities.model_validate((await client.get("/api/capabilities")).json())
+    filled = capability_text(caps)
+
+    async def size(name: str) -> int:
+        """Served lines with the capability text as one line: a new "Not yet" entry on the
+        server can't fail this (the 300-line served cap above still counts it)."""
+        text = await _skill(client, name)
+        assert filled in text, name
+        return len(text.replace(filled, "{{capabilities}}").splitlines())
+
+    # 260 and 200 served lines with today's 20-line capability text
+    assert await size("zerolag-build") <= 241
+    assert await size(SETUP) <= 181
 
 
 async def test_guardrails_open_and_checklist_closes(client):
@@ -291,6 +315,83 @@ async def test_each_skill_covers_its_calls(client):
     for text in (build, connect, operate):
         assert "/v1/skills" in text  # named once: the account's agent skills, a different thing
         assert text.count("/v1/skills") == 1
+
+
+async def test_build_skill_covers_the_live_runs_lessons(client):
+    """From the company setup live run: the test writer's cost and slot, an employee's plan
+    examples, a yes with a change, documents uploaded in Zerolag, and the two caps."""
+    build = await _skill(client, "zerolag-build")
+    assert "`writing_tests`" in build and "about $1 to $2 for an AI employee" in build
+    assert "`examples` become saved tests only for a chat or io agent" in build
+    assert "get a yes for that version before approving" in build
+    assert "/agents/$AGENT/setup" in build and "not the agent's fault" in build
+    assert "`owner_daily_cap_usd`" in build and "`token_daily_cap_usd`" in build
+
+
+async def test_company_setup_drives_the_other_skills(client):
+    text = await _skill(client, SETUP)
+    guard = text.partition("## Guardrails")[2].split("\n## ", 1)[0]
+    for phrase in (
+        "Build one agent at a time",
+        "Nothing is built before the person says yes to the roster",
+    ):
+        assert phrase in guard, phrase
+    # the sections, in order
+    heads = re.findall(r"^## (.+)$", text, re.MULTILINE)
+    assert heads == [
+        "Guardrails",
+        "Before you start",
+        "The interview",
+        "The roster",
+        "The yes",
+        "Build each one",
+        "When something fails or is declined",
+        "Before you finish",
+    ]
+    # it names the other skills for call details and copies none of them
+    for other in ("zerolag-build", "zerolag-connect", "zerolag-operate"):
+        assert other in text, other
+    assert tool_skill_routes.script("zl.sh") not in text
+    assert tool_skill_routes.script("zl-wait.sh") not in text
+    assert '{"case":' not in text and "save-use-token.sh trq_" not in text
+    for path in ("/v1/capabilities", "/v1/connections", "/v1/agents", "/v1/me"):
+        assert path in text, path
+    # the roster table's columns
+    header = next(line for line in text.splitlines() if line.startswith("| Name |"))
+    cols = [c.strip() for c in header.strip("|").split("|")]
+    assert cols == ["Name", "Kind", "What it does", "Apps", "Waits for approval", "Used by"]
+    for kind in ("AI employee", "chat agent", "input → output agent", "long task", "team lead"):
+        assert kind in text, kind
+    # a no or a change builds nothing new; a failure is noted and skipped, never looped
+    assert "builds nothing new until the revised roster gets a yes" in text
+    assert "note it in the checklist and move on to the next one" in text
+    assert "Never retry in a loop" in text
+    # a team reuses the members built for it; a missing connection is not a failed test
+    build = text.split("## Build each one", 1)[1].split("\n## ", 1)[0]
+    assert "as an existing agent, not a new one" in build
+    assert build.index("missing app connection") < build.index("Test it once")
+    assert "is not a failure" in build
+    assert "I can't build that yet." in text.split("## The roster", 1)[1]
+    interview = text.split("## The interview", 1)[1].split("\n## ", 1)[0]
+    assert "one question at a time" in interview and "at most eight" in interview
+    # roles and who uses what are always asked, and "Used by" is never guessed
+    assert "always ask 1 and 5" in interview and "head-count alone" in interview
+    assert "1. The roles in the firm" in interview and "5. Who would use each helper" in interview
+    assert '"Used by" comes from their answers, never from a guess' in interview
+    # one ask per app; requests re-read before reporting; the test writer waited for
+    assert "Ask once per app for the whole roster" in build
+    assert "Re-read each open request (`GET /v1/requests/$REQUEST`)" in build
+    assert "writing_tests" in build and "/setup" in build
+    # the firm-wide checklist, before the nine items
+    tail = text.rsplit("## Before you finish", 1)[1]
+    for item in (
+        "Sign-ins and keys",
+        "Requests waiting",
+        "Use tokens to place",
+        "Not deployed yet",
+    ):
+        assert f"**{item}:**" in tail, item
+    assert "/connections" in tail and "/approvals" in tail  # with links
 
 
 async def test_no_token_literal(client):

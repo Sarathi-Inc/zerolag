@@ -17,7 +17,12 @@ from fastapi.responses import JSONResponse, Response
 from zerolag.builder.capabilities import capabilities, capability_text
 
 FILES = Path(__file__).parent / "files"
-NAMES = ("zerolag-build", "zerolag-connect", "zerolag-operate")  # in the index's order
+NAMES = (
+    "zerolag-build",
+    "zerolag-connect",
+    "zerolag-operate",
+    "zerolag-company-setup",
+)  # in the index's order
 NOT_FOUND = "That skill wasn't found."
 HEADERS = {
     "content-security-policy": "sandbox; default-src 'none'; frame-ancestors 'none'",

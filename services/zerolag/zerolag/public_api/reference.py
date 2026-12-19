@@ -26,7 +26,13 @@ NEVER = "never"
 # Every call that can become a confirmation request (`requests.register`): when it does, and
 # a note when even then only some calls do (None: every call of it).
 CONFIRM: dict[str, tuple[str, str | None]] = {
-    requests.CONNECTION_CALL: (ALWAYS, None),
+    requests.CONNECTION_CALL: (
+        ALWAYS,
+        (
+            "Unless the app is already connected (then nothing is asked) or this token's "
+            "earlier request for it still waits (then that request comes back)."
+        ),
+    ),
     requests.USE_TOKEN_CALL: (ALWAYS, None),
     "deploy_agent": (WHEN_ON, None),
     "undeploy_agent": (WHEN_ON, None),

@@ -79,6 +79,8 @@ bash zl.sh POST /v1/agents/AGENT/connections/requests '{"app": "gmail"}'
 # The firm's own app: an HTTP API with a key, or an MCP server. Name, kind and address only.
 bash zl.sh POST /v1/agents/AGENT/connections/requests '{"kind": "http", "label": "Billing API", "address": "https://billing.example.com/api"}'
 # 202: {"request": {"id": "trq_…", "summary": "…", "status": "pending", …}, "link": "…"}
+# 200 {"connected", "message"}: already connected, nothing asked.
+# 202 with "already_asked": true: your request for that app is still waiting; use it.
 ```
 
 - Never send a key, a password or an address that carries one: the call refuses it.

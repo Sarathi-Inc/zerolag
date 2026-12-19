@@ -20,6 +20,7 @@ from zerolag.outside.keys import OutsideRefused
 from zerolag.proxy.limits import spent_this_month
 from zerolag.public_api import views
 from zerolag.public_api.core import Ctx, agent, call
+from zerolag.public_api.routes_meta import token_cap
 from zerolag.runtime import activity
 from zerolag.scoped import OwnerScope
 from zerolag.usage.summary import usage_summary
@@ -193,7 +194,9 @@ async def list_approvals_view(ctx: Ctx) -> dict[str, Any]:
 
 @call("GET", "/v1/usage", "get_usage", "read")
 async def get_usage(ctx: Ctx) -> dict[str, Any]:
-    """Your spend today and this month, your daily cap, and spend by agent."""
+    """Your spend today and this month, the caps and spend by agent. `owner_daily_cap_usd`
+    (and the older `daily_cap_usd`, the same number) is your account's cap for all spend;
+    `token_daily_cap_usd` is this token's own cap (never above yours), as `/v1/me` shows it."""
     return await get_usage_view(ctx)
 
 
@@ -208,7 +211,9 @@ async def get_usage_view(ctx: Ctx) -> dict[str, Any]:
     month = await spent_this_month(ctx.db, ctx.owner.id, datetime.now(UTC), tz=ctx.owner.timezone)
     return {
         "today_usd": summary["today"]["spentUsd"],
-        "daily_cap_usd": summary["today"]["capUsd"],
+        "daily_cap_usd": summary["today"]["capUsd"],  # kept: the owner's, as before
+        "owner_daily_cap_usd": summary["today"]["capUsd"],
+        "token_daily_cap_usd": float(round(token_cap(ctx), 2)),
         "month_usd": float(round(month, 6)),
         "by_agent_days": USAGE_DAYS,
         "by_agent": [

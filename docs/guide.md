@@ -960,7 +960,7 @@ A preview session you and a token share is charged to whoever started it.
 
 ### Skills for your AI tool
 
-Zerolag serves three skills your AI tool loads to work with it well. They are written for the
+Zerolag serves four skills your AI tool loads to work with it well. They are written for the
 tool, not for your agents: not the same as your account's skill library above (`/v1/skills`, the
 Skills page).
 
@@ -974,6 +974,11 @@ Skills page).
   write backend code that calls an agent with a use token.
 - **`zerolag-operate`:** deploy and take offline, give AI employees tasks, ask Delegate, watch
   what agents do and keep them improving.
+- **`zerolag-company-setup`:** set up a whole firm. It asks how the firm works, proposes a roster
+  of AI employees and agents as a table, and waits for your yes. Then it builds them one at a
+  time through the other three skills, connects each one's apps before testing it, notes any
+  failure and moves on, and ends with one checklist for the whole firm. It needs a token with
+  `read`, `build`, `deploy`, `admin` and `use`. It is a skill: it adds no new call (the live run's fixes refined three answers: connection requests, `/v1/usage` caps and the tests view).
 - Each opens with the same guardrails, ahead of everything else: keep the token in
   `ZEROLAG_TOKEN` and never print it, never ask for or pass on a secret (send the Zerolag link
   instead), confirm the plan with you before approving it, never turn confirmations off or
