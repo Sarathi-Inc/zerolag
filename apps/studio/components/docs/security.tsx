@@ -6,8 +6,10 @@ import { ConfirmBadge } from "./badges";
 import { Code, DocsSection, TextLink } from "./prose";
 import { useReference } from "./use-reference";
 
+/** A part built from the reference. While it loads, a placeholder; when it couldn't load,
+ * nothing here: the view says so once, at the top. */
 function FromReference({ reference, error, children }: { reference: Reference | null; error: string | null; children: (r: Reference) => React.ReactNode }) {
-  if (error) return <p>{error}</p>;
+  if (error) return null;
   if (!reference) return <Skeleton className="h-24 w-full" />;
   return <>{children(reference)}</>;
 }
@@ -17,6 +19,7 @@ function FromReference({ reference, error, children }: { reference: Reference | 
 export function SecurityView({ reference, error }: { reference: Reference | null; error: string | null }) {
   return (
     <div className="flex flex-col gap-10">
+      {error && <p role="alert">{error}</p>}
       <DocsSection title="Permissions">
         <p>A personal token does only what its permissions allow, on the agents it reaches. Anything else is refused.</p>
         <FromReference reference={reference} error={error}>
@@ -48,6 +51,7 @@ export function SecurityView({ reference, error }: { reference: Reference | null
                     <span className="font-mono text-[13px] text-text">
                       {c.method} {c.path}
                     </span>
+                    <span>{c.summary}</span>
                     <ConfirmBadge confirm={c.confirm} note={c.confirm_note} />
                   </li>
                 ))}
@@ -58,9 +62,10 @@ export function SecurityView({ reference, error }: { reference: Reference | null
 
       <DocsSection title="Spending caps">
         <p>
-          Each token has its own daily dollar cap, at most yours. Builder turns, builds, tests, improvements and tasks started
-          through the token count on its cap and on yours. At the cap, new work is refused with a sentence that says when it
-          renews.
+          Each token has its own daily dollar cap, at most yours. Work the token starts itself, such as builder turns, builds,
+          test runs, improvements and tasks, counts on its cap and on yours. Work that waits for you first, such as the build
+          after a plan you approve or a deploy, runs as you once you approve it, so it counts on your cap only. At the cap, new
+          work is refused with a sentence that says when it renews.
         </p>
         <p>
           A use token&apos;s calls to your deployed agents count on your own daily cap, not the token&apos;s, and have no
@@ -70,7 +75,7 @@ export function SecurityView({ reference, error }: { reference: Reference | null
 
       <DocsSection title="Secrets">
         <p>
-          Keys and passwords never pass through a token. When an agent needs an app, your AI tool asks for a connection and you
+          App keys and passwords never pass through a token. When an agent needs an app, your AI tool asks for a connection and you
           finish it yourself on the <TextLink href="/connections">Connections</TextLink> page. A token can read which apps are
           connected, never their secret values.
         </p>

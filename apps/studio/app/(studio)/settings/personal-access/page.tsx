@@ -14,7 +14,7 @@ export default function Page() {
       <div className="mt-2">
         <PageHeader
           title="Personal access"
-          description="Let your own AI tools, such as Claude Code, ask your AI employees for work. One personal token, one MCP server."
+          description="Let your own AI tools, such as Claude Code, build, test, deploy and improve your agents and AI employees, and give them work, with one personal token. Risky steps wait for your approval."
         />
       </div>
       <p className="mt-3 text-[13px] text-muted">

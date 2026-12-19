@@ -136,6 +136,7 @@ describe("docs pages render signed out", () => {
     expect(out).toContain("ZEROLAG_TOKEN");
     expect(out).toContain('href="/settings/personal-access"');
     expect(out).toContain('href="/docs/skills"');
+    expect(out).toContain('href="/docs/api"'); // where the API address is shown
     expect(out.match(/<li/g)?.length).toBeGreaterThanOrEqual(4);
   });
 
@@ -243,6 +244,9 @@ describe("the Security page", () => {
     // What waits for you comes from the reference.
     expect(out).toContain("/v1/connections");
     expect(out).toContain("/v1/agents/{agent_id}/plan/approve");
+    expect(out).toContain("Approve the agent's plan."); // each call's summary
+    expect(out).toContain("App keys and passwords never pass through a token.");
+    expect(out).toContain("counts on your cap only"); // an approved request's work is the owner's
     expect(out).not.toContain("/v1/me<");
     expect(out).toContain("90 days");
     expect(out).toContain('href="/connections"');
@@ -250,7 +254,7 @@ describe("the Security page", () => {
 
   it("shows a plain sentence when the reference can't load", () => {
     const out = html(createElement(SecurityView, { reference: null, error: REFERENCE_ERROR }));
-    expect(out).toContain(REFERENCE_ERROR);
+    expect(out.split(REFERENCE_ERROR).length - 1).toBe(1); // said once, not in each part
     expect(out).toContain("Settings checklist");
   });
 });

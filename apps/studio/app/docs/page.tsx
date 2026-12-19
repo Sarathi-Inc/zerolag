@@ -35,7 +35,7 @@ export default function DocsHome() {
             Make a token in <TextLink href="/settings/personal-access">Settings</TextLink>, with only the permissions you need.
           </li>
           <li>
-            Give your AI tool the API address and the token as <Code>ZEROLAG_TOKEN</Code>.
+            Give your AI tool the <TextLink href="/docs/api">API address</TextLink> and the token as <Code>ZEROLAG_TOKEN</Code>.
           </li>
           <li>
             Give it the <TextLink href="/docs/skills">skill links</TextLink>.
