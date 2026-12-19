@@ -274,3 +274,16 @@ async def test_org_writes_committed_before_response(app):
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_invite_email_is_validated_like_signup(pair):
+    a, _ = pair
+    for bad in ("not-an-email", "a@", "@example.com", "a b@example.com", "x" * 250 + "@ex.io"):
+        r = await a.post("/api/organisation/invites", json={"email": bad, "role": "member"})
+        assert r.status_code == 422, (bad, r.status_code)
+    r = await a.post(
+        "/api/organisation/invites", json={"email": "  New@Example.COM ", "role": "member"}
+    )
+    assert r.status_code == 201
+    listed = (await a.get("/api/organisation")).json()["invites"]
+    assert "new@example.com" in [i["email"] for i in listed]

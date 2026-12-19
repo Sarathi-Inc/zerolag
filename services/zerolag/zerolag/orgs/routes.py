@@ -9,12 +9,13 @@ from collections import defaultdict
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.accounts.routes import valid_email
 from zerolag.assistant.routes import session_only
 from zerolag.http import require_json
 from zerolag.orgs import service
@@ -36,6 +37,11 @@ class NameIn(BaseModel):
 class InviteIn(BaseModel):
     email: str
     role: Role
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return valid_email(v)
 
 
 class RoleIn(BaseModel):

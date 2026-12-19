@@ -22,6 +22,15 @@ router = APIRouter(prefix="/api/auth")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$")
 
 
+def valid_email(v: str) -> str:
+    """The normalised address, or ValueError (a 422 in a request body). Sign-up and
+    organisation invites check addresses the same way."""
+    v = service.normalize_email(v)
+    if len(v) > 254 or not _EMAIL_RE.match(v):
+        raise ValueError("invalid email address")
+    return v
+
+
 class Credentials(BaseModel):
     email: str
     password: str = Field(min_length=10, max_length=128)
@@ -29,10 +38,7 @@ class Credentials(BaseModel):
     @field_validator("email")
     @classmethod
     def _email(cls, v: str) -> str:
-        v = service.normalize_email(v)
-        if len(v) > 254 or not _EMAIL_RE.match(v):
-            raise ValueError("invalid email address")
-        return v
+        return valid_email(v)
 
 
 def _set_cookie(request: Request, response: Response, token: str) -> None:
