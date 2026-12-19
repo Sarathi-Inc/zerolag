@@ -39,8 +39,7 @@ from zerolag.handoffs.models import CanAsk
 from zerolag.http import require_json
 from zerolag.outside.models import FROM_OUTSIDE, EmployeeKey, EmployeeTask, PersonalToken
 from zerolag.proxy.limits import json_for_collaborator
-from zerolag.sharing.access import Agent, AgentAccess, agent_access
-from zerolag.sharing.models import ProjectCollaborator
+from zerolag.sharing.access import AgentAccess, OwnerAgent, agent_access
 
 MSG_NOT_FOUND = "That wasn't found."
 RUNS_SHOWN = 20
@@ -369,21 +368,7 @@ async def _shared_employee(db: Db, user: User, project_id: str) -> tuple[Employe
     )
     if access.role != "collaborator" or employee is None:
         raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
-    if not await _collaborates(db, user.id, employee.project_id):
-        # Reached through a use share (Level 10), not as a collaborator: no helper mode;
-        # they have their own chat with it (`/{project_id}/thread`).
-        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
     return employee, access
-
-
-async def _collaborates(db: Db, user_id: str, project_id: str) -> bool:
-    """A collaborator of the project (helper mode), not someone it is shared with for use."""
-    row = await db.scalar(
-        select(ProjectCollaborator.user_id).where(
-            ProjectCollaborator.project_id == project_id, ProjectCollaborator.user_id == user_id
-        )
-    )
-    return row is not None
 
 
 async def _live_helper_thread(
@@ -781,15 +766,10 @@ async def new_helper_conversation(project_id: str, db: Db, user: Owner) -> dict[
 
 
 @router.get("/{project_id}/helper-threads")
-async def helper_threads(access: Agent, db: Db) -> list[dict[str, Any]]:
+async def helper_threads(access: OwnerAgent, db: Db) -> list[dict[str, Any]]:
     """The owner's view of collaborators' test conversations with this AI employee, newest
     first (archived ones and removed collaborators' included). Each opens read-only through
-    the thread routes. A collaborator is told it is the owner's; anyone else, someone it is
-    shared with for use included, finds nothing."""
-    if access.role != "owner":
-        if await _collaborates(db, access.user.id, access.project.id):
-            raise HTTPException(status_code=403, detail="Only the agent's owner can do that.")
-        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    the thread routes."""
     rows = (
         await db.execute(
             select(AssistantThread, User.email)

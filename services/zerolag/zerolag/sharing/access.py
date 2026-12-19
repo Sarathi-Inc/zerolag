@@ -1,7 +1,9 @@
 """One dependency for every agent route: who may act on this agent, and as whom.
 
 A collaborator acts as the owner for that one agent (`scope` is the owner's), so every
-cost lands on the owner. Strangers get 404; owner-only routes refuse collaborators with 403.
+cost lands on the owner. Strangers, and people the agent is only shared with (a use share:
+they use it as themselves through the employee routes), get 404; owner-only routes refuse
+collaborators with 403.
 """
 
 from dataclasses import dataclass
@@ -15,7 +17,7 @@ from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
-from zerolag.orgs.access import can
+from zerolag.orgs.access import can, is_collaborator
 from zerolag.scoped import OwnerScope
 
 
@@ -43,6 +45,11 @@ async def agent_access(
         raise HTTPException(status_code=404, detail="Not found")
     if project.owner_id == user.id:
         return AgentAccess(OwnerScope(db, user.id), project, user, "owner", user)
+    if not await is_collaborator(db, user, project.id):
+        # Reached through a share only (Level 10): they use it as themselves (their own chat,
+        # apps and memory through the employee routes), never act as the owner on its agent
+        # routes.
+        raise HTTPException(status_code=404, detail="Not found")
     # A collaborator. An AI employee is shared in helper mode: its owner-only routes
     # (routines, pause, the owner's chat, outside access, approvals) stay keyed on the owner's id.
     owner = await db.get(User, project.owner_id)

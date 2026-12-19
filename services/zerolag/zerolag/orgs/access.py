@@ -82,19 +82,24 @@ async def share_level(
     return await _shared_level(db, user, kind, thing_id)
 
 
+async def is_collaborator(db: AsyncSession, user: User, project_id: str) -> bool:
+    """A collaborator of this agent (a `ProjectCollaborator` row): they edit it acting as its
+    owner. Someone it is only shared with (a share) is not one."""
+    row = await db.scalar(
+        select(ProjectCollaborator.user_id).where(
+            ProjectCollaborator.project_id == project_id,
+            ProjectCollaborator.user_id == user.id,
+        )
+    )
+    return row is not None
+
+
 async def can(
     db: AsyncSession, user: User, action: Action, kind: str, owner_id: str, thing_id: str
 ) -> bool:
     if owner_id == user.id:
         return True
-    if kind == "agent" and action in ("use", "edit"):
-        row = await db.scalar(
-            select(ProjectCollaborator.user_id).where(
-                ProjectCollaborator.project_id == thing_id,
-                ProjectCollaborator.user_id == user.id,
-            )
-        )
-        if row is not None:
-            return True
+    if kind == "agent" and action in ("use", "edit") and await is_collaborator(db, user, thing_id):
+        return True
     level = await _shared_level(db, user, kind, thing_id)
     return level is not None and action in _COVERS[level]

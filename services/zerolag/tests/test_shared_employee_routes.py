@@ -580,3 +580,53 @@ async def test_owner_only_routes_404_for_user(app):
     finally:
         await priya_c.aclose()
         await rahul_c.aclose()
+
+
+async def test_use_share_is_not_a_collaborator_on_agent_routes(app, kdb):
+    """A use share lets a person use an AI employee as themselves; it never makes them a
+    collaborator acting as the owner. Every agent route (`agent_access`) is "not found" for
+    them, while a real collaborator keeps what they had."""
+    from zerolag.sharing.models import ProjectCollaborator
+
+    (priya_c, priya), (rahul_c, _rahul), _employee_row = await _setup(app)
+    carol_c, carol = await _person(app, "carol@elsewhere.io")  # a collaborator, any org
+    async with app.state.sessionmaker() as db:
+        project = Project(owner_id=priya, title="Mailer", prompt="p", status="ready")
+        db.add(project)
+        await db.flush()
+        db.add(ProjectCollaborator(project_id=project.id, user_id=carol, added_by=priya))
+        await db.commit()
+        pid = project.id
+    await _share(app, priya, pid)
+    gets = (
+        f"/api/projects/{pid}",
+        f"/api/projects/{pid}/versions",
+        f"/api/projects/{pid}/feedback",
+        f"/api/projects/{pid}/changes",
+        f"/api/projects/{pid}/cases",
+        f"/api/projects/{pid}/preview",
+        f"/api/knowledge/agents/{pid}",
+    )
+    try:
+        for path in gets:
+            r = await rahul_c.get(path)
+            assert r.status_code == 404, (path, r.status_code, r.text)
+            # the collaborator reaches each route just as the owner does (a plain project
+            # without a template answers some with 409, for both)
+            r, owner_r = await carol_c.get(path), await priya_c.get(path)
+            assert r.status_code == owner_r.status_code != 404, (path, r.status_code, r.text)
+        # builder turns: refused before the body is read for the person; the collaborator
+        # reaches the route (an empty body is only invalid)
+        r = await rahul_c.post(f"/api/projects/{pid}/messages", json={})
+        assert r.status_code == 404, r.text
+        r = await carol_c.post(f"/api/projects/{pid}/messages", json={})
+        assert r.status_code == 422, r.text
+        # owner-only sharing: the collaborator is told it is the owner's; the person finds nothing
+        assert (await rahul_c.get(f"/api/projects/{pid}/sharing")).status_code == 404
+        assert (await carol_c.get(f"/api/projects/{pid}/sharing")).status_code == 403
+        assert (await priya_c.get(f"/api/projects/{pid}/sharing")).status_code == 200
+        r = await rahul_c.post(f"/api/projects/{pid}/invite-links", json={})
+        assert r.status_code == 404
+    finally:
+        for c in (priya_c, rahul_c, carol_c):
+            await c.aclose()
