@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.accounts.service import normalize_email
-from zerolag.orgs.models import Department, Organisation, OrgInvite, OrgMember
+from zerolag.orgs.models import Department, DepartmentMember, Organisation, OrgInvite, OrgMember
 
 Role = Literal["admin", "member"]
 
@@ -29,6 +29,12 @@ OTHERS_IN_YOURS = (
     "Remove them or ask them to leave first."
 )
 INVITE_EXPIRED = "That invite has expired. Ask for a new one."
+DUPLICATE_DEPARTMENT = "There's already a department with that name."
+EVERYONE_FIXED = (
+    "Everyone always includes the whole organisation, so it can't be renamed or removed."
+)
+NOT_IN_ORG = "Everyone here must be in your organisation."
+BAD_DEPARTMENT_NAME = "A department name must be 1 to 60 characters."
 NOT_FOUND = "Not found"
 
 
@@ -73,17 +79,21 @@ async def _lock_orgs(db: AsyncSession, *org_ids: str) -> None:
 
 
 async def _locked_membership(db: AsyncSession, user_id: str) -> OrgMember:
-    """The person's membership, read again after their organisation is locked."""
+    """The person's membership, read again after their organisation is locked. If they moved
+    to another organisation in between, lock that one and read again, until it holds still."""
     org_id = (await membership(db, user_id)).org_id
-    await _lock_orgs(db, org_id)
-    m = await db.scalar(
-        select(OrgMember)
-        .where(OrgMember.user_id == user_id)
-        .execution_options(populate_existing=True)
-    )
-    if m is None:
-        raise OrgError(404, NOT_FOUND)
-    return m
+    while True:
+        await _lock_orgs(db, org_id)
+        m = await db.scalar(
+            select(OrgMember)
+            .where(OrgMember.user_id == user_id)
+            .execution_options(populate_existing=True)
+        )
+        if m is None:
+            raise OrgError(404, NOT_FOUND)
+        if m.org_id == org_id:
+            return m
+        org_id = m.org_id
 
 
 async def _admin(db: AsyncSession, by: User) -> OrgMember:
@@ -181,12 +191,14 @@ async def accept(db: AsyncSession, user: User, invite_id: str) -> OrgMember:
     if not _live(inv):
         raise OrgError(410, INVITE_EXPIRED)
     current = await _locked_membership(db, user.id)
+    # Only the locked organisation may be left: if they moved again, the lock above followed.
     if current.org_id == inv.org_id:
         raise OrgError(409, ALREADY_IN)
     if await _member_count(db, current.org_id) > 1:
         raise OrgError(409, OTHERS_IN_YOURS)
     # The old organisation is the person's own, empty of anyone else: it goes (cascade). The
     # things they own hang off the user, not the organisation, so nothing else changes.
+    await _drop_department_rows(db, user.id)
     await db.delete(current)
     await db.flush()
     await db.execute(delete(Organisation).where(Organisation.id == current.org_id))
@@ -232,12 +244,17 @@ async def set_role(db: AsyncSession, by: User, user_id: str, role: Role) -> OrgM
     return target
 
 
+async def _drop_department_rows(db: AsyncSession, user_id: str) -> None:
+    await db.execute(delete(DepartmentMember).where(DepartmentMember.user_id == user_id))
+
+
 async def _take_out(db: AsyncSession, org_id: str, target: OrgMember) -> None:
     """Move a member out into a fresh personal organisation, last-admin rule applied. The
     caller holds the organisation lock."""
     if target.role == "admin" and await _admin_count(db, org_id) <= 1:
         raise OrgError(409, LAST_ADMIN)
     user = await db.get(User, target.user_id)
+    await _drop_department_rows(db, target.user_id)
     await db.delete(target)
     await db.flush()
     await create_personal_org(db, user)
@@ -258,3 +275,106 @@ async def remove_member(db: AsyncSession, by: User, user_id: str) -> None:
 async def leave(db: AsyncSession, user: User) -> None:
     me = await _locked_membership(db, user.id)
     await _take_out(db, me.org_id, me)
+
+
+def _clean_name(name: str) -> str:
+    name = name.strip()
+    if not 1 <= len(name) <= 60:
+        raise OrgError(422, BAD_DEPARTMENT_NAME)
+    return name
+
+
+async def _name_taken(
+    db: AsyncSession, org_id: str, name: str, except_id: str | None = None
+) -> bool:
+    q = select(Department.id).where(
+        Department.org_id == org_id, func.lower(Department.name) == name.lower()
+    )
+    if except_id is not None:
+        q = q.where(Department.id != except_id)
+    return await db.scalar(q) is not None
+
+
+async def _department(db: AsyncSession, org_id: str, department_id: str) -> Department:
+    d = await db.get(Department, department_id)
+    if d is None or d.org_id != org_id:
+        raise OrgError(404, NOT_FOUND)
+    return d
+
+
+async def create_department(db: AsyncSession, by: User, name: str) -> Department:
+    m = await _admin(db, by)
+    name = _clean_name(name)
+    if await _name_taken(db, m.org_id, name):
+        raise OrgError(409, DUPLICATE_DEPARTMENT)
+    d = Department(org_id=m.org_id, name=name, is_default=False, created_at=datetime.now(UTC))
+    db.add(d)
+    await db.flush()
+    return d
+
+
+async def rename_department(
+    db: AsyncSession, by: User, department_id: str, name: str
+) -> Department:
+    m = await _admin(db, by)
+    d = await _department(db, m.org_id, department_id)
+    if d.is_default:
+        raise OrgError(409, EVERYONE_FIXED)
+    name = _clean_name(name)
+    if await _name_taken(db, m.org_id, name, except_id=d.id):
+        raise OrgError(409, DUPLICATE_DEPARTMENT)
+    d.name = name
+    await db.flush()
+    return d
+
+
+async def delete_department(db: AsyncSession, by: User, department_id: str) -> None:
+    m = await _admin(db, by)
+    d = await _department(db, m.org_id, department_id)
+    if d.is_default:
+        raise OrgError(409, EVERYONE_FIXED)
+    await db.delete(d)
+    await db.flush()
+
+
+async def set_department_members(
+    db: AsyncSession, by: User, department_id: str, user_ids: list[str]
+) -> list[str]:
+    m = await _admin(db, by)
+    d = await _department(db, m.org_id, department_id)
+    if d.is_default:
+        raise OrgError(409, EVERYONE_FIXED)
+    wanted = list(dict.fromkeys(user_ids))
+    in_org = set(
+        await db.scalars(
+            select(OrgMember.user_id).where(
+                OrgMember.org_id == m.org_id, OrgMember.user_id.in_(wanted)
+            )
+        )
+    )
+    if in_org != set(wanted):
+        raise OrgError(422, NOT_IN_ORG)
+    await db.execute(delete(DepartmentMember).where(DepartmentMember.department_id == d.id))
+    for uid in wanted:
+        db.add(DepartmentMember(department_id=d.id, user_id=uid))
+    await db.flush()
+    return wanted
+
+
+async def departments_of(db: AsyncSession, user_id: str) -> list[Department]:
+    """Everyone, then the departments the person is in, by name."""
+    m = await membership(db, user_id)
+    rows = await db.scalars(
+        select(Department)
+        .outerjoin(
+            DepartmentMember,
+            (DepartmentMember.department_id == Department.id)
+            & (DepartmentMember.user_id == user_id),
+        )
+        .where(
+            Department.org_id == m.org_id,
+            Department.is_default | (DepartmentMember.user_id == user_id),
+        )
+        .order_by(Department.is_default.desc(), func.lower(Department.name))
+    )
+    return list(rows)
