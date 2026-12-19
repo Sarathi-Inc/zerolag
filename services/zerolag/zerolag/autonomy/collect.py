@@ -141,7 +141,8 @@ def the_owners_run(owner_id: str) -> Any:
 async def refused_in(db: AsyncSession, job: AssistantJob) -> int:
     """The agent's actions declined while `job` ran that belong to it: of the agent's jobs
     running when an action was declined, the one that started last (a job still running
-    counts as running). Collaborators' helper jobs and their declined cards are left out."""
+    counts as running). Collaborators' helper jobs and their declined cards are left out, and
+    on a shared AI employee only the job's own person's cards and jobs are weighed."""
     started = _utc(job.created_at)
     ended = _utc(job.ended_at) if job.ended_at is not None else None
     later = aliased(AssistantJob)
@@ -149,6 +150,7 @@ async def refused_in(db: AsyncSession, job: AssistantJob) -> int:
         select(later.id)
         .where(
             later.agent_id == job.agent_id,
+            later.owner_id == job.owner_id,  # the same person's jobs only (a shared employee)
             later.id != job.id,
             or_(
                 later.created_at > job.created_at,
@@ -165,6 +167,7 @@ async def refused_in(db: AsyncSession, job: AssistantJob) -> int:
     )
     where = [
         Approval.agent_id == job.agent_id,
+        Approval.owner_id == job.owner_id,  # a card is its person's: not another's job's
         Approval.status == "rejected",
         Approval.requested_by.is_(None),  # a declined helper card isn't the agent's own
         Approval.decided_at >= started,
