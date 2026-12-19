@@ -1,4 +1,5 @@
-"""The skills for your AI tool (`zerolag-build`, `zerolag-connect`, `zerolag-operate`), served
+"""The skills for your AI tool (`zerolag-build`, `zerolag-connect`, `zerolag-operate`,
+`zerolag-company-setup`), served
 by the API at `/skills/<name>/SKILL.md` with live capabilities. Not the account's skill library
 (`/v1/skills`): these are what an AI tool loads to work with Zerolag."""
 
@@ -18,7 +19,8 @@ from zerolag.public_api.core import CALLS
 from zerolag.tool_skills import routes as tool_skill_routes
 from zerolag.versions.cases import check_case
 
-NAMES = ("zerolag-build", "zerolag-connect", "zerolag-operate")
+NAMES = ("zerolag-build", "zerolag-connect", "zerolag-operate", "zerolag-company-setup")
+SETUP = "zerolag-company-setup"
 
 # The six guardrails each skill opens with (key phrases).
 GUARDRAILS = (
@@ -166,7 +168,7 @@ def _paths_in(text: str) -> set[str]:
     return out
 
 
-async def test_index_lists_the_three(client, settings):
+async def test_index_lists_the_four(client, settings):
     r = await client.get("/skills")
     assert r.status_code == 200
     rows = r.json()
@@ -193,6 +195,13 @@ async def test_each_skill_is_served_filled(client, settings):
         assert settings.public_base_url.rstrip("/") in text
         assert settings.studio_base_url.rstrip("/") + "/approvals" in text
         assert len(text.splitlines()) <= 300  # the helper scripts are about 45 of these
+
+
+async def test_served_sizes(client):
+    """zerolag-build stays short enough to read whole; company setup points to the other
+    skills instead of repeating them."""
+    assert len((await _skill(client, "zerolag-build")).splitlines()) <= 260
+    assert len((await _skill(client, SETUP)).splitlines()) <= 200
 
 
 async def test_guardrails_open_and_checklist_closes(client):
@@ -291,6 +300,59 @@ async def test_each_skill_covers_its_calls(client):
     for text in (build, connect, operate):
         assert "/v1/skills" in text  # named once: the account's agent skills, a different thing
         assert text.count("/v1/skills") == 1
+
+
+async def test_company_setup_drives_the_other_skills(client):
+    text = await _skill(client, SETUP)
+    guard = text.partition("## Guardrails")[2].split("\n## ", 1)[0]
+    for phrase in (
+        "Build one agent at a time",
+        "Nothing is built before the person says yes to the roster",
+    ):
+        assert phrase in guard, phrase
+    # the sections, in order
+    heads = re.findall(r"^## (.+)$", text, re.MULTILINE)
+    assert heads == [
+        "Guardrails",
+        "Before you start",
+        "The interview",
+        "The roster",
+        "The yes",
+        "Build each one",
+        "When something fails or is declined",
+        "Before you finish",
+    ]
+    # it names the other skills for call details and copies none of them
+    for other in ("zerolag-build", "zerolag-connect", "zerolag-operate"):
+        assert other in text, other
+    assert tool_skill_routes.script("zl.sh") not in text
+    assert tool_skill_routes.script("zl-wait.sh") not in text
+    assert '{"case":' not in text and "save-use-token.sh trq_" not in text
+    for path in ("/v1/capabilities", "/v1/connections", "/v1/agents", "/v1/me"):
+        assert path in text, path
+    # the roster table's columns
+    header = next(line for line in text.splitlines() if line.startswith("| Name |"))
+    cols = [c.strip() for c in header.strip("|").split("|")]
+    assert cols == ["Name", "Kind", "What it does", "Apps", "Waits for approval", "Used by"]
+    for kind in ("AI employee", "chat agent", "input → output agent", "long task", "team lead"):
+        assert kind in text, kind
+    # a no or a change builds nothing new; a failure is noted and skipped, never looped
+    assert "builds nothing new until the revised roster gets a yes" in text
+    assert "note it in the checklist and move on to the next one" in text
+    assert "Never retry in a loop" in text
+    assert "I can't build that yet." in text.split("## The roster", 1)[1]
+    interview = text.split("## The interview", 1)[1].split("\n## ", 1)[0]
+    assert "one question at a time" in interview and "at most eight" in interview
+    # the firm-wide checklist, before the nine items
+    tail = text.rsplit("## Before you finish", 1)[1]
+    for item in (
+        "Sign-ins and keys",
+        "Requests waiting",
+        "Use tokens to place",
+        "Not deployed yet",
+    ):
+        assert f"**{item}:**" in tail, item
+    assert "/connections" in tail and "/approvals" in tail  # with links
 
 
 async def test_no_token_literal(client):

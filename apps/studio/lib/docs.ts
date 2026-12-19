@@ -114,6 +114,8 @@ export const SKILL_DOES: Record<string, string> = {
     "Uses the app connections you already have, asks you to connect new ones in Zerolag (keys never pass through your tool), asks for use tokens, and writes backend code that calls your agents.",
   "zerolag-operate":
     "Deploys agents and takes them offline, gives AI employees tasks, asks Delegate, watches what agents do, and keeps them improving.",
+  "zerolag-company-setup":
+    "Asks how your firm works, proposes a roster of AI employees and agents, and after your yes builds them one at a time, ending with one checklist for the whole firm.",
 };
 
 export const DOCS_NAV = [
