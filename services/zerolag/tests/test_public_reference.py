@@ -74,6 +74,7 @@ async def test_confirm_follows_the_requests_table(client):
     noted = {n for n, c in calls.items() if c["confirm_note"] is not None}
     assert noted == {
         "approve_plan", "keep_improvement", "revert_version", "set_autonomy", "set_can_ask",
+        token_requests.CONNECTION_CALL,
     }  # fmt: skip
     for name in noted:
         note = calls[name]["confirm_note"]
