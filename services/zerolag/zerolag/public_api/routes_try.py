@@ -288,7 +288,8 @@ async def preview_run_view(ctx: Ctx, project_id: str, text: Any) -> dict[str, An
     except ValidationError:
         raise OutsideRefused(422, BAD_INPUT) from None
     project = (await _session(ctx, project_id)).project
-    run = _data(await preview.preview_run(ctx.request, None, project, body))  # type: ignore[arg-type]
+    shown = await preview.preview_run(ctx.request, None, project, body)  # type: ignore[arg-type]
+    run = _data(shown)
     run_id = run.get("run_id") if isinstance(run, dict) else None
     if not _id_ok(run_id):  # the agent's own text: never passed on as an id
         raise OutsideRefused(502, AGENT_FAILED)

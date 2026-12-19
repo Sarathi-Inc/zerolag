@@ -417,7 +417,7 @@ async def test_run_holds_the_agents_run_slot(app, monkeypatch):
         assert row.stage == "Running the saved tests on v2"
         assert not improve_run.end_if_interrupted(row)  # this process owns it
     r = await c.post(f"/api/projects/{pid}/cases/runs", json={"version": 2})
-    assert (r.status_code, r.json()["detail"]) == (409, runs.BUSY)
+    assert (r.status_code, r.json()["detail"]) == (409, runs.IMPROVING)
     gate.set()
     row = await _done(app, iid)
     assert row.status == "review"

@@ -19,6 +19,7 @@ from zerolag.public_api import views
 from zerolag.public_api.core import Ctx, agent, call
 from zerolag.versions import cases as saved
 from zerolag.versions import routes as version_routes
+from zerolag.versions import runs
 from zerolag.versions.models import CaseRun
 
 KINDS = ("chat", "io", "task")
@@ -171,14 +172,19 @@ async def list_tests_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
         }
         for c in listed["cases"]
     ]
+    # What holds the agent's one run slot right now (a new test run waits for it to end):
+    # a test run, a version check, an improvement or Zerolag writing the agent's tests.
+    held = await runs.holder(ctx.db, project_id)
+    running = None if held is None else {**held, "status": "running"}
     try:
         run = await version_routes.get_latest_run(access, ctx.request)
     except HTTPException:  # no run yet
-        return {"cases": cases, "latest_run": None}
+        return {"cases": cases, "latest_run": None, "running": running}
     row = await ctx.db.get(CaseRun, run["id"])
     finished = run["status"] == "done"  # a running or errored run has no honest tally
     return {
         "cases": cases,
+        "running": running,
         "latest_run": {
             "id": run["id"],
             "status": run["status"],
@@ -234,6 +240,8 @@ async def get_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
         "id": latest["id"],
         "status": latest["status"],
         "summary": latest["sentence"],
+        # why a failed improvement stopped: Zerolag's own plain sentence, never a secret
+        "error": latest["error"],
         "at": latest["createdAt"],
     }
 
