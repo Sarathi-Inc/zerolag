@@ -21,7 +21,8 @@ export interface Me {
 export interface PendingInvite {
   id: string;
   organisation_name: string;
-  invited_by_email: string;
+  /** null when the inviter's account is gone */
+  invited_by_email: string | null;
   role: "admin" | "member";
   expires_at: string;
 }

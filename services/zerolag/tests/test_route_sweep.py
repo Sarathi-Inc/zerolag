@@ -508,9 +508,16 @@ async def _create_org_invite(client: httpx.AsyncClient):
 async def _org_member(client: httpx.AsyncClient):
     rid = (await client.get("/api/auth/me")).json()["id"]
 
+    async def snapshot(c: httpx.AsyncClient) -> tuple[str, dict[str, str]]:
+        org = (await c.get("/api/organisation")).json()
+        return org["id"], {m["user_id"]: m["role"] for m in org["members"]}
+
+    before = await snapshot(client)  # captured per case, after any colleague has joined
+
     async def verify(client_a: httpx.AsyncClient) -> None:
-        members = (await client_a.get("/api/organisation")).json()["members"]
-        assert {m["user_id"]: m["role"] for m in members}[rid] == "admin"  # still in, still admin
+        # same organisation, same people, same roles: nobody was moved or removed
+        assert await snapshot(client_a) == before
+        assert before[1][rid] == "admin"
 
     return rid, verify
 

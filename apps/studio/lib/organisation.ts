@@ -44,7 +44,7 @@ export const LEAVE_CONFIRM = "You'll move to an organisation of your own. Your t
 export const INVITE_PRIVACY = "Your agents, AI employees and memory come with you and stay private.";
 
 /** The line on Home for one waiting invite. */
-export const inviteLine = (invitedBy: string, organisation: string) => `${invitedBy} invited you to join ${organisation}.`;
+export const inviteLine = (invitedBy: string | null, organisation: string) => `${invitedBy ?? "Someone"} invited you to join ${organisation}.`;
 
 const B = "/api/organisation";
 const member = (id: string) => `${B}/members/${encodeURIComponent(id)}`;

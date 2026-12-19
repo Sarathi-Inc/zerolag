@@ -415,9 +415,10 @@ keeps their things.
 always includes the whole organisation and can't be renamed or removed. Departments exist for
 sharing, which comes next.
 
-In code, the package is `services/zerolag/zerolag/orgs/` (routes under `/api/organisation`). Every
-permission check goes through `can` in `orgs/access.py`, and a test sweeps the routes to prove a
-colleague without a share reaches nothing.
+In code, the package is `services/zerolag/zerolag/orgs/` (routes under `/api/organisation`). Agent routes
+check access through `can` in `orgs/access.py`; the other owner checks still use `OwnerScope` and
+move to `can` in plan 2. A test sweeps the routes to prove a colleague without a share reaches
+nothing.
 
 ## Sharing an agent
 

@@ -370,7 +370,7 @@ work and nothing it started goes live.
 
 ---
 
-## Level 10 — Organisations, departments and sharing (planned)
+## Level 10 — Organisations, departments and sharing (in progress)
 
 > Added 2026-12-17 (owner decision); comes after Level 9 is built. Called **departments** (not
 > teams) so it never clashes with Level 9's teams of agents.

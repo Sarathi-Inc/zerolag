@@ -40,11 +40,13 @@ export function OrganisationView({ org, selfId, reload }: { org: Organisation; s
       <NameSection org={org} isAdmin={isAdmin} reload={reload} />
       <PeopleSection org={org} selfId={selfId} isAdmin={isAdmin} reload={reload} />
       <DepartmentsSection org={org} isAdmin={isAdmin} reload={reload} />
-      <div>
-        <Button variant="secondary" onClick={() => setLeaving(true)}>
-          Leave organisation
-        </Button>
-      </div>
+      {org.members.length > 1 && (
+        <div>
+          <Button variant="secondary" onClick={() => setLeaving(true)}>
+            Leave organisation
+          </Button>
+        </div>
+      )}
       <ConfirmDialog
         open={leaving}
         onOpenChange={setLeaving}

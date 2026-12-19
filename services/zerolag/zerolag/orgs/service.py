@@ -199,8 +199,12 @@ async def accept(db: AsyncSession, user: User, invite_id: str) -> OrgMember:
     inv = await _my_invite(db, user, invite_id)
     current = await membership(db, user.id)
     await _lock_orgs(db, current.org_id, inv.org_id)
-    await db.refresh(inv)
-    if not _live(inv):
+    # Read again under the lock; a concurrent move elsewhere may have deleted the organisation
+    # and, with it, the invite.
+    inv = await db.scalar(
+        select(OrgInvite).where(OrgInvite.id == invite_id).execution_options(populate_existing=True)
+    )
+    if inv is None or not _live(inv):
         raise OrgError(410, INVITE_EXPIRED)
     current = await _locked_membership(db, user.id)
     # Only the locked organisation may be left: if they moved again, the lock above followed.

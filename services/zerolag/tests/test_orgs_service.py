@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from zerolag.accounts.models import User
@@ -132,6 +132,29 @@ async def test_expired_invite(sm):
         inv = await service.invite(db, a, "b@x.io", "member")
         inv.expires_at = datetime.now(UTC) - timedelta(seconds=1)
         await db.commit()
+    async with sm() as db:
+        with pytest.raises(OrgError) as e:
+            await service.accept(db, b, inv.id)
+    assert (e.value.status, e.value.detail) == (410, EXPIRED)
+
+
+async def test_accept_when_the_invite_is_gone_after_the_lock_is_expired_not_500(sm, monkeypatch):
+    """The inviting organisation is deleted (cascading the invite) between the load and the lock."""
+    a = await _user(sm, "a@x.io")
+    b = await _user(sm, "b@x.io")
+    async with sm() as db:
+        inv = await service.invite(db, a, "b@x.io", "member")
+        org_id = inv.org_id
+        await db.commit()
+    real = service._lock_orgs
+
+    async def lock(db, *org_ids):
+        async with sm() as other:
+            await other.execute(delete(Organisation).where(Organisation.id == org_id))
+            await other.commit()
+        await real(db, *org_ids)
+
+    monkeypatch.setattr(service, "_lock_orgs", lock)
     async with sm() as db:
         with pytest.raises(OrgError) as e:
             await service.accept(db, b, inv.id)

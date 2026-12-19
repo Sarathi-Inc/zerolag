@@ -153,6 +153,11 @@ describe("organisation calls", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it("hides Leave organisation when the person is the only member", () => {
+    const solo = { ...make("admin"), members: [make("admin").members[0]], invites: [] };
+    expect(view(solo)).not.toContain("Leave organisation");
+  });
+
   it("the view is keyed by organisation id, so another organisation resets its form state", () => {
     const a = organisationView(make("admin"), "u1", async () => {});
     const b = organisationView({ ...make("admin"), id: "o2" }, "u1", async () => {});
@@ -169,6 +174,11 @@ describe("Home invite notice", () => {
     expect(h).toContain(">Join<");
     expect(h).toContain(">Decline<");
     expect(h).toContain("Your agents, AI employees and memory come with you and stay private.");
+  });
+  it("says Someone when the inviter's account is gone", () => {
+    const h = renderToStaticMarkup(createElement(InviteNotices, { invites: [{ ...invite, invited_by_email: null }] }));
+    expect(h).toContain("Someone invited you to join Acme.");
+    expect(org.inviteLine(null, "Acme")).toBe("Someone invited you to join Acme.");
   });
   it("shows nothing without invites", () => {
     expect(renderToStaticMarkup(createElement(InviteNotices, { invites: [] }))).toBe("");

@@ -1,6 +1,6 @@
 # Level 10 — Organisations, departments and sharing: design
 
-Status: draft for the owner's review (2026-12-18), after the builder check. Points marked
+Status: Approved by the owner 2026-12-18. Points marked
 *(builder's call)* were settled by Claude and are for the owner to check. Starts from the owner's decisions of 2026-12-17
 in `docs/agent-builder-capability-levels.md` (Level 10) and the conversation of 2026-12-18.
 
