@@ -98,8 +98,8 @@ Claude Code, Cursor or any MCP client can build, test, deploy and run your AI em
 
 1. **Make a token** in Settings, then Personal access. Give it only the permissions the work
    needs. It is shown once.
-2. **Give your AI tool** Zerolag's API address (`http://localhost:8000` here, or your own
-   install's) and the token, kept in an environment variable as `ZEROLAG_TOKEN`.
+2. **Give your AI tool** Zerolag's API address as `ZEROLAG_API` (`http://localhost:8000` here,
+   or your own install's) and the token as `ZEROLAG_TOKEN`, both in its environment.
 3. **Give it the skills:** `<api>/skills/zerolag-build/SKILL.md` (build and change agents),
    `<api>/skills/zerolag-connect/SKILL.md` (connect apps, and your own software calling agents)
    `<api>/skills/zerolag-operate/SKILL.md` (deploy, give tasks, ask Delegate, watch) and
@@ -107,8 +107,31 @@ Claude Code, Cursor or any MCP client can build, test, deploy and run your AI em
 4. **Ask for what you want.** Risky steps, like deploying, wait for you in Zerolag (on by
    default), and connecting an app always does.
 
-The public docs are in the Studio at `/docs`: the API and MCP reference, the skills, and how
-tokens are kept safe.
+Quick start, for example with Claude Code. Make the token with `read`, `build`, `deploy`,
+`admin` and `use` (add `approve` only if your own app will answer approvals), then:
+
+```bash
+export ZEROLAG_API=http://localhost:8000
+export ZEROLAG_TOKEN=zlp_…   # paste your token; never commit it
+claude
+```
+
+and give it this first message, with what you want at the end. The token stays in your shell;
+never paste it into the message.
+
+```text
+You can use Zerolag through its API at $ZEROLAG_API with the token in $ZEROLAG_TOKEN.
+Read these skills first and follow them:
+- http://localhost:8000/skills/zerolag-build/SKILL.md
+- http://localhost:8000/skills/zerolag-connect/SKILL.md
+- http://localhost:8000/skills/zerolag-operate/SKILL.md
+- http://localhost:8000/skills/zerolag-company-setup/SKILL.md
+
+Then: Build an AI employee that answers our support inbox and asks me before it sends anything.
+```
+
+The public docs are in the Studio at `/docs`, with the same quick start filled in with your
+install's addresses, the API and MCP reference, the skills, and how tokens are kept safe.
 
 ## What Zerolag can build
 

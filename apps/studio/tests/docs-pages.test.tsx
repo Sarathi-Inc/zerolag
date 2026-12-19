@@ -22,6 +22,7 @@ import SkillsPage from "@/app/docs/skills/page";
 import SecurityPage from "@/app/docs/security/page";
 import { ApiReferenceView } from "@/components/docs/api-reference";
 import { SkillsView } from "@/components/docs/skills-list";
+import { QUICK_PERMISSIONS, QuickStartView, envLines, firstMessage } from "@/components/docs/quick-start";
 import { SecurityView } from "@/components/docs/security";
 import {
   REFERENCE_ERROR,
@@ -134,6 +135,8 @@ describe("docs pages render signed out", () => {
     expect(h).toContain("How building works");
     expect(h).toContain("Start in four steps");
     expect(out).toContain("ZEROLAG_TOKEN");
+    expect(out).toContain("ZEROLAG_API");
+    expect(h).toContain("Quick start");
     expect(out).toContain('href="/settings/personal-access"');
     expect(out).toContain('href="/docs/skills"');
     expect(out).toContain('href="/docs/api"'); // where the API address is shown
@@ -312,5 +315,35 @@ describe("links to the docs", () => {
     const out = html(createElement(Page));
     expect(out).toContain('href="/docs"');
     expect(out).toContain('href="/docs/skills"');
+  });
+});
+
+describe("quick start", () => {
+  const api = "https://api.example.test";
+  const urls = [`${api}/skills/zerolag-build/SKILL.md`, `${api}/skills/zerolag-company-setup/SKILL.md`];
+
+  it("sets both variables from this Zerolag's API address, with a placeholder token", () => {
+    const env = envLines(api);
+    expect(env).toContain(`export ZEROLAG_API=${api}`);
+    expect(env).toContain("export ZEROLAG_TOKEN=zlp_…");
+    expect(env).not.toMatch(/zlp_[A-Za-z0-9]/);
+  });
+
+  it("the first message names both variables and every skill link", () => {
+    const msg = firstMessage(urls);
+    expect(msg).toContain("$ZEROLAG_API");
+    expect(msg).toContain("$ZEROLAG_TOKEN");
+    for (const u of urls) expect(msg).toContain(u);
+  });
+
+  it("renders the permissions to pick, both blocks and copy buttons", () => {
+    const out = renderToStaticMarkup(createElement(QuickStartView, { apiBase: api, skillUrls: urls }));
+    for (const p of QUICK_PERMISSIONS) expect(out).toContain(`>${p}<`);
+    expect(out).toContain(">approve<");
+    expect(out).toContain('aria-label="Environment"');
+    expect(out).toContain('aria-label="First message"');
+    expect(out).toContain('aria-label="Copy environment"');
+    expect(out).toContain('aria-label="Copy first message"');
+    expect(out).toContain(urls[1]);
   });
 });
