@@ -178,7 +178,7 @@ class JobSpec:
     system_prompt: str
     tools: list[JobTool]
     wrap_result: Callable[[str, dict], str] = wrap_untrusted
-    max_tokens: int = 4096
+    max_tokens: int = 16000
     around_tool: AroundTool | None = None
 
     def tool(self, name: str) -> JobTool | None:

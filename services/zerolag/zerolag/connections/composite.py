@@ -11,6 +11,10 @@ approved-item executor.
 create each folder along `folder_path` in Drive, upload the file there. The card shows the
 folder path, the file name and the email's subject.
 
+`ZEROLAG_SUPABASE_SAVE_ATTACHMENT` (app `supabase`): download one Gmail attachment and save it
+as an object in a private Storage bucket. It never replaces an object (one already there counts
+as saved), refuses a public bucket, and leaves out small images (signature logos).
+
 Downloads come from the provider as a file reference (a URL), fetched here through the public
 fetch checks (`tools/public_fetch.public_get`, https only): every hop's address must be public,
 redirects are re-checked, with a size cap and a timeout. The URL never appears in a result or
@@ -23,6 +27,7 @@ must say the same type.
 
 import io
 import logging
+import re
 import zipfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -42,13 +47,16 @@ from zerolag.tools.public_fetch import (
 log = logging.getLogger(__name__)
 
 MB = 1024 * 1024
-MAX_FILE_BYTES = 20 * MB  # an attachment Zerolag downloads at all
+MAX_FILE_BYTES = 50 * MB  # an attachment Zerolag downloads at all
 DRIVE_UPLOAD_MAX = 5 * MB  # GOOGLEDRIVE_UPLOAD_FILE's own limit (its description says 5 MB)
 DOWNLOAD_TIMEOUT_S = 30.0
 COMPOSITE_TIMEOUT_S = 120.0
+STORAGE_UPLOAD_S = 120.0
+STORAGE_TIMEOUT_S = 240.0
+SMALL_IMAGE_BYTES = 50 * 1024
 
 DOWNLOAD_FAILED = "The attachment couldn't be downloaded. Try again."
-TOO_BIG = "This file is over 20 MB, so it wasn't filed."
+TOO_BIG = "This file is over 50 MB, so it wasn't filed."
 TOO_BIG_FOR_DRIVE = "This file is over 5 MB, the most Drive filing can upload, so it wasn't filed."
 WRONG_TYPE = "Only PDF, Word (DOCX) and image files are filed, so this one was skipped."
 MISMATCH = "The file name doesn't match what the attachment really is, so it wasn't filed."
@@ -58,6 +66,10 @@ BAD_FOLDER = "That folder path isn't valid."
 BAD_NAME = "That file name isn't valid."
 NO_UPLOADS = "This app can't take uploads here."
 MISSING = "That attachment wasn't found."
+NOT_STORED = "Only PDF, Word, Excel and image files are saved, so this one was skipped."
+SMALL_IMAGE = "This is a small image, likely a logo, so it was skipped."
+PUBLIC_BUCKET = "That bucket is public, so Zerolag won't save email attachments there."
+BAD_BUCKET = "That project or bucket isn't valid."
 
 GMAIL = "gmail"
 DRIVE = "googledrive"
@@ -66,6 +78,13 @@ FIND_FILE = "GOOGLEDRIVE_FIND_FILE"
 CREATE_FOLDER = "GOOGLEDRIVE_CREATE_FOLDER"
 UPLOAD_FILE = "GOOGLEDRIVE_UPLOAD_FILE"
 DRIVE_FILING = "ZEROLAG_DRIVE_FILE_ATTACHMENT"
+SUPABASE = "supabase"
+GET_BUCKET = "SUPABASE_GET_STORAGE_BUCKET"
+OBJECT_INFO = "SUPABASE_GET_STORAGE_OBJECT_INFO"
+UPLOAD_OBJECT = "SUPABASE_UPLOAD_STORAGE_OBJECT"
+SUPABASE_SAVING = "ZEROLAG_SUPABASE_SAVE_ATTACHMENT"
+PROJECT_REF = re.compile(r"[a-z]{20}")
+BUCKET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 FOLDER_MIME = "application/vnd.google-apps.folder"
 MAX_FOLDER_DEPTH = 8
 MAX_SEGMENT = 100
@@ -83,7 +102,6 @@ FILEABLE = {
     ".heic": "image/heic",
     ".heif": "image/heic",
 }
-FILEABLE_MIMES = set(FILEABLE.values())
 EXTENSION = {  # each type's usual extension
     "application/pdf": ".pdf",
     DOCX: ".docx",
@@ -101,6 +119,23 @@ TYPE_NAMES = {
     "image/gif": "GIF image",
     "image/webp": "WebP image",
     "image/heic": "HEIC image",
+}
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+XLS = "application/vnd.ms-excel"
+DOC = "application/msword"
+STORABLE = {
+    **FILEABLE,
+    ".xlsx": XLSX,
+    ".xls": XLS,
+    ".doc": DOC,
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+}
+TYPE_NAMES |= {
+    XLSX: "Excel sheet",
+    XLS: "Excel sheet",
+    DOC: "Word document",
+    "image/tiff": "TIFF image",
 }
 _MIME_ALIASES = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/heif": "image/heic"}
 GENERIC_MIMES = ("", "application/octet-stream", "binary/octet-stream")
@@ -147,9 +182,9 @@ def _mime(value: str | None) -> str:
     return _MIME_ALIASES.get(plain, plain)
 
 
-def type_of_name(name: str) -> str | None:
-    """The fileable type a name's extension says, or None."""
-    return FILEABLE.get(PurePosixPath(name.lower()).suffix)
+def type_of_name(name: str, types: dict[str, str] = FILEABLE) -> str | None:
+    """The type a name's extension says, out of `types`, or None."""
+    return types.get(PurePosixPath(name.lower()).suffix)
 
 
 def _has_extension(name: str) -> bool:
@@ -157,15 +192,15 @@ def _has_extension(name: str) -> bool:
     return 1 < len(suffix) <= 6 and suffix[1:].isalnum()
 
 
-def real_type(name: str, mimetype: str | None) -> str | None:
+def real_type(name: str, mimetype: str | None, types: dict[str, str] = FILEABLE) -> str | None:
     """The fileable type of an attachment from its own (original) name and type: the two must
     agree when both say something; a generic type defers to the name. None: not fileable."""
-    by_name, given = type_of_name(name), _mime(mimetype)
+    by_name, given = type_of_name(name, types), _mime(mimetype)
     if by_name is None and _has_extension(name):
         return None  # a name that says another type (an .exe)
     if given in GENERIC_MIMES:
         return by_name
-    if given not in FILEABLE_MIMES:
+    if given not in types.values():
         return None
     return given if by_name in (None, given) else None
 
@@ -193,6 +228,29 @@ def sniff(content: bytes) -> str | None:
         except (zipfile.BadZipFile, ValueError):
             return None
     return None
+
+
+def storable_type(content: bytes, name: str) -> str | None:
+    """The type of a file to store, from its bytes; old Word and Excel files share one signature, so the name picks."""
+    if (mime := sniff(content)) is not None:
+        return mime
+    if content.startswith((b"II*\x00", b"MM\x00*")):
+        return "image/tiff"
+    if content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        said = type_of_name(name, STORABLE)
+        return said if said in (DOC, XLS) else None
+    if content.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as z:
+                return XLSX if "xl/workbook.xml" in z.namelist() else None
+        except (zipfile.BadZipFile, ValueError):
+            return None
+    return None
+
+
+def object_part(text: str) -> str:
+    """One part of an object's path, with the characters Storage refuses replaced by `_`."""
+    return re.sub(r"[^A-Za-z0-9!\-.*'()&$@=;:+,? _]", "_", text)
 
 
 def type_name(mime: str) -> str:
@@ -280,12 +338,20 @@ def attachment_ref(out: Any) -> tuple[str | None, str | None, str | None]:
 
 
 async def _do(
-    sm: Any, owner_id: str, conn: Connection, provider: ConnectionProvider, action: str, args: dict
+    sm: Any,
+    owner_id: str,
+    conn: Connection,
+    provider: ConnectionProvider,
+    action: str,
+    args: dict,
+    timeout_s: float | None = None,
 ) -> dict:
-    from zerolag.connections.tools import execute, uncapped
+    from zerolag.connections.tools import PROVIDER_TIMEOUT_S, execute, uncapped
 
     with uncapped():  # read here in code: whole, with its file links
-        ok, out = await execute(sm, owner_id, conn, provider, action, args)
+        ok, out = await execute(
+            sm, owner_id, conn, provider, action, args, timeout_s=timeout_s or PROVIDER_TIMEOUT_S
+        )
     if not ok:
         raise FileError(out)
     return out if isinstance(out, dict) else {}
@@ -324,21 +390,16 @@ async def _folder_id(
     return parent
 
 
-async def drive_file_attachment(
-    app: Any, owner_id: str, conn: Connection, provider: ConnectionProvider, args: dict
-) -> dict:
+async def _mail_attachment(
+    app: Any, owner_id: str, args: dict, original: str, types: dict[str, str], wrong_type: str
+) -> bytes:
+    """One attachment's bytes, from the owner's own Gmail."""
     from zerolag.connections.service import connection_for, provider_for, refusal_for
 
     sm = app.state.sessionmaker
-    name = clean_name(args.get("name"))
-    if not name:
-        raise FileError(BAD_NAME)
-    original = clean_name(args.get("original_name")) or name
-    segments = folder_segments(args.get("folder_path"))
     message_id, attachment_id = args.get("message_id"), args.get("attachment_id")
     if not isinstance(message_id, str) or not isinstance(attachment_id, str):
         raise FileError(MISSING)
-    # 1. the attachment, from the owner's own Gmail
     async with sm() as db:
         mail = await connection_for(db, owner_id, GMAIL)
     if sentence := refusal_for(mail):
@@ -356,9 +417,22 @@ async def drive_file_attachment(
         {"message_id": message_id, "attachment_id": attachment_id, "file_name": original},
     )
     _, given_mime, url = attachment_ref(got)
-    if _mime(given_mime) not in GENERIC_MIMES and _mime(given_mime) not in FILEABLE_MIMES:
-        raise FileError(WRONG_TYPE)
-    content = await download(app, url, MAX_FILE_BYTES)
+    if _mime(given_mime) not in GENERIC_MIMES and _mime(given_mime) not in types.values():
+        raise FileError(wrong_type)
+    return await download(app, url, MAX_FILE_BYTES)
+
+
+async def drive_file_attachment(
+    app: Any, owner_id: str, conn: Connection, provider: ConnectionProvider, args: dict
+) -> dict:
+    sm = app.state.sessionmaker
+    name = clean_name(args.get("name"))
+    if not name:
+        raise FileError(BAD_NAME)
+    original = clean_name(args.get("original_name")) or name
+    segments = folder_segments(args.get("folder_path"))
+    # 1. the attachment, from the owner's own Gmail
+    content = await _mail_attachment(app, owner_id, args, original, FILEABLE, WRONG_TYPE)
     if len(content) > DRIVE_UPLOAD_MAX:
         raise FileError(TOO_BIG_FOR_DRIVE)
     # What the bytes are decides, whatever the names say; the name must say the same.
@@ -410,5 +484,105 @@ register(
         run=drive_file_attachment,
         requires=((GMAIL, GET_ATTACHMENT),),
         allowed_as=(UPLOAD_FILE,),
+    )
+)
+
+
+# --- Supabase Storage ------------------------------------------------------------------------
+
+
+async def _private_bucket(
+    sm: Any, owner_id: str, conn: Connection, provider: ConnectionProvider, ref: str, bucket: str
+) -> None:
+    """Refuses unless the bucket says it is private."""
+    args = {"project_ref": ref, "bucket_id": bucket}
+    out = await _do(sm, owner_id, conn, provider, GET_BUCKET, args)
+    found = out.get("data") if isinstance(out.get("data"), dict) else out
+    if found.get("public") is not False:
+        raise FileError(PUBLIC_BUCKET if found.get("public") is True else BAD_BUCKET)
+
+
+async def _stored(
+    sm: Any, owner_id: str, conn: Connection, provider: ConnectionProvider, where: dict
+) -> bool:
+    """Whether an object is already at that path."""
+    try:
+        await _do(sm, owner_id, conn, provider, OBJECT_INFO, where)
+    except FileError:
+        return False
+    return True
+
+
+async def supabase_save_attachment(
+    app: Any, owner_id: str, conn: Connection, provider: ConnectionProvider, args: dict
+) -> dict:
+    """Save one Gmail attachment as a new object in a private Storage bucket."""
+    sm = app.state.sessionmaker
+    ref, bucket = args.get("project_ref"), args.get("bucket")
+    if not isinstance(ref, str) or not PROJECT_REF.fullmatch(ref):
+        raise FileError(BAD_BUCKET)
+    if not isinstance(bucket, str) or not BUCKET.fullmatch(bucket):
+        raise FileError(BAD_BUCKET)
+    name = clean_name(args.get("name"))
+    original = clean_name(args.get("original_name")) or name
+    if not name:
+        raise FileError(BAD_NAME)
+    segments = folder_segments(args.get("folder_path"))
+    path = "/".join(object_part(p) for p in (*segments, name))
+    where = {"project_ref": ref, "bucket_name": bucket, "object_path": path}
+    result = {"bucket": bucket, "path": path, "name": original}
+    await _private_bucket(sm, owner_id, conn, provider, ref, bucket)
+    if await _stored(sm, owner_id, conn, provider, where):
+        return {"saved": True, "already_there": True, **result}
+    content = await _mail_attachment(app, owner_id, args, original, STORABLE, NOT_STORED)
+    mime = storable_type(content, name)
+    if mime is None:
+        raise FileError(NOT_STORED)
+    if type_of_name(name, STORABLE) != mime:
+        raise FileError(MISMATCH)
+    if mime.startswith("image/") and len(content) < SMALL_IMAGE_BYTES:
+        return {"saved": False, "note": SMALL_IMAGE, **result}
+    upload = getattr(provider, "upload_file", None)
+    if upload is None:
+        raise FileError(NO_UPLOADS)
+    s3key = await upload(owner_id, SUPABASE, UPLOAD_OBJECT, path.split("/")[-1], mime, content)
+    up_args = {
+        **where,
+        "file": {"name": path.split("/")[-1], "mimetype": mime, "s3key": s3key},
+        "content_type": mime,
+        "x_upsert": False,
+    }
+    await _do(sm, owner_id, conn, provider, UPLOAD_OBJECT, up_args, timeout_s=STORAGE_UPLOAD_S)
+    return {"saved": True, "already_there": False, "size_bytes": len(content), **result}
+
+
+register(
+    Composite(
+        app=SUPABASE,
+        info=ActionInfo(
+            SUPABASE_SAVING,
+            "Save an email attachment to a private Supabase Storage bucket",
+            {
+                "type": "object",
+                "properties": {
+                    "project_ref": {"type": "string", "pattern": "^[a-z]{20}$"},
+                    "bucket": {"type": "string", "minLength": 1, "maxLength": 100},
+                    "folder_path": {"type": "string", "maxLength": 1000},
+                    "name": {"type": "string", "minLength": 1, "maxLength": MAX_NAME},
+                    "subject": {"type": "string", "maxLength": 500},
+                    "original_name": {"type": "string", "maxLength": MAX_NAME},
+                    "file_type": {"type": "string", "maxLength": 50},
+                    "message_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "attachment_id": {"type": "string", "minLength": 1, "maxLength": 2000},
+                },
+                "required": ["project_ref", "bucket", "name", "message_id", "attachment_id"],
+                "additionalProperties": False,
+            },
+            risk_hint="write",
+        ),
+        run=supabase_save_attachment,
+        requires=((GMAIL, GET_ATTACHMENT),),
+        allowed_as=(UPLOAD_OBJECT,),
+        timeout_s=STORAGE_TIMEOUT_S,
     )
 )

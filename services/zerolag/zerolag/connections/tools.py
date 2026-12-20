@@ -66,6 +66,7 @@ CUT = {"truncated": True, "text": TRUNCATED}
 APP_RUN_MINUTE_LIMIT = 60
 PROPOSE_READS_AT_ONCE = 8
 PROVIDER_TIMEOUT_S = 15
+MAX_CALL_S = 900.0  # one call that runs composite actions, however many it holds
 APPS_SHOWN = 25
 ACTION_NAME = re.compile(r"[A-Za-z0-9_.:-]+")
 ACTIONS_TTL_S = 300
@@ -587,6 +588,7 @@ async def execute(
     args: dict,
     *,
     app: Any = None,
+    timeout_s: float = PROVIDER_TIMEOUT_S,
 ) -> tuple[bool, Any]:
     """Run one action through its provider: (True, capped result) or (False, a plain sentence).
 
@@ -601,9 +603,7 @@ async def execute(
                 comp.run(app, owner_id, conn, provider, args), comp.timeout_s
             )
         else:
-            out = await asyncio.wait_for(
-                provider.execute(owner_id, conn, action, args), PROVIDER_TIMEOUT_S
-            )
+            out = await asyncio.wait_for(provider.execute(owner_id, conn, action, args), timeout_s)
     except composite.FileError as exc:
         return False, str(exc)
     except ComposioError as exc:
@@ -622,6 +622,18 @@ async def execute(
     if _UNCAPPED.get():
         return True, whole
     return True, cap_result(_without_file_links(whole))
+
+
+def time_limit(name: str, data: dict, default: float) -> float:
+    """How long one app tool call may take: a composite runs several steps, so it gets its own limit."""
+    if name == APP_RUN:
+        calls = [data]
+    elif name == APP_PROPOSE:
+        calls = [a for a in data.get("actions") or [] if isinstance(a, dict)]
+    else:
+        return default
+    found = (composite.get(str(c.get("app")), str(c.get("action"))) for c in calls)
+    return min(default + sum(c.timeout_s for c in found if c is not None), MAX_CALL_S)
 
 
 class _Refusal:

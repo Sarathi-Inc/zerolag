@@ -35,6 +35,8 @@ from zerolag.assistant.models import AssistantJob, AssistantStep
 from zerolag.config import Settings
 from zerolag.connections import approvals as svc
 from zerolag.connections import composite
+from zerolag.connections import tools as app_tools
+from zerolag.connections.composio import ComposioError
 from zerolag.connections.executor import run_approved
 from zerolag.connections.fake import FakeProvider
 from zerolag.connections.models import Approval, ApprovalItem, Connection
@@ -129,6 +131,8 @@ class Apps(FakeProvider):
         self.fail_once: set[str] = set()
         self.messages: dict[str, dict] = {}
         self.folders: dict[tuple[str, str], str] = {}  # (parent, name) -> id
+        self.buckets: dict[str, bool] = {"files": False}  # name -> public
+        self.objects: set[str] = set()
 
     async def execute(self, owner_id, connection, action, args):
         self.calls.append((owner_id, connection.app, action, args))
@@ -160,6 +164,17 @@ class Apps(FakeProvider):
             fid = f"fld{len(self.folders) + 1}"
             self.folders[(args.get("parent_id") or "root", args["folder_name"])] = fid
             return {"id": fid, "name": args["folder_name"]}
+        if action == composite.GET_BUCKET:
+            if args["bucket_id"] not in self.buckets:
+                raise ComposioError("Composio refused that action.")
+            return {"data": {"id": args["bucket_id"], "public": self.buckets[args["bucket_id"]]}}
+        if action == composite.OBJECT_INFO:
+            if args["object_path"] not in self.objects:
+                raise ComposioError("Composio refused that action.")
+            return {"data": {"name": args["object_path"]}}
+        if action == composite.UPLOAD_OBJECT:
+            self.objects.add(args["object_path"])
+            return {"data": {"Key": args["object_path"]}}
         if action == composite.UPLOAD_FILE:
             return {"id": "file_1", "name": args["file_to_upload"]["name"]}
         return {"ok": True}
@@ -467,6 +482,13 @@ def _with_attachment(mid: str, name: str, att: str, size: int = len(PDF)) -> dic
     return message
 
 
+@pytest.fixture(autouse=True)
+def _no_parsed_copies():
+    et._PARSED.clear()
+    yield
+    et._PARSED.clear()
+
+
 async def test_attachment_text_reads_a_pdf(app, apps, files, pypdf_only, monkeypatch):
     apps.messages["m1"] = _with_attachment("m1", "renewal.pdf", "att1")
     files["att1"] = PDF
@@ -491,20 +513,44 @@ async def test_attachment_text_reads_a_pdf(app, apps, files, pypdf_only, monkeyp
     # as the model sees it: untrusted data
     wrapped = employee_spec.brain.wrap_result(et.ATTACHMENT_TEXT, out.result)
     assert "<untrusted_data>" in wrapped
-    # capped at 30,000 characters (here, 20)
-    monkeypatch.setattr(et, "TEXT_CAP", 20)
+    assert out.result["text"].startswith("--- page 1 ---\n") and out.result["pages"] == 1
+    # capped at 60,000 characters (here, 34); the second read comes from the parsed copy
+    monkeypatch.setattr(et, "TEXT_CAP", 34)
     out = await et.attachment_text(
         ctx, {"message_id": "m1", "attachment_id": "att1", "file_name": "renewal.pdf"}
     )
-    assert out.result["truncated"] and out.result["text"].startswith("Car insurance: polic")
+    assert out.result["truncated"] and out.result["text"].startswith(
+        "--- page 1 ---\nCar insurance: poli"
+    )
     assert out.result["text"].endswith(et.TEXT_CUT)
+    assert len(apps.actions_called(composite.GET_ATTACHMENT)) == 1
+
+
+def test_attachment_pages_by_range(monkeypatch):
+    pages = [(1, "a" * 10), (2, "b" * 10), (3, "c" * 10)]
+    text, given, next_page, cut = et._page_range(pages, 2, None)
+    assert text == "--- page 2 ---\n" + "b" * 10 + "\n\n--- page 3 ---\n" + "c" * 10
+    assert (given, next_page, cut) == (3, None, False)
+    monkeypatch.setattr(et, "TEXT_CAP", 30)
+    text, given, next_page, cut = et._page_range(pages, 1, None)
+    assert text.startswith("--- page 1 ---") and (given, next_page, cut) == (1, 2, False)
+    out = et._pages_outcome("a.pdf", pages, 1, 1)
+    assert out.result["truncated"] is False and out.result["next_page"] is None
+
+
+def test_parsed_copies_are_kept_per_owner():
+    et._keep(("owner-a", "m1", "att1"), [(1, "x")])
+    assert ("owner-b", "m1", "att1") not in et._PARSED
+    for n in range(et.PARSED_KEEP + 2):
+        et._keep(("owner-a", f"m{n}", "att"), [(1, "x")])
+    assert len(et._PARSED) == et.PARSED_KEEP
 
 
 async def test_attachment_text_refuses_big_or_unknown_files(app, apps, files, monkeypatch):
-    apps.messages["m1"] = _with_attachment("m1", "huge.pdf", "att1", size=21 * composite.MB)
+    apps.messages["m1"] = _with_attachment("m1", "huge.pdf", "att1", size=51 * composite.MB)
     ctx = await _ctx(app)
     out = await et.attachment_text(ctx, {"message_id": "m1", "attachment_id": "att1"})
-    assert out.result == {"ok": False, "error": "This file is over 20 MB, so it can't be read."}
+    assert out.result == {"ok": False, "error": "This file is over 50 MB, so it can't be read."}
     out = await et.attachment_text(
         ctx, {"message_id": "m1", "attachment_id": "att1", "file_name": "tool.exe"}
     )
@@ -515,7 +561,7 @@ async def test_attachment_text_refuses_big_or_unknown_files(app, apps, files, mo
     out = await et.attachment_text(
         ctx, {"message_id": "m1", "attachment_id": "att1", "file_name": "huge.pdf"}
     )
-    assert out.result == {"ok": False, "error": "This file is over 20 MB, so it can't be read."}
+    assert out.result == {"ok": False, "error": "This file is over 50 MB, so it can't be read."}
 
 
 # --- knowledge_write -----------------------------------------------------------------------------------
@@ -826,6 +872,169 @@ async def test_the_composite_runs_at_once_only_under_a_standing_permission(app, 
     assert body["result"]["ok"] and body["result"]["result"]["filed"] is True
     assert body["result"]["result"]["folder_path"] == "My Drive"
     assert len(apps.uploads) == 1
+
+
+# --- save_attachments ---------------------------------------------------------------------------
+
+REF = "abcdefghijklmnopqrst"
+
+
+def _zip(*names: str) -> bytes:
+    import io
+    import zipfile
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for n in names:
+            z.writestr(n, "x")
+    return out.getvalue()
+
+
+def _email(*found: tuple[str, str, str]) -> dict:
+    """An email with attachments (id, name, type), sizes unknown as Gmail through Composio gives them."""
+    message = _with_attachment("m1", "x", "x")
+    message["attachmentList"] = [
+        {"attachmentId": i, "filename": n, "mimeType": m} for i, n, m in found
+    ]
+    return message
+
+
+async def _storage_ctx(app, *, always: bool) -> Ctx:
+    from zerolag.connections.models import AgentAppPermission, StandingPermission
+
+    ctx = await _ctx(app)
+    await _connect(app, ctx.owner_id, "supabase")
+    async with app.state.sessionmaker() as db:
+        db.add(
+            AgentAppPermission(
+                agent_id=ctx.agent_id,
+                app="supabase",
+                actions=[composite.UPLOAD_OBJECT],
+            )
+        )
+        if always:
+            db.add(
+                StandingPermission(
+                    owner_id=ctx.owner_id,
+                    agent_id=ctx.agent_id,
+                    app="supabase",
+                    action=composite.SUPABASE_SAVING,
+                )
+            )
+        await db.commit()
+    return ctx
+
+
+SAVE = {"message_id": "m1", "project_ref": REF, "bucket": "files", "folder_path": "unsorted/m1"}
+
+
+async def test_saving_an_emails_files_asks_once_with_one_card(app, apps, files):
+    ctx = await _storage_ctx(app, always=False)
+    apps.messages["m1"] = _email(
+        ("a", "Order.pdf", "application/pdf"), ("z", "all.zip", "application/zip")
+    )
+    out = await et.save_attachments(ctx, SAVE)
+    inner = out.result["result"]
+    assert inner["status"] == "approval_required"
+    assert inner["skipped"] == [{"name": "all.zip", "note": composite.NOT_STORED}]
+    assert not [c for c in apps.calls if c[1] == "supabase"]
+    async with app.state.sessionmaker() as db:
+        (item,) = (
+            await db.scalars(
+                select(ApprovalItem).where(ApprovalItem.approval_id == inner["approval_id"])
+            )
+        ).all()
+    assert item.label == 'Save "Order.pdf" (PDF) to files/unsorted/m1'
+
+
+async def test_saving_an_emails_files_under_a_standing_permission(app, apps, files):
+    ctx = await _storage_ctx(app, always=True)
+    apps.messages["m1"] = _email(
+        ("a", "Order.pdf", "application/octet-stream"),
+        ("b", "Order.pdf", "application/pdf"),
+        ("c", "आदेश #1.pdf", "application/pdf"),
+        ("l", "logo.png", "image/png"),
+        ("e", "fake.pdf", "application/pdf"),
+    )
+    files.update(a=PDF, b=PDF, c=PDF, l=b"\x89PNG\r\n\x1a\n" + b"0" * 100, e=b"MZ\x90\x00")
+    out = await et.save_attachments(ctx, SAVE)
+    ran = out.result["result"]["reads"]
+    assert [r["status"] for r in ran] == ["ok", "ok", "ok", "ok", "error"]
+    assert [r["result"].get("path") for r in ran[:3]] == [
+        "unsorted/m1/Order.pdf",
+        "unsorted/m1/Order (2).pdf",
+        "unsorted/m1/____ _1.pdf",
+    ]
+    assert ran[2]["result"]["name"] == "आदेश #1.pdf"
+    assert (ran[3]["result"]["saved"], ran[3]["result"]["note"]) == (False, composite.SMALL_IMAGE)
+    assert ran[4]["error"] == composite.NOT_STORED
+    first = apps.actions_called(composite.UPLOAD_OBJECT)[0]
+    assert first == {
+        "project_ref": REF,
+        "bucket_name": "files",
+        "object_path": "unsorted/m1/Order.pdf",
+        "file": {
+            "name": "Order.pdf",
+            "mimetype": "application/pdf",
+            "s3key": "fake/supabase/1/Order.pdf",
+        },
+        "content_type": "application/pdf",
+        "x_upsert": False,
+    }
+    uploads = len(apps.uploads)
+    again = await et.save_attachments(ctx, SAVE)
+    assert [r["result"]["already_there"] for r in again.result["result"]["reads"][:3]] == [True] * 3
+    assert len(apps.uploads) == uploads
+
+
+async def test_files_never_go_to_a_public_or_unknown_bucket(app, apps, files):
+    ctx = await _storage_ctx(app, always=True)
+    apps.messages["m1"] = _email(("a", "Order.pdf", "application/pdf"))
+    files["a"] = PDF
+    apps.buckets["site"] = True
+    out = await et.save_attachments(ctx, {**SAVE, "bucket": "site"})
+    assert out.result["result"]["reads"][0]["error"] == composite.PUBLIC_BUCKET
+    out = await et.save_attachments(ctx, {**SAVE, "bucket": "nothere"})
+    assert out.result["result"]["reads"][0]["status"] == "error"
+    for bad in ({"project_ref": "../x"}, {"bucket": "a/b"}):
+        out = await et.save_attachments(ctx, {**SAVE, **bad})
+        assert out.result == {"ok": False, "error": composite.BAD_BUCKET}
+    out = await et.save_attachments(ctx, {**SAVE, "folder_path": "../x"})
+    assert out.result == {"ok": False, "error": et.BAD_INPUT}
+    assert apps.uploads == []
+
+
+async def test_an_email_without_files_to_save_asks_nothing(app, apps, files):
+    ctx = await _storage_ctx(app, always=False)
+    apps.messages["m1"] = _email()
+    out = await et.save_attachments(ctx, SAVE)
+    assert out.result == {"ok": True, "files": 0, "skipped": []}
+
+
+def test_storable_types_come_from_the_bytes():
+    ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"0" * 20
+    assert composite.storable_type(_zip("xl/workbook.xml"), "a.xlsx") == composite.XLSX
+    assert composite.storable_type(_zip("a.txt"), "a.xlsx") is None
+    assert composite.storable_type(ole, "boq.xls") == composite.XLS
+    assert composite.storable_type(ole, "letter.doc") == composite.DOC
+    assert composite.storable_type(ole, "setup.msi") is None
+    assert composite.storable_type(b"II*\x00rest", "scan.tif") == "image/tiff"
+    assert composite.real_type("a.xlsx", composite.XLSX) is None  # Drive filing is unchanged
+
+
+def test_calls_that_run_composites_get_their_time():
+    saving = {"app": "supabase", "action": composite.SUPABASE_SAVING}
+    plain = {"app": "gmail", "action": "GMAIL_FETCH_EMAILS"}
+    each = composite.STORAGE_TIMEOUT_S
+    assert app_tools.time_limit("app_run", plain, 20) == 20
+    assert app_tools.time_limit("app_run", saving, 20) == 20 + each
+    assert app_tools.time_limit("app_propose", {"actions": [saving, saving, plain]}, 20) == (
+        20 + 2 * each
+    )
+    assert (
+        app_tools.time_limit("app_propose", {"actions": [saving] * 50}, 20) == app_tools.MAX_CALL_S
+    )
+    assert app_tools.time_limit("apps_list", {}, 20) == 20
 
 
 # --- fix round 1: downloads stay public, the real file decides, own bases only ----------------
