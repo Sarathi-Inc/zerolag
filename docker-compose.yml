@@ -29,7 +29,7 @@ services:
     ports:
       - "127.0.0.1:5433:5432"  # this machine only, never the LAN
     tmpfs:
-      - /var/lib/postgresql/data:size=4g
+      - /var/lib/postgresql/data:size=8g
     shm_size: 1g
     command:
       - postgres
