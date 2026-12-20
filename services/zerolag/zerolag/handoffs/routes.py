@@ -12,7 +12,8 @@ from pydantic import BaseModel
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
-from zerolag.assistant.routes import session_only
+from zerolag.assistant.models import AssistantThread
+from zerolag.assistant.routes import session_only, still_reaches
 from zerolag.autonomy import pools
 from zerolag.handoffs import members, trace
 from zerolag.handoffs.members import CanAskError, Member
@@ -87,7 +88,14 @@ async def get_options(project_id: str, db: Db, owner: Owner) -> dict[str, Any]:
 
 @trace_router.get("/trace/{job_id}")
 async def get_trace(job_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
-    """The task's root and every hand-off under it; any job of the chain may be given."""
+    """The task's root and every hand-off under it; any job of the chain may be given. A
+    task on someone else's AI employee shows only while the person still reaches it."""
+    root = await trace.root_of(db, owner.id, job_id)
+    if root is None:
+        raise HTTPException(status_code=404, detail=trace.NOT_FOUND)
+    thread = await db.get(AssistantThread, root.thread_id)
+    if thread is not None:
+        await still_reaches(db, owner, thread)
     found = await trace.trace(db, owner.id, job_id, settings=request.app.state.settings)
     if found is None:
         raise HTTPException(status_code=404, detail=trace.NOT_FOUND)

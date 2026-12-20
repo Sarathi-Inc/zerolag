@@ -7,7 +7,8 @@ learned from it (`autonomy.decide.ask_reason`). At most one item per sent-back h
 unique `feedback_items.handoff_id`), so a retried tool step adds nothing.
 
 The run is the member's: an AI employee's hand-off job, or the deployed agent's own run id
-(kept in the hand-off's sealed result).
+(kept in the hand-off's sealed result). Only for the member owner's own hand-offs: a send-back
+in another person's run of a shared lead records nothing.
 """
 
 import contextvars
@@ -58,6 +59,14 @@ async def record_send_back(app: Any, db: Any, handoff: Handoff, what_to_fix: str
     sorting it. Returns its id, or None when the hand-off already has one (or the member's
     inbox is full, or its contents can't be sealed). Commits `db`."""
     settings = app.state.settings
+    owner_id = await db.scalar(
+        select(Project.owner_id).where(Project.id == handoff.callee_project_id)
+    )
+    if owner_id != handoff.owner_id:
+        # Someone else's run of a shared lead: their request and the member's answer are
+        # theirs, and the "what to fix" is the lead's own words about them, so nothing lands
+        # in the member owner's inbox. (A "user" item is only ever the person's own comment.)
+        return None
     if await db.scalar(select(FeedbackItem.id).where(FeedbackItem.handoff_id == handoff.id)):
         return None
     result = (jobs.unseal(handoff.result_json, settings) or {}) if handoff.result_json else {}

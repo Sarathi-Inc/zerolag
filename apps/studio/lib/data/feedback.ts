@@ -23,8 +23,9 @@ export interface FeedbackItem {
   /** `rollback`: a run that went wrong on a version the agent rolled back by itself;
    *  `collaborator`: someone the owner shared the agent with */
   /** `handoff`: another agent sent the answer back (its "what to fix" is the note) */
-  source: "owner" | "caller" | "rollback" | "collaborator" | "handoff" | "token";
-  runId: string;
+  /** `user`: someone using the owner's shared AI employee (their run is never named: no run id) */
+  source: "owner" | "caller" | "rollback" | "collaborator" | "handoff" | "token" | "user";
+  runId: string | null;
   rating: "up" | "down";
   correction: string | null;
   input: string | null;
@@ -43,6 +44,20 @@ export interface FeedbackItem {
   caseId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** a `user` item: the server's note (their messages and app data stay private) */
+  note?: string;
+  /** a `user` item: the step that went wrong (or the last one), names only */
+  step?: FeedbackStep | null;
+}
+
+/** A step of a run, by name only: the tool and, for an app call, its app and action. */
+export interface FeedbackStep {
+  tool: string;
+  app: string | null;
+  action: string | null;
+  status: string;
+  /** one of Zerolag's sentences, never the app's */
+  error: string | null;
 }
 
 export type FeedbackCounts = Record<FeedbackStatus, number>;
@@ -63,6 +78,11 @@ export type RateFrom = "test" | "activity" | "chat" | "routine";
 /** Rate a run (an agent's run, or an AI employee's job). */
 export const rateRun = (id: string, body: { runId: string; rating: "up" | "down"; correction?: string; from: RateFrom }) =>
   api<FeedbackItem>(base(id), { method: "POST", body });
+
+/** Rate your own run of an AI employee shared with you: the owner's inbox gets your comment and
+ *  the step that went wrong, never what you asked or your apps' data. */
+export const rateSharedRun = (id: string, body: { runId: string; rating: "up" | "down"; correction?: string; from: RateFrom }) =>
+  api<{ statusText: string }>(`/api/employees/${encodeURIComponent(id)}/feedback`, { method: "POST", body });
 
 export function listFeedback(id: string, opts: { status?: string | null; label?: string | null; cursor?: string | null } = {}) {
   const q = new URLSearchParams();

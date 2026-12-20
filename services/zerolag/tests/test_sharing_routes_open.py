@@ -467,8 +467,10 @@ OWNER_ONLY = [
     ("POST", "/api/projects/{pid}/team-build/retry", {}),
 ]
 # Sharing management: owner-only except a collaborator removing themselves; tested in
-# test_sharing_routes.py.
+# test_sharing_routes.py (invite links) and test_share_routes.py (organisation shares).
 SHARING = [
+    ("GET", "/api/agents/{pid}/shares", None),
+    ("PUT", "/api/agents/{pid}/shares", {"audience": "only_me"}),
     ("POST", "/api/projects/{pid}/invite-links", {}),
     ("GET", "/api/projects/{pid}/sharing", None),
     ("PUT", "/api/projects/{pid}/sharing/allowance", {"helperAllowanceUsd": "1.00"}),
@@ -496,6 +498,13 @@ HELPER = [
     ("POST", "/api/employees/{pid}/helper-thread/new", {}),
     ("GET", "/api/employees/{pid}/helper-threads", None),
 ]
+# A person using a shared AI employee (Level 10): their own routine switch and their own
+# ratings. A collaborator without a use share finds nothing.
+PERSONAL = [
+    ("PUT", "/api/employees/{pid}/routines/r_key/me", {"enabled": True}),
+    ("POST", "/api/employees/{pid}/feedback", {"runId": "r9", "rating": "up", "from": "chat"}),
+    ("GET", "/api/employees/{pid}/feedback", None),
+]
 NOT_SHARED = [
     ("GET", "/api/agents/{pid}/permissions", None),
     ("DELETE", "/api/agents/{pid}/permissions/gmail/send", None),
@@ -503,6 +512,7 @@ NOT_SHARED = [
     ("GET", "/api/agents/{pid}/auto-limit", None),
     ("PUT", "/api/agents/{pid}/auto-limit", {"limit": 5}),
     *OUTSIDE,
+    *PERSONAL,
 ]
 
 

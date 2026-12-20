@@ -94,13 +94,12 @@ def outside_messages(input: str, data: dict | None, key_name: str) -> list[dict]
 
 async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     async with ctx.app.state.sessionmaker() as db:
-        employee = await db.scalar(
-            select(Employee).where(
-                Employee.project_id == ctx.agent_id, Employee.owner_id == ctx.owner_id
-            )
-        )
+        # By project: the job may be a person's run of an employee shared with them (its
+        # access was checked when `start_job` created it; work already running finishes).
+        employee = await db.scalar(select(Employee).where(Employee.project_id == ctx.agent_id))
         if employee is None:
             raise LookupError("no such employee")
+        agent_owner = employee.owner_id
         plan = await load_plan(db, employee.project_id, employee.prd_version)
         refs = await skill_tools.pinned_refs(db, employee.project_id, employee.prd_version)
         version = await current_version(db, employee.project_id)
@@ -136,7 +135,8 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     names = {t.name for t in tools}
     tools += [t for name, t in _EXTRA.items() if name not in names and name not in skip]
     tools, memory = await brain.with_memory(ctx, tools)
-    skills, skill_section = await skill_tools.for_agent(ctx, refs)
+    # Pinned skills resolve in the agent owner's library, also in a person's run of it.
+    skills, skill_section = await skill_tools.for_agent(ctx, refs, owner_id=agent_owner)
     tools += skills
     # Level 9: one ask tool per agent on its Can ask list (none on a helper thread).
     from zerolag.handoffs.tools import ask_tools

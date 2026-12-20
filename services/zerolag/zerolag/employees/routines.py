@@ -29,6 +29,13 @@ whose emails come without a time) backs off (5, 15, 60 minutes, then hourly) and
 in a plain sentence; reconnecting Gmail makes it check again at once.
 
 Each run is an `employee` job on the routine's own thread, opened by "Routine: <name>".
+
+Routines per person (Level 10): the owner's state of each routine is its `employee_routines`
+row. Someone the AI employee is shared with for use has their own state of it in
+`employee_routine_people` (off until they turn it on) and their own routine thread; their
+runs, polls and cursor are theirs: the job, the poll's token and the Gmail connection are
+their own. Their access is checked again at every firing (`who.employee_for`): once it is gone,
+the routine is turned off for them and nothing starts.
 """
 
 import json
@@ -40,6 +47,7 @@ from zoneinfo import ZoneInfo
 from croniter import croniter
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
@@ -47,8 +55,14 @@ from zerolag.assistant.identity import AgentIdentity
 from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
 from zerolag.connections import tools as app_tools
 from zerolag.connections.service import connection_for
+from zerolag.employees import who
 from zerolag.employees.identity import routine_title
-from zerolag.employees.models import Employee, EmployeeRoutine, EmployeeScanPage
+from zerolag.employees.models import (
+    Employee,
+    EmployeeRoutine,
+    EmployeeRoutinePerson,
+    EmployeeScanPage,
+)
 from zerolag.employees.spec import KIND, routine_limits, routine_messages
 from zerolag.employees.tools import FETCH_EMAILS, GMAIL, _when
 from zerolag.proxy.limits import is_limit_refusal
@@ -138,16 +152,22 @@ async def tick(app: Any, now: datetime) -> None:
             await db.commit()
     except Exception:
         log.exception("old scan pages couldn't be pruned")  # the routines still run
-    for routine_id, seen in await _due(app, now):
+    for routine_id, person_id, seen in await _due(app, now):
         try:
-            await _claim_and_fire(app, routine_id, seen, now)
+            await _claim_and_fire(app, routine_id, seen, now, person_id=person_id)
         except Exception:
             log.exception("a routine couldn't be run")
 
 
-async def _due(app: Any, now: datetime) -> list[tuple[str, datetime | None]]:
-    """(routine id, its next_run_at as seen) for each routine to fire now: due ones, and
-    new-mail routines backing off whose Gmail has been reconnected since it failed."""
+async def _due(app: Any, now: datetime) -> list[tuple[str, str | None, datetime | None]]:
+    """(routine id, the person whose state it is or None for the owner's, its next_run_at as
+    seen) for each routine to fire now: due ones, and new-mail routines backing off whose
+    Gmail has been reconnected since it failed."""
+    owners = [(rid, None, seen) for rid, seen in await _owners_due(app, now)]
+    return owners + await _people_due(app, now)
+
+
+async def _owners_due(app: Any, now: datetime) -> list[tuple[str, datetime | None]]:
     async with app.state.sessionmaker() as db:
         base = (
             select(EmployeeRoutine.id, EmployeeRoutine.next_run_at)
@@ -192,6 +212,49 @@ async def _due(app: Any, now: datetime) -> list[tuple[str, datetime | None]]:
     return [(r[0], r[1]) for r in due]
 
 
+async def _people_due(app: Any, now: datetime) -> list[tuple[str, str, datetime | None]]:
+    """The same for the routines people turned on for themselves. A disabled account's (the
+    person's or the agent owner's) wait, unchanged; access is checked when each one fires."""
+    owner, person = aliased(User), aliased(User)
+    state = EmployeeRoutinePerson
+    base = (
+        select(state)
+        .join(EmployeeRoutine, EmployeeRoutine.id == state.routine_id)
+        .join(Employee, Employee.id == EmployeeRoutine.employee_id)
+        .join(owner, owner.id == Employee.owner_id)
+        .join(person, person.id == state.owner_id)
+        .where(
+            Employee.status == "active",
+            state.enabled.is_(True),
+            owner.disabled_at.is_(None),
+            person.disabled_at.is_(None),
+        )
+    )
+    async with app.state.sessionmaker() as db:
+        due = [
+            (row.routine_id, row.owner_id, row.next_run_at)
+            for row in (
+                await db.scalars(
+                    base.where((state.next_run_at.is_(None)) | (state.next_run_at <= now)).order_by(
+                        state.next_run_at.asc().nulls_first()
+                    )
+                )
+            ).all()
+        ]
+        waiting = (
+            await db.scalars(
+                base.where(EmployeeRoutine.kind == "new_mail", state.next_run_at > now)
+            )
+        ).all()
+        for row in waiting:
+            cursor = row.cursor_json or {}
+            if not cursor.get("failures"):
+                continue
+            if await _reconnected(db, row.owner_id, cursor.get("failed_at")):
+                due.append((row.routine_id, row.owner_id, row.next_run_at))
+    return due
+
+
 async def _reconnected(db: AsyncSession, owner_id: str, failed_at: Any) -> bool:
     conn = await connection_for(db, owner_id, GMAIL)
     if conn is None or conn.status != "active" or not isinstance(failed_at, str):
@@ -204,51 +267,89 @@ async def _reconnected(db: AsyncSession, owner_id: str, failed_at: Any) -> bool:
     return changed > failed
 
 
-async def _claim_and_fire(app: Any, routine_id: str, seen: datetime | None, now: datetime) -> None:
+State = EmployeeRoutine | EmployeeRoutinePerson
+
+
+async def _claim_and_fire(
+    app: Any,
+    routine_id: str,
+    seen: datetime | None,
+    now: datetime,
+    *,
+    person_id: str | None = None,
+) -> None:
+    """Fire the owner's state of the routine, or with `person_id` that person's."""
+    model: Any = EmployeeRoutine if person_id is None else EmployeeRoutinePerson
     async with app.state.sessionmaker() as db:
         # The claim: locked only while next_run_at is still what this tick saw. Another
         # tick holding it (or that already moved it) means this one leaves it alone.
-        unchanged = (
-            EmployeeRoutine.next_run_at.is_(None)
-            if seen is None
-            else EmployeeRoutine.next_run_at == seen
+        unchanged = model.next_run_at.is_(None) if seen is None else model.next_run_at == seen
+        if person_id is None:
+            stmt = select(EmployeeRoutine).where(EmployeeRoutine.id == routine_id, unchanged)
+        else:
+            stmt = select(EmployeeRoutinePerson).where(
+                EmployeeRoutinePerson.routine_id == routine_id,
+                EmployeeRoutinePerson.owner_id == person_id,
+                unchanged,
+            )
+        state: State | None = await db.scalar(
+            stmt.with_for_update(skip_locked=True).execution_options(populate_existing=True)
         )
-        routine = await db.scalar(
-            select(EmployeeRoutine)
-            .where(EmployeeRoutine.id == routine_id, unchanged)
-            .with_for_update(skip_locked=True)
-            .execution_options(populate_existing=True)
-        )
-        if routine is None or not routine.enabled:
+        if state is None or not state.enabled:
             return
+        person = state if isinstance(state, EmployeeRoutinePerson) else None
+        routine = state if person is None else await db.get(EmployeeRoutine, routine_id)
+        if routine is None:
+            return
+        assert isinstance(routine, EmployeeRoutine)
         employee = await db.get(Employee, routine.employee_id)
         if employee is None or employee.status != "active":
             return
-        if routine.kind == "schedule" and seen is None:
-            # Not scheduled yet (new, rescheduled, resumed): its first time from now.
-            routine.next_run_at = _next_at(routine, now, _poll_s(app))
+        if person is not None and not await _still_shared(db, person.owner_id, employee):
+            # Their access is gone: off for them (turned on again only by them), nothing runs.
+            person.enabled = False
+            person.next_run_at = None
+            person.last_outcome = who.SHARED_AWAY
             await db.commit()
             return
-        ran = await _ran_since(db, routine, seen) if routine.kind == "schedule" else None
+        if routine.kind == "schedule" and seen is None:
+            # Not scheduled yet (new, rescheduled, resumed): its first time from now.
+            state.next_run_at = _next_at(routine, now, _poll_s(app))
+            await db.commit()
+            return
+        runner = person.owner_id if person is not None else employee.owner_id
+        ran = await _ran_since(db, routine.id, runner, seen) if routine.kind == "schedule" else None
         if ran is not None:
             # A run for this due time started already (the process stopped before the
             # claim was saved): never a second one.
-            routine.next_run_at = _next_at(routine, now, _poll_s(app))
-            if routine.last_job_id != ran:
-                routine.last_job_id = ran
-                routine.last_outcome = STARTED
+            state.next_run_at = _next_at(routine, now, _poll_s(app))
+            if state.last_job_id != ran:
+                state.last_job_id = ran
+                state.last_outcome = STARTED
             await db.commit()
             return
-        await fire(app, db, routine, employee, now)
+        await fire(app, db, routine, employee, now, person=person)
+
+
+async def _still_shared(db: AsyncSession, person_id: str, employee: Employee) -> bool:
+    """Whether `person_id` (not its owner) may use this AI employee through a share now."""
+    try:
+        _employee, access = await who.employee_for(db, person_id, employee.project_id)
+    except LookupError:  # SharedAway too
+        return False
+    return access in ("use", "edit")
 
 
 def _poll_s(app: Any) -> int:
     return int(app.state.settings.employee_poll_seconds)
 
 
-async def _thread_id(db: AsyncSession, routine: EmployeeRoutine) -> str | None:
+async def _thread_id(db: AsyncSession, routine_id: str, runner_id: str) -> str | None:
+    """The routine's thread of the person running it (the owner's, or a sharer's own)."""
     return await db.scalar(
-        select(AssistantThread.id).where(AssistantThread.routine_id == routine.id)
+        select(AssistantThread.id).where(
+            AssistantThread.routine_id == routine_id, AssistantThread.owner_id == runner_id
+        )
     )
 
 
@@ -261,12 +362,12 @@ async def _active_job(db: AsyncSession, thread_id: str) -> str | None:
 
 
 async def _ran_since(
-    db: AsyncSession, routine: EmployeeRoutine, due: datetime | None
+    db: AsyncSession, routine_id: str, runner_id: str, due: datetime | None
 ) -> str | None:
-    """The job already started for this due time (or later), if any."""
+    """The job already started for this due time (or later) on the runner's thread, if any."""
     if due is None:
         return None
-    thread_id = await _thread_id(db, routine)
+    thread_id = await _thread_id(db, routine_id, runner_id)
     if thread_id is None:
         return None
     return await db.scalar(
@@ -288,24 +389,31 @@ async def fire(
     now: datetime,
     *,
     manual: bool = False,
+    person: EmployeeRoutinePerson | None = None,
 ) -> tuple[str | None, str]:
-    """Run `routine` now: `routine` is locked in `db`'s open transaction, which this commits
-    (or rolls back on a concurrency refusal, leaving the routine due). Returns (the job id
-    or None, the outcome sentence). `manual` (Run now): a schedule keeps its next time, an
-    active previous run raises RoutineBusy, and a refusal is raised as JobRefused."""
+    """Run `routine` now: its state (`routine` itself, the owner's, or `person`, someone's it
+    is shared with) is locked in `db`'s open transaction, which this commits (or rolls back
+    on a concurrency refusal, leaving the routine due). Returns (the job id or None, the
+    outcome sentence). `manual` (Run now): a schedule keeps its next time, an active previous
+    run raises RoutineBusy, and a refusal is raised as JobRefused."""
+    state: State = person if person is not None else routine
+    runner = AgentIdentity(
+        person.owner_id if person is not None else employee.owner_id, employee.project_id
+    )
+    person_id = person.owner_id if person is not None else None
     poll_s = _poll_s(app)
-    next_at = routine.next_run_at if manual and routine.kind == "schedule" else None
+    next_at = state.next_run_at if manual and routine.kind == "schedule" else None
     next_at = next_at or _next_at(routine, now, poll_s)
     routine_id = routine.id
 
     async def settle(outcome: str, when: datetime | None = next_at, **values: Any) -> None:
-        routine.next_run_at = when
-        routine.last_outcome = outcome
+        state.next_run_at = when
+        state.last_outcome = outcome
         for key, value in values.items():
-            setattr(routine, key, value)
+            setattr(state, key, value)
         await db.commit()
 
-    thread_id = await _thread_id(db, routine)
+    thread_id = await _thread_id(db, routine_id, runner.owner_id)
     if thread_id is None:  # activation always makes one; never run without it
         await settle(ROUTINE_FAILED)
         return None, ROUTINE_FAILED
@@ -321,17 +429,17 @@ async def fire(
     cursor_after: dict | None = None
     count: int | None = None
     if routine.kind == "new_mail":
-        raw = routine.cursor_json or {}
+        raw = state.cursor_json or {}
         if "after" not in raw:
             # The first poll: old mail is left alone (a backfill is its own routine).
             start = int(now.timestamp())
             await settle(FIRST_POLL, cursor_json={"after": start, "since": start, "handed": {}})
             return None, FIRST_POLL
         after, since, handed = _cursor(raw)
-        adopted = await _adopt_unsaved_run(app, db, routine, thread_id, handed, now)
+        adopted = await _adopt_unsaved_run(app, db, state.last_job_id, thread_id, handed, now)
         if adopted is not None:
             values_after["last_job_id"] = adopted
-        fetched, error = await _new_mail(app, employee, max(after - LOOKBACK_S, since), now, handed)
+        fetched, error = await _new_mail(app, runner, max(after - LOOKBACK_S, since), now, handed)
         if error is not None:
             failures = int(raw.get("failures") or 0) + 1
             await settle(
@@ -359,21 +467,21 @@ async def fire(
         trigger = {"new_email_ids": [mid for _sec, mid in batch], "more_waiting": more}
 
     try:
-        job_id = await _start(app, routine, employee, thread_id, trigger)
+        job_id = await _start(app, routine, employee, thread_id, trigger, owner_id=runner.owner_id)
     except jobs.JobRefused as exc:
         sentence = str(exc)
         await db.rollback()  # the claim too: still due
         if sentence in _RETRY:
-            await _note(app, routine_id, _RETRY[sentence])
+            await _note(app, routine_id, _RETRY[sentence], person_id=person_id)
             if manual:
                 raise
             return None, _RETRY[sentence]
         if sentence == jobs.THREAD_BUSY:
             if manual:
                 raise RoutineBusy(RUN_BUSY) from exc
-            await _note(app, routine_id, SKIPPED, next_at)
+            await _note(app, routine_id, SKIPPED, next_at, person_id=person_id)
             return None, SKIPPED
-        await _note(app, routine_id, sentence, next_at)
+        await _note(app, routine_id, sentence, next_at, person_id=person_id)
         if manual:
             raise
         return None, sentence
@@ -385,14 +493,27 @@ async def fire(
     return job_id, outcome
 
 
-async def _note(app: Any, routine_id: str, outcome: str, next_at: datetime | None = None) -> None:
+async def _note(
+    app: Any,
+    routine_id: str,
+    outcome: str,
+    next_at: datetime | None = None,
+    *,
+    person_id: str | None = None,
+) -> None:
+    """Record an outcome on the owner's state of the routine, or on `person_id`'s."""
     values: dict[str, Any] = {"last_outcome": outcome}
     if next_at is not None:
         values["next_run_at"] = next_at
-    async with app.state.sessionmaker() as db:
-        await db.execute(
-            update(EmployeeRoutine).where(EmployeeRoutine.id == routine_id).values(**values)
+    if person_id is None:
+        stmt = update(EmployeeRoutine).where(EmployeeRoutine.id == routine_id)
+    else:
+        stmt = update(EmployeeRoutinePerson).where(
+            EmployeeRoutinePerson.routine_id == routine_id,
+            EmployeeRoutinePerson.owner_id == person_id,
         )
+    async with app.state.sessionmaker() as db:
+        await db.execute(stmt.values(**values))
         await db.commit()
 
 
@@ -402,9 +523,12 @@ async def _start(
     employee: Employee,
     thread_id: str,
     trigger: dict | None,
+    *,
+    owner_id: str | None = None,
 ) -> str:
-    """Open the run on the routine's thread ("Routine: <name>") and start its job. The
-    opening message is removed again if the job is refused."""
+    """Open the run on the routine's thread ("Routine: <name>") and start its job, as
+    `owner_id` (a person it is shared with) or else the employee's owner. The opening message
+    is removed again if the job is refused."""
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
         message_id = await jobs.post_message(
@@ -414,7 +538,7 @@ async def _start(
     try:
         return await jobs.start_job(
             app,
-            owner_id=employee.owner_id,
+            owner_id=owner_id or employee.owner_id,
             thread_id=thread_id,
             kind=KIND,
             messages=routine_messages(routine.name, routine.instructions, trigger),
@@ -467,7 +591,7 @@ def _trigger_ids(app: Any, job: AssistantJob) -> list[str]:
 async def _adopt_unsaved_run(
     app: Any,
     db: AsyncSession,
-    routine: EmployeeRoutine,
+    last_job_id: str | None,
     thread_id: str,
     handed: dict[str, int],
     now: datetime,
@@ -482,7 +606,7 @@ async def _adopt_unsaved_run(
         .order_by(AssistantJob.created_at.desc(), AssistantJob.id.desc())
         .limit(1)
     )
-    if latest is None or latest.id == routine.last_job_id:
+    if latest is None or latest.id == last_job_id:
         return None
     for mid in _trigger_ids(app, latest):
         handed.setdefault(mid, int(now.timestamp()))
@@ -491,25 +615,27 @@ async def _adopt_unsaved_run(
 
 # --- polling Gmail ----------------------------------------------------------------------------
 
-# The poll's own token per employee: (plaintext, token id, reuse until).
-_POLL_TOKENS: dict[str, tuple[str, str, datetime]] = {}
+# The poll's own token per (person, employee): (plaintext, token id, reuse until).
+_POLL_TOKENS: dict[tuple[str, str], tuple[str, str, datetime]] = {}
 
 
-async def _poll_identity(app: Any, employee: Employee) -> AgentIdentity:
-    """The employee's identity with a short-lived `employee` token for `app_run` only,
-    reused for 50 minutes, then replaced (the old one revoked)."""
-    identity = AgentIdentity(employee.owner_id, employee.project_id)
-    held = _POLL_TOKENS.get(employee.project_id)
+async def _poll_identity(app: Any, runner: AgentIdentity) -> AgentIdentity:
+    """The employee's identity, as the person whose routine polls (its owner, or someone it
+    is shared with), with a short-lived `employee` token of theirs for `app_run` only, reused
+    for 50 minutes, then replaced (the old one revoked)."""
+    identity = AgentIdentity(runner.owner_id, runner.agent_id)
+    key = (runner.owner_id, runner.agent_id)
+    held = _POLL_TOKENS.get(key)
     real_now = datetime.now(UTC)
     if held is not None and held[2] > real_now:
         return identity.with_token(held[0])
     async with app.state.sessionmaker() as db:
         plaintext, row = await issue_token(
             db,
-            employee.owner_id,
+            runner.owner_id,
             "employee",
             "Employee mail check",
-            agent_id=employee.project_id,
+            agent_id=runner.agent_id,
             tools=[app_tools.APP_RUN],
             long_running=True,  # as the employee's job tokens: one flag per agent
             expires_at=real_now + POLL_TOKEN_LIFETIME,
@@ -521,7 +647,7 @@ async def _poll_identity(app: Any, employee: Employee) -> AgentIdentity:
                 .values(revoked_at=real_now)
             )
         await db.commit()
-        _POLL_TOKENS[employee.project_id] = (plaintext, row.id, real_now + POLL_TOKEN_REUSE)
+        _POLL_TOKENS[key] = (plaintext, row.id, real_now + POLL_TOKEN_REUSE)
     return identity.with_token(plaintext)
 
 
@@ -535,15 +661,15 @@ def _plain(error: Any) -> str:
     return GMAIL_FAILED
 
 
-async def _fetch(app: Any, employee: Employee, args: dict) -> tuple[dict | None, str | None]:
-    """One GMAIL_FETCH_EMAILS through the tool gateway as the employee (one app call in its
-    usage): (the page, None) or (None, the plain sentence)."""
+async def _fetch(app: Any, runner: AgentIdentity, args: dict) -> tuple[dict | None, str | None]:
+    """One GMAIL_FETCH_EMAILS through the tool gateway as the employee, in the runner's
+    account (one app call in their usage): (the page, None) or (None, the plain sentence)."""
     from zerolag.tools.routes import UNAUTHORISED
 
     data = {"app": GMAIL, "action": FETCH_EMAILS, "args": args}
     body: Any = None
     for _attempt in range(2):
-        identity = await _poll_identity(app, employee)
+        identity = await _poll_identity(app, runner)
         try:
             with app_tools.uncapped():  # read here, never shown to a model: not cut
                 body = await jobs.call_tool(app, identity, app_tools.APP_RUN, data)
@@ -551,7 +677,7 @@ async def _fetch(app: Any, employee: Employee, args: dict) -> tuple[dict | None,
             log.error("mail check failed: %s", type(exc).__name__)
             return None, GMAIL_FAILED
         if isinstance(body, dict) and body.get("error") == UNAUTHORISED:
-            _POLL_TOKENS.pop(employee.project_id, None)  # revoked or gone: a new one
+            _POLL_TOKENS.pop((runner.owner_id, runner.agent_id), None)  # revoked: a new one
             continue
         break
     if not isinstance(body, dict) or not body.get("ok"):
@@ -564,7 +690,7 @@ async def _fetch(app: Any, employee: Employee, args: dict) -> tuple[dict | None,
 
 
 async def _new_mail(
-    app: Any, employee: Employee, base: int, now: datetime, handed: dict[str, int]
+    app: Any, runner: AgentIdentity, base: int, now: datetime, handed: dict[str, int]
 ) -> tuple[list[tuple[int, str]], str | None]:
     """Every email from second `base` (the look-back window before the cursor) on, oldest
     first, as (second, id), handed ones included (the caller leaves them out by id).
@@ -579,7 +705,7 @@ async def _new_mail(
     for _ in range(MAX_WINDOWS):
         # One second early, whether Gmail's `after:` counts its own second or not.
         query = f"after:{lo - 1}" + (f" before:{hi}" if hi is not None else "")
-        found, complete, error = await _window(app, employee, query, lo)
+        found, complete, error = await _window(app, runner, query, lo)
         if error is not None:
             return [], error
         if not complete:
@@ -596,7 +722,7 @@ async def _new_mail(
 
 
 async def _window(
-    app: Any, employee: Employee, query: str, lo: int
+    app: Any, runner: AgentIdentity, query: str, lo: int
 ) -> tuple[dict[str, int], bool, str | None]:
     """One time window's emails ({id: second}), whether it fit in MAX_FETCH_PAGES, or the
     failed check's sentence."""
@@ -606,7 +732,7 @@ async def _window(
         args: dict[str, Any] = {"query": query, "max_results": FETCH_PAGE, "verbose": False}
         if token:
             args["page_token"] = token
-        page, error = await _fetch(app, employee, args)
+        page, error = await _fetch(app, runner, args)
         if error is not None:
             return {}, False, error
         assert page is not None

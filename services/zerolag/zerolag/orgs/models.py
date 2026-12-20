@@ -1,4 +1,4 @@
-"""Organisation, OrgMember, Department, DepartmentMember, OrgInvite."""
+"""Organisation, OrgMember, Department, DepartmentMember, OrgInvite, Share."""
 
 from datetime import UTC, datetime
 
@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -95,3 +96,31 @@ class OrgInvite(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class Share(Base):
+    """An owner's thing shared with an organisation (Everyone) or one of its departments.
+    Reaches only people in the owner's own organisation: see `orgs.access`."""
+
+    __tablename__ = "shares"
+    __table_args__ = (
+        CheckConstraint("kind IN ('agent','skill')", name="ck_shares_kind"),
+        CheckConstraint(
+            "audience_kind IN ('organisation','department')", name="ck_shares_audience_kind"
+        ),
+        CheckConstraint("level IN ('use','edit')", name="ck_shares_level"),
+        UniqueConstraint(
+            "kind", "thing_id", "audience_kind", "audience_id", name="uq_shares_thing_audience"
+        ),
+        Index("ix_shares_audience", "audience_kind", "audience_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("shr"))
+    kind: Mapped[str] = mapped_column(String)
+    thing_id: Mapped[str] = mapped_column(String)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    audience_kind: Mapped[str] = mapped_column(String)
+    audience_id: Mapped[str] = mapped_column(String)
+    level: Mapped[str] = mapped_column(String, default="use")
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

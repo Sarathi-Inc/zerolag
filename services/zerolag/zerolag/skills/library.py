@@ -5,10 +5,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.models import PrdVersion, Project
+from zerolag.orgs.models import Share
 from zerolag.skills.format import ParsedSkill, SkillError, parse_folder
 from zerolag.skills.models import Skill, SkillPref, SkillVersion
 
@@ -178,6 +180,8 @@ async def delete(db: AsyncSession, owner_id: str, name: str) -> None:
     pinned = await _pinning_agents(db, owner_id, name)
     if pinned:
         raise SkillError(f"Remove it from these agents first: {', '.join(pinned)}.")
+    # a share names the skill without a foreign key: it goes with it
+    await db.execute(sql_delete(Share).where(Share.kind == "skill", Share.thing_id == skill.id))
     await db.delete(skill)
     await db.flush()
 

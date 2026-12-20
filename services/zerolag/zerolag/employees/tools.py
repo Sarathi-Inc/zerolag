@@ -494,16 +494,16 @@ def _fold(name: str) -> str:
 
 
 async def _writable_bases(app: Any, owner_id: str, agent_id: str) -> set[str]:
-    """The bases this employee may write to: only the ones its plan names (folded)."""
+    """The bases this employee may write to: only the ones its plan names (folded), and only
+    in its owner's own runs. A person using it through a share writes to no knowledge base
+    (shared writing is a later plan's wiki)."""
     from zerolag.employees.identity import load_plan
     from zerolag.employees.models import Employee
 
     names: set[str] = set()
     async with app.state.sessionmaker() as db:
-        employee = await db.scalar(
-            select(Employee).where(Employee.project_id == agent_id, Employee.owner_id == owner_id)
-        )
-        if employee is not None:
+        employee = await db.scalar(select(Employee).where(Employee.project_id == agent_id))
+        if employee is not None and employee.owner_id == owner_id:
             plan = await load_plan(db, employee.project_id, employee.prd_version)
             names |= {_fold(n) for n in plan.knowledge_bases}
     return names

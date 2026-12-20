@@ -38,9 +38,11 @@ only the rules and the map.
   Skills (built 2026-12-18, next to Level 9): an account library of instruction-only skills (Zerolag's
   starters, imported from GitHub, or the owner's own) attached by the builder; agents load them when a
   task matches; personal tokens manage them. Agents finding skills on the internet stays a later release.
-  Level 10 (organisations, departments, sharing): design approved 2026-12-18; plan 1 built 2026-12-19
-  (organisations, roles, invites, departments, one access check; nothing shared yet; not merged).
-  Sharing, budget and the rest follow in later plans.
+  Level 10 (organisations, departments, sharing): design approved 2026-12-18; plan 1 deployed 2026-12-19
+  (organisations, roles, invites, departments, one access check). Plan 2a built 2026-12-19, not merged:
+  an owner shares an AI employee for use with their organisation or a department, and each person runs it
+  as themselves (their apps, approvals, memory, cost; routines off until they turn them on). Co-editing,
+  copies, sharing chat/io agents and skills (2b), budget and the rest follow in later plans.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

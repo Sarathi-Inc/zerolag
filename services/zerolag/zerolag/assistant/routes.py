@@ -126,24 +126,45 @@ async def _helps(db: Db, user: User, thread: AssistantThread) -> bool:
     return access.role == "collaborator" and access.owner.id == thread.owner_id
 
 
+async def still_reaches(db: Db, user: User, thread: AssistantThread) -> None:
+    """A person's own thread on someone else's AI employee (a shared one, or a member reached
+    through a shared lead) is theirs only while they still reach it, checked on every read:
+    someone who left the organisation (or never had it) finds nothing, and a colleague whose
+    share was withdrawn is told so (409). Threads on their own agents, or on none, pass."""
+    from zerolag.builder.models import Project
+    from zerolag.employees import who
+
+    if thread.owner_id != user.id or not thread.agent_id:
+        return
+    project = await db.get(Project, thread.agent_id)
+    if project is None or project.owner_id == user.id or await who.reaches(db, user, project):
+        return
+    try:
+        await who.employee_for(db, user, project.id)
+    except who.SharedAway:
+        raise HTTPException(status_code=409, detail=who.SHARED_AWAY) from None
+    except LookupError:
+        pass
+    raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+
+
 async def _thread(db: Db, user: User, thread_id: str, lock: bool = False) -> AssistantThread:
-    """A thread the signed-in person may see: their own, or the helper thread they test an
-    AI employee in (owned by its owner's account). Anything else is not found."""
+    """A thread the signed-in person may see: their own (on someone else's AI employee, only
+    while they still reach it: `still_reaches`), or the helper thread they test an AI
+    employee in (owned by its owner's account). Anything else is not found."""
     stmt = select(AssistantThread).where(AssistantThread.id == thread_id)
     row = await db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None or (row.owner_id != user.id and not await _helps(db, user, row)):
         raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    await still_reaches(db, user, row)
     return row
 
 
 async def _paused(db: Db, thread: AssistantThread) -> bool:
     from zerolag.employees.models import Employee
 
-    status = await db.scalar(
-        select(Employee.status).where(
-            Employee.project_id == thread.agent_id, Employee.owner_id == thread.owner_id
-        )
-    )
+    # By the project alone: the thread's owner may be someone the employee is shared with.
+    status = await db.scalar(select(Employee.status).where(Employee.project_id == thread.agent_id))
     return status == "paused"
 
 
@@ -269,6 +290,7 @@ async def _start(
             jobs.HELPER_BUSY: 429,
             jobs.HELPER_WAITING_FULL: 429,
             jobs.NOT_SHARED: 404,
+            jobs.SHARED_AWAY: 409,
         }.get(str(exc), 503)
         raise HTTPException(status_code=status, detail=str(exc)) from exc
 
@@ -543,7 +565,11 @@ async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict
 
 @router.post("/jobs/{job_id}/stop", status_code=204)
 async def stop_job(job_id: str, db: Db, owner: Owner) -> Response:
-    job = await _job_thread(db, owner, job_id)
+    # A person can always stop their own job, even on an AI employee they no longer reach;
+    # anyone else's only on a thread they may see (a collaborator's helper thread).
+    job = await db.scalar(select(AssistantJob).where(AssistantJob.id == job_id))
+    if job is None or job.owner_id != owner.id:
+        job = await _job_thread(db, owner, job_id)
     await jobs.request_stop(db, job.owner_id, job_id)
     return Response(status_code=204)
 
@@ -554,5 +580,14 @@ async def create_employee(
 ) -> dict[str, str]:
     from zerolag.scoped import OwnerScope
 
+    # A proposal on a thread of theirs with someone else's AI employee: only while they still
+    # reach it (`still_reaches`).
+    thread = await db.scalar(
+        select(AssistantThread)
+        .join(AssistantMessage, AssistantMessage.thread_id == AssistantThread.id)
+        .where(AssistantMessage.id == message_id, AssistantThread.owner_id == owner.id)
+    )
+    if thread is not None:
+        await still_reaches(db, owner, thread)
     project_id = await handoff.create_employee(request, OwnerScope(db, owner.id), message_id)
     return {"project_id": project_id}

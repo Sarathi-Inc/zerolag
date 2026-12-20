@@ -109,7 +109,9 @@ async def test_shared_list(app):
     assert row["id"] == pid and row["ownerEmail"] == await _email(app, oid)
     (owner_row,) = [p for p in own if p["id"] == pid]
     assert row["isEmployee"] is False
-    assert {k: v for k, v in row.items() if k not in ("ownerEmail", "isEmployee")} == owner_row
+    assert row["access"] == "collaborator"
+    shown = {k: v for k, v in row.items() if k not in ("ownerEmail", "isEmployee", "access")}
+    assert shown == owner_row
     assert pid not in [p["id"] for p in (await helper.get("/api/projects")).json()]
     assert (await owner.get("/api/projects/shared")).json() == []
 

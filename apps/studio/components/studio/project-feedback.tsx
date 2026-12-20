@@ -12,6 +12,7 @@ import {
   sortFeedback,
   type FeedbackCounts,
   type FeedbackItem,
+  type FeedbackStep,
   type FeedbackLabel,
   type FeedbackStatus,
 } from "@/lib/data";
@@ -67,7 +68,15 @@ export const whoText = (i: Pick<FeedbackItem, "source">, collaborator = false) =
             : "Your AI tool"
         : i.source === "handoff"
           ? "Sent back by another agent"
-          : "A user";
+          : i.source === "user"
+            ? "Someone you shared it with"
+            : "A user";
+
+/** A step by its names: "gmail · GMAIL_SEND_EMAIL", or the tool, with Zerolag's sentence when it failed. */
+export function stepText(s: FeedbackStep): string {
+  const name = s.app && s.action ? `${s.app} · ${s.action}` : s.tool;
+  return s.error ? `${name}: ${s.error}` : name;
+}
 
 export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Rated 👎");
 
@@ -187,8 +196,10 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
         <Chip>{LABEL_TEXT[i.label]}</Chip>
         <span>{relativeTime(i.createdAt)}</span>
       </div>
+      {i.note ? <p className="text-[13px] text-muted">{i.note}</p> : null}
       {i.labelReason ? <p className="text-[13px] text-muted">{i.labelReason}</p> : null}
       {i.correction ? <Section title="What it should have said" text={i.correction} /> : null}
+      {i.step ? <Section title={i.step.status === "failed" ? "The step that went wrong" : "Its last step"} text={stepText(i.step)} /> : null}
       {i.output ? <Section title={rollback ? "The answer that went wrong" : "The answer that was rated"} text={i.output} /> : null}
       {history.length > 0 || i.input ? (
         <details className="text-[13px]">

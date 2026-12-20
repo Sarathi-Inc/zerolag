@@ -73,10 +73,12 @@ class AssistantThread(Base):
     __tablename__ = "assistant_threads"
     __table_args__ = (
         Index("ix_assistant_threads_owner_id_updated_at", "owner_id", "updated_at"),
-        # An AI employee has one chat thread and one thread per routine.
+        # An AI employee has one chat thread per person using it (its owner, or someone it
+        # is shared with for use), and one thread per routine.
         Index(
             "uq_assistant_threads_employee_chat",
             "agent_id",
+            "owner_id",
             unique=True,
             postgresql_where=text(
                 "agent_id IS NOT NULL AND routine_id IS NULL AND NOT outside "
@@ -91,9 +93,12 @@ class AssistantThread(Base):
             unique=True,
             postgresql_where=text("helper_user_id IS NOT NULL AND archived_at IS NULL"),
         ),
+        # One thread per routine for each person running it (its owner, or someone it is
+        # shared with who turned it on).
         Index(
             "uq_assistant_threads_routine_id",
             "routine_id",
+            "owner_id",
             unique=True,
             postgresql_where=text("routine_id IS NOT NULL"),
         ),

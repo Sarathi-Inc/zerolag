@@ -127,6 +127,26 @@ async def helper_runs(
     return {pid: int(n) for pid, n in rows.all()}
 
 
+async def own_runs(
+    db: AsyncSession, user_id: str, ids: list[str], since: datetime
+) -> dict[str, int]:
+    """A person's own finished jobs with agents shared with them (in their account) since
+    `since`: what the shared list counts for them instead of the owner's work."""
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(AssistantJob.agent_id, func.count())
+        .where(
+            AssistantJob.owner_id == user_id,
+            AssistantJob.agent_id.in_(ids),
+            AssistantJob.status == "done",
+            AssistantJob.ended_at >= since,
+        )
+        .group_by(AssistantJob.agent_id)
+    )
+    return {pid: int(n) for pid, n in rows.all()}
+
+
 async def _calls(
     db: AsyncSession, owner_id: str, ids: list[str], since: datetime
 ) -> dict[str, int]:

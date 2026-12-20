@@ -139,6 +139,8 @@ export interface RateTarget {
   from: "chat" | "routine";
   /** the thread's current job: its answer gets thumbs once it is done */
   job: Job | null;
+  /** the person's own thread with an AI employee shared with them */
+  shared?: boolean;
 }
 
 /** An approval in a collaborator's own conversation: only the owner can open or answer it, so
@@ -189,7 +191,7 @@ export function MessageView({ msg, all, rate, ownerApproves = false }: { msg: Ms
       return (
         <div className="flex flex-col gap-1">
           {text}
-          <RateRun key={runId} projectId={rate.projectId} runId={runId} from={rate.from} />
+          <RateRun key={runId} projectId={rate.projectId} runId={runId} from={rate.from} shared={rate.shared} />
         </div>
       );
     }

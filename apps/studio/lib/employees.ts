@@ -1,5 +1,5 @@
 import type { EmployeeRoutinePlan } from "@/lib/data";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import type { JobStatus, Msg, Thread } from "./assistant";
 
 // AI employees: a routine's timing in plain words. A cron line is never shown to people.
@@ -128,6 +128,9 @@ export interface RoutineRun {
 }
 
 export interface EmployeeDetail extends EmployeeSummary {
+  /** the owner's, or a person's it is shared with for use (their own thread, routines and runs) */
+  access?: "owner" | "use";
+  owner_email?: string | null;
   routines: Routine[];
   /** the last 20 runs (routines' and outside tasks'), newest first */
   runs: RoutineRun[];
@@ -177,6 +180,38 @@ export const HELPER_THREAD_NOTE = "This is a collaborator's test conversation. O
 export const HELPER_NEW_CONFIRM = "Start a new conversation? This one ends, and the owner can still read it.";
 /** What a collaborator sees on an approval in their conversation (they can't open the owner's). */
 export const OWNER_APPROVES = "Waiting for the owner to approve.";
+
+// --- Using an AI employee shared with you (Level 10) -----------------------------------------
+
+export const sharedBanner = (ownerEmail: string) =>
+  `Shared by ${ownerEmail}. It works in your apps, with your approvals and your memory.`;
+export const SHARED_AWAY = "This AI employee isn't shared with you any more.";
+export const RUN_FOR_ME = "Run this for me";
+/** On the owner's routine settings. */
+export const OWNER_ROUTINES_NOTE = "People you've shared this with turn routines on for themselves.";
+
+/** What a person who may only use a shared AI employee opens: their own view of it, or the note
+ *  that it isn't shared with them any more. */
+export type SharedUse = { state: "use"; detail: EmployeeDetail } | { state: "withdrawn" };
+
+/** The shared-for-use view of a project the person can't open as its owner or a collaborator;
+ *  null when it isn't shared with them at all. */
+export async function loadSharedUse(projectId: string): Promise<SharedUse | null> {
+  try {
+    const detail = await getEmployee(projectId);
+    return detail.access === "use" ? { state: "use", detail } : null;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) return { state: "withdrawn" };
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/** The person's own chat thread with a shared AI employee (made on first open). */
+export const getMyThread = (projectId: string) => api<Thread>(`${P(projectId)}/thread`);
+/** Turns one of its routines on or off for the person: it then runs in their own apps. */
+export const setMyRoutine = (projectId: string, key: string, enabled: boolean) =>
+  api<Routine>(`${P(projectId)}/routines/${encodeURIComponent(key)}/me`, { method: "PUT", body: { enabled } });
 
 /** The AI employee behind a project, or null (also when it can't be read: the page then shows it
  *  as an ordinary agent rather than failing). The owner's comes from their list; a collaborator

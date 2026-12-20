@@ -356,6 +356,53 @@ async def _create_helper_employee(client: httpx.AsyncClient):
     return project_id, verify
 
 
+async def _create_routine_target(client: httpx.AsyncClient):
+    """A's AI employee (by project id) for turning a routine on for yourself: B, without a
+    share, gets no state of A's routines and A's own state is unchanged."""
+    from sqlalchemy import func, select
+
+    from zerolag.employees.models import Employee, EmployeeRoutinePerson
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    employee_id, _routine_id = await _make_employee(client)
+    async with app.state.sessionmaker() as s:
+        project_id = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_employee(client_a, employee_id)
+        async with app.state.sessionmaker() as s:
+            rows = await s.scalar(select(func.count()).select_from(EmployeeRoutinePerson))
+        assert rows == 0
+
+    return project_id, verify
+
+
+async def _create_feedback_target(client: httpx.AsyncClient):
+    """A's AI employee (by project id) for rating your own run of it: B, without a share,
+    rates nothing, lists nothing, and no feedback item is made."""
+    from sqlalchemy import func, select
+
+    from zerolag.employees.models import Employee
+    from zerolag.feedback.models import FeedbackItem
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    employee_id, _routine_id = await _make_employee(client)
+    async with app.state.sessionmaker() as s:
+        project_id = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_employee(client_a, employee_id)
+        async with app.state.sessionmaker() as s:
+            rows = await s.scalar(
+                select(func.count())
+                .select_from(FeedbackItem)
+                .where(FeedbackItem.project_id == project_id)
+            )
+        assert rows == 0
+
+    return project_id, verify
+
+
 async def _create_outside(client: httpx.AsyncClient):
     """A's employee with outside access on and one key."""
     from sqlalchemy import select
@@ -421,6 +468,46 @@ async def _create_token_request(client: httpx.AsyncClient):
             assert (await s.get(TokenRequest, rid)).status == "pending"  # B didn't answer it
 
     return rid, verify
+
+
+async def _shared_employee(client: httpx.AsyncClient) -> tuple[str, str]:
+    """A's AI employee shared with A's organisation: (project id, share id)."""
+    from sqlalchemy import select
+
+    from zerolag.employees.models import Employee
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    employee_id, _routine_id = await _make_employee(client)
+    async with app.state.sessionmaker() as s:
+        project_id = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+    r = await client.put(f"/api/agents/{project_id}/shares", json={"audience": "organisation"})
+    assert r.status_code == 200, r.text
+    return project_id, r.json()["shares"][0]["id"]
+
+
+async def _verify_shared(client_a: httpx.AsyncClient, project_id: str, share_id: str) -> None:
+    shares = (await client_a.get(f"/api/agents/{project_id}/shares")).json()["shares"]
+    assert [x["id"] for x in shares] == [share_id]
+
+
+async def _create_shares(client: httpx.AsyncClient):
+    """For the owner's share routes: B (a stranger, or a colleague it reaches) finds nothing."""
+    project_id, share_id = await _shared_employee(client)
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_shared(client_a, project_id, share_id)
+
+    return project_id, verify
+
+
+async def _create_share(client: httpx.AsyncClient):
+    """One share: only its owner or an admin of its organisation withdraws it."""
+    project_id, share_id = await _shared_employee(client)
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_shared(client_a, project_id, share_id)
+
+    return share_id, verify
 
 
 async def _create_employee_routine(client: httpx.AsyncClient):
@@ -571,6 +658,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {}}
     if "/improvements" in path and method == "POST":
         return {"json": {}}
+    if path.endswith("/shares") and method == "PUT":
+        return {"json": {"audience": "only_me"}}
     if path.endswith("/sharing/allowance"):
         return {"json": {"helperAllowanceUsd": "1.00"}}
     if path.endswith("/autonomy") and method == "PUT":
@@ -633,6 +722,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/changes"): _create_project,
     ("POST", "/api/projects/{project_id}/invite-links"): _create_project,
     ("GET", "/api/projects/{project_id}/sharing"): _create_project,
+    ("GET", "/api/agents/{project_id}/shares"): _create_shares,
+    ("PUT", "/api/agents/{project_id}/shares"): _create_shares,
+    ("DELETE", "/api/shares/{share_id}"): _create_share,
     ("PUT", "/api/projects/{project_id}/sharing/allowance"): _create_project,
     ("DELETE", "/api/projects/{project_id}/invite-links/{link_id}"): _create_project,
     ("DELETE", "/api/projects/{project_id}/collaborators/{user_id}"): _create_project,
@@ -735,6 +827,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/{employee_id}/thread/new"): _create_employee,
     ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
     ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
+    ("PUT", "/api/employees/{project_id}/routines/{key}/me"): _create_routine_target,
+    ("POST", "/api/employees/{project_id}/feedback"): _create_feedback_target,
+    ("GET", "/api/employees/{project_id}/feedback"): _create_feedback_target,
     ("GET", "/api/employees/{project_id}/helper-thread"): _create_helper_employee,
     ("POST", "/api/employees/{project_id}/helper-thread/new"): _create_helper_employee,
     ("GET", "/api/employees/{project_id}/helper-threads"): _create_helper_employee,
@@ -866,6 +961,443 @@ async def test_route_sweep_isolation_same_org(app, kdb):
             await verify(a)
         # B is still A's colleague throughout: no route moved them out
         assert (await b.get("/api/organisation")).json()["id"] == org_a
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+# --- a colleague with a use share --------------------------------------------------------------
+# Routes that answer B (a member of A's organisation who A's AI employee is shared with, for use)
+# with something other than 404 or 403: (status, reason). Each was opened on purpose by an
+# earlier task of Level 10 plan 2a, for the person's own use of it.
+# Keyed by the project id: with the employee's own id they find nothing, like anyone else.
+SHARED_USE_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("GET", "/api/employees/{employee_id}"): (
+        200,
+        "the shared AI employee's page: what it does and the person's own runs (Task 3)",
+    ),
+    ("GET", "/api/employees/{employee_id}/thread"): (
+        200,
+        "the person's own chat thread with it, made on first open (Task 3)",
+    ),
+    ("POST", "/api/employees/{employee_id}/thread/new"): (
+        201,
+        "a new chat thread of the person's own (Task 3)",
+    ),
+    ("PUT", "/api/employees/{project_id}/routines/{key}/me"): (
+        200,
+        "turning a routine on or off for themselves only (Task 4)",
+    ),
+    ("GET", "/api/employees/{project_id}/feedback"): (
+        200,
+        "the person's own ratings of their own runs (Task 6)",
+    ),
+    ("GET", "/api/agents/{agent_id}/permissions"): (
+        200,
+        "the person's own always-allow rules on it, never the owner's (Task 3)",
+    ),
+    ("GET", "/api/agents/{agent_id}/auto-limit"): (
+        200,
+        "the owner's auto-approve limit, read-only: it applies to the person's runs (Task 3)",
+    ),
+}
+
+# Every route Level 10 plan 2a opened to a person with a use share. SHARED_USE_ALLOWED may hold
+# only these; any other answer than 404/403 is a leak.
+OPENED_FOR_USE = {
+    ("GET", "/api/employees/{employee_id}"),
+    ("GET", "/api/employees/{employee_id}/thread"),
+    ("POST", "/api/employees/{employee_id}/thread/new"),
+    ("PUT", "/api/employees/{project_id}/routines/{key}/me"),
+    ("POST", "/api/employees/{project_id}/feedback"),
+    ("GET", "/api/employees/{project_id}/feedback"),
+    ("GET", "/api/agents/{agent_id}/permissions"),
+    ("DELETE", "/api/agents/{agent_id}/permissions/{app_slug}/{action}"),
+    ("DELETE", "/api/agents/{agent_id}/permissions/{rule_id}"),
+    ("GET", "/api/agents/{agent_id}/auto-limit"),
+}
+
+
+async def _shared_with_activity(a: httpx.AsyncClient) -> dict[str, str]:
+    """A's AI employee, shared with A's organisation, with A's own use of it: a chat thread and
+    a finished run, an approval waiting, a feedback item, an "always allow" rule, outside
+    access with a key. Returns A's ids by path parameter name (plus a few kept for checks)."""
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from zerolag.assistant import runtime as jobs
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+    from zerolag.connections import approvals
+    from zerolag.connections.approvals import ItemIn
+    from zerolag.connections.models import ApprovalItem, StandingPermission
+    from zerolag.employees.models import Employee
+    from zerolag.feedback.models import FeedbackItem
+
+    app = a._transport.app  # type: ignore[attr-defined]
+    settings = app.state.settings
+    owner = (await a.get("/api/auth/me")).json()["id"]
+    employee_id, routine_id = await _make_employee(a)
+    async with app.state.sessionmaker() as s:
+        pid = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+    assert (await a.post(f"/api/employees/{pid}/outside/enable", json={})).is_success
+    r = await a.post(f"/api/employees/{pid}/outside/keys", json={"name": "A's key"})
+    assert r.status_code == 201, r.text
+    key_id = r.json()["key"]["id"]
+    r = await a.put(f"/api/agents/{pid}/shares", json={"audience": "organisation"})
+    assert r.status_code == 200, r.text
+    share_id = r.json()["shares"][0]["id"]
+    async with app.state.sessionmaker() as s:
+        thread = await s.scalar(  # A's chat with it, made when it was activated
+            select(AssistantThread).where(
+                AssistantThread.owner_id == owner,
+                AssistantThread.agent_id == pid,
+                AssistantThread.routine_id.is_(None),
+            )
+        )
+        await jobs.post_message(s, settings, thread.id, "text", {"text": "hi"}, role="user")
+        message_id = await jobs.post_message(
+            s, settings, thread.id, "employee", {"name": "n", "why": "w", "request": "r"}
+        )
+        job = AssistantJob(
+            thread_id=thread.id,
+            owner_id=owner,
+            agent_id=pid,
+            kind="employee",
+            model="m",
+            status="done",
+            max_steps=1,
+            max_usd=Decimal(1),
+            max_seconds=1,
+            input_json=jobs.seal([], settings),
+        )
+        s.add(job)
+        approval = await approvals.create(
+            s,
+            owner_id=owner,
+            agent_id=pid,
+            token_id=None,
+            summary="x",
+            items=[ItemIn("gmail", "SEND", "send", {"to": "a@b.co"})],
+            settings=settings,
+        )
+        await s.flush()
+        item_id = await s.scalar(
+            select(ApprovalItem.id).where(ApprovalItem.approval_id == approval.id)
+        )
+        rule = StandingPermission(owner_id=owner, agent_id=pid, app="gmail", action="SEND")
+        s.add(rule)
+        feedback = FeedbackItem(
+            project_id=pid,
+            owner_id=owner,
+            source="owner",
+            origin="chat",
+            run_id=job.id,
+            rating="down",
+            content_ciphertext=jobs.seal({"correction": "x"}, settings),
+        )
+        s.add(feedback)
+        await s.commit()
+        return {
+            "project_id": pid,
+            "agent_id": pid,
+            "employee_id": employee_id,
+            "routine_id": routine_id,
+            "key": "weekly",
+            "share_id": share_id,
+            "thread_id": thread.id,
+            "message_id": message_id,
+            "job_id": job.id,
+            "run_id": job.id,
+            "approval_id": approval.id,
+            "item_id": item_id,
+            "fid": feedback.id,
+            "rule_id": rule.id,
+            "app_slug": "gmail",
+            "action": "SEND",
+            "key_id": key_id,
+            "owner": owner,
+        }
+
+
+# A's ids that B's answers must never carry.
+PRIVATE = (
+    "thread_id",
+    "message_id",
+    "job_id",
+    "approval_id",
+    "item_id",
+    "fid",
+    "rule_id",
+    "key_id",
+)
+
+
+async def _shared_intact(a: httpx.AsyncClient, ids: dict[str, str]) -> None:
+    """A's shared employee and A's own use of it are as A left them."""
+    from sqlalchemy import func, select
+
+    from zerolag.assistant.models import AssistantMessage, AssistantThread
+    from zerolag.connections.models import Approval, StandingPermission
+    from zerolag.employees.models import Employee, EmployeeRoutine
+    from zerolag.feedback.models import FeedbackItem
+    from zerolag.sharing.models import ProjectCollaborator
+
+    app = a._transport.app  # type: ignore[attr-defined]
+    pid = ids["project_id"]
+    async with app.state.sessionmaker() as s:
+        employee = await s.get(Employee, ids["employee_id"])
+        assert employee.status == "active" and employee.webhook_secret is not None
+        assert (await s.get(EmployeeRoutine, ids["routine_id"])).enabled is True
+        assert (await s.get(Approval, ids["approval_id"])).status == "pending"
+        assert await s.get(StandingPermission, ids["rule_id"]) is not None
+        fb = await s.get(FeedbackItem, ids["fid"])
+        assert (fb.status, fb.label) == ("received", "unlabelled")
+        thread = await s.get(AssistantThread, ids["thread_id"])
+        assert thread.archived_at is None
+        said = await s.scalar(
+            select(func.count())
+            .select_from(AssistantMessage)
+            .where(AssistantMessage.thread_id == thread.id)
+        )
+        assert said == 2
+        assert await s.scalar(select(func.count()).select_from(ProjectCollaborator)) == 0
+        helpers = await s.scalar(
+            select(func.count())
+            .select_from(AssistantThread)
+            .where(AssistantThread.helper_user_id.is_not(None))
+        )
+        assert helpers == 0
+        # nothing was made in A's name from B's attempts (no employee from A's message)
+        projects = await s.scalar(select(func.count()).select_from(Employee))
+        assert projects >= 1
+    await _verify_shared(a, pid, ids["share_id"])
+    d = (await a.get(f"/api/employees/{pid}/outside")).json()
+    assert d["enabled"] is True and [k["id"] for k in d["keys"]] == [ids["key_id"]]
+
+
+def _fill(path: str, values: dict[str, str]) -> str:
+    return _PARAM.sub(lambda m: values[m.group(0)[1:-1]], path)
+
+
+def _aimed_at_shared(path: str, ids: dict[str, str]) -> bool:
+    return all(p[1:-1] in ids for p in _PARAM.findall(path))
+
+
+async def test_route_sweep_isolation_shared_use(app, kdb):
+    """A colleague A's AI employee is shared with (for use) reaches it as themselves only:
+    every parametrised route aimed at A's things (the shared employee, A's threads, runs,
+    approvals, feedback and rules on it, and A's other things) answers B with 404 or 403,
+    except the routes opened for a person's own use (SHARED_USE_ALLOWED), and none of B's
+    answers carries an id of A's."""
+    assert set(SHARED_USE_ALLOWED) <= OPENED_FOR_USE
+    assert OPENED_FOR_USE <= set(ISOLATION_CASES)
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    wrong: list[str] = []
+    try:
+        await _join_org(a, b, "b@example.com")
+        ids = await _shared_with_activity(a)
+        listed = (await b.get("/api/projects/shared")).json()
+        assert [x["id"] for x in listed] == [ids["project_id"]]  # the share reaches B
+        for (method, path), setup in ISOLATION_CASES.items():
+            keys = [ids["employee_id"], ids["project_id"]] if "{employee_id}" in path else [None]
+            for key in keys:
+                values = dict(ids, employee_id=key) if key else dict(ids)
+                verify = None
+                if not _aimed_at_shared(path, values):
+                    # A's other things: their own ids fill the parameters A's employee doesn't
+                    rid, verify = await setup(a)
+                    values = {p[1:-1]: rid for p in _PARAM.findall(path)} | values
+                url = _fill(path, values)
+                attempt = _attempt(method, path)
+                if (method, path) == ("POST", "/api/employees/{project_id}/feedback"):
+                    # rating A's run: open to B for their own runs only
+                    attempt = {"json": {"runId": ids["job_id"], "rating": "down", "from": "chat"}}
+                r = await b.request(method, url, **attempt)
+                by_project = key != ids["employee_id"]
+                want = SHARED_USE_ALLOWED.get((method, path), (None, ""))[0] if by_project else None
+                if want is None and r.status_code not in (403, 404):
+                    wrong.append(f"{method} {url} -> {r.status_code}")
+                elif want is not None and r.status_code != want:
+                    wrong.append(f"{method} {url} -> {r.status_code}, not {want}: {r.text}")
+                leaked = [k for k in PRIVATE if ids[k] in r.text]
+                if r.is_success and leaked:
+                    wrong.append(f"{method} {url} shows A's {leaked}")
+                if verify is not None:
+                    await verify(a)
+                await _shared_intact(a, ids)
+        # nor does any of B's lists (every GET without a parameter)
+        for method, path in _api_routes(app):
+            if method == "GET" and "{" not in path and not path.startswith("/api/admin/"):
+                r = await b.get(path)
+                leaked = [k for k in PRIVATE if ids[k] in r.text]
+                if leaked:
+                    wrong.append(f"GET {path} shows A's {leaked}")
+        assert not wrong, "\n".join(wrong)
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def _b_job(app, b_id: str, thread_id: str, agent_id: str) -> str:
+    from decimal import Decimal
+
+    from zerolag.assistant import runtime as jobs
+    from zerolag.assistant.models import AssistantJob
+
+    async with app.state.sessionmaker() as s:
+        job = AssistantJob(
+            thread_id=thread_id,
+            owner_id=b_id,
+            agent_id=agent_id,
+            kind="employee",
+            model="m",
+            status="done",
+            max_steps=1,
+            max_usd=Decimal(1),
+            max_seconds=1,
+            input_json=jobs.seal([], app.state.settings),
+        )
+        s.add(job)
+        await s.commit()
+        return job.id
+
+
+async def _used(a: httpx.AsyncClient, b: httpx.AsyncClient) -> tuple[dict, list[str]]:
+    """B, A's colleague, used A's shared AI employee: a finished run in their chat, a routine
+    turned on with a run in its thread, and a hand-off from it to a member of its team (on A's
+    Can ask list) with a run in the hand-off's thread. Returns A's ids and the reads of B's own
+    threads and runs on A's employees."""
+    from sqlalchemy import select
+
+    from zerolag.assistant.models import AssistantThread
+    from zerolag.employees.models import Employee
+    from zerolag.handoffs import members
+
+    app = a._transport.app  # type: ignore[attr-defined]
+    await _join_org(a, b, "b@example.com")
+    ids = await _shared_with_activity(a)
+    pid = ids["project_id"]
+    member_employee, _ = await _make_employee(a)
+    async with app.state.sessionmaker() as s:
+        member = await s.scalar(select(Employee.project_id).where(Employee.id == member_employee))
+        await members.set_can_ask(s, ids["owner"], pid, [member])
+        await s.commit()
+    b_id = (await b.get("/api/auth/me")).json()["id"]
+    chat = (await b.get(f"/api/employees/{pid}/thread")).json()["id"]
+    r = await b.put(f"/api/employees/{pid}/routines/weekly/me", json={"enabled": True})
+    assert r.status_code == 200, r.text
+    async with app.state.sessionmaker() as s:
+        routine_thread = await s.scalar(
+            select(AssistantThread.id).where(
+                AssistantThread.owner_id == b_id,
+                AssistantThread.routine_id == ids["routine_id"],
+            )
+        )
+        handoff = AssistantThread(owner_id=b_id, agent_id=member, handoff=True, title="Asked")
+        s.add(handoff)
+        await s.commit()
+        handoff_thread = handoff.id
+    assert routine_thread is not None
+    reads = []
+    for thread_id, agent_id in (
+        (chat, pid),
+        (routine_thread, pid),
+        (handoff_thread, member),
+    ):
+        job_id = await _b_job(app, b_id, thread_id, agent_id)
+        reads += [
+            f"/api/assistant/threads/{thread_id}",
+            f"/api/assistant/threads/{thread_id}/events",
+            f"/api/assistant/jobs/{job_id}/steps",
+            f"/api/handoffs/trace/{job_id}",
+        ]
+    return ids, reads
+
+
+async def _statuses(c: httpx.AsyncClient, paths: list[str]) -> dict[str, int]:
+    return {p: (await c.get(p)).status_code for p in paths}
+
+
+async def test_route_sweep_former_member_finds_none_of_the_routes_opened_for_use(app, kdb):
+    """Someone who used A's shared AI employee and then left A's organisation gets 404 on
+    every route opened for use."""
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    try:
+        ids, _reads = await _used(a, b)
+        assert (await b.post("/api/organisation/leave", json={})).status_code == 204
+        by_name = dict(ids, employee_id=ids["project_id"])
+        wrong = []
+        for method, path in sorted(OPENED_FOR_USE):
+            url = _fill(path, by_name)
+            attempt = _attempt(method, path)
+            if (method, path) == ("POST", "/api/employees/{project_id}/feedback"):
+                attempt = {"json": {"runId": ids["job_id"], "rating": "down", "from": "chat"}}
+            r = await b.request(method, url, **attempt)
+            if r.status_code != 404:
+                wrong.append(f"{method} {url} -> {r.status_code}")
+        assert not wrong, "\n".join(wrong)
+        await _shared_intact(a, ids)
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_route_sweep_own_threads_on_a_shared_employee_follow_access(app, kdb):
+    """B's own threads and runs on A's shared AI employee (chat, routine, and a hand-off to a
+    member of its team) are B's to read while it is shared with them. Once the share is
+    withdrawn B is told so; once B has left the organisation, B finds nothing."""
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    from zerolag.assistant import runtime as jobs
+
+    app = a._transport.app  # type: ignore[attr-defined]
+    try:
+        ids, reads = await _used(a, b)
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 200)
+        chat = reads[0].rsplit("/", 1)[1]
+        async with app.state.sessionmaker() as s:  # a proposal in B's chat with it
+            proposal = await jobs.post_message(
+                s, app.state.settings, chat, "employee", {"name": "n", "why": "w", "request": "r"}
+            )
+            await s.commit()
+        create = f"/api/assistant/messages/{proposal}/create-employee"
+        # B's own runs: B may always stop them
+        stops = [p.replace("/steps", "/stop") for p in reads if p.endswith("/steps")]
+        r = await a.put(f"/api/agents/{ids['project_id']}/shares", json={"audience": "only_me"})
+        assert r.status_code == 200, r.text
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 409)
+        r = await b.get(reads[0])
+        assert r.json()["detail"] == "This AI employee isn't shared with you any more."
+        r = await b.post(f"{reads[0]}/messages", json={"message": "hi"})
+        assert r.status_code == 409, r.text
+        assert (await b.post(create, json={})).status_code == 409
+        for stop in stops:
+            assert (await b.post(stop, json={})).status_code == 204, stop
+        assert (await b.post("/api/organisation/leave", json={})).status_code == 204
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 404)
+        r = await b.post(f"{reads[0]}/messages", json={"message": "hi"})
+        assert r.status_code == 404, r.text
+        assert (await b.post(create, json={})).status_code == 404
+        for stop in stops:
+            assert (await b.post(stop, json={})).status_code == 204, stop
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_route_sweep_former_member_finds_no_leftover_routine_thread(app, kdb):
+    """Someone who used A's shared AI employee and then left A's organisation (the share still
+    in place) finds nothing of it: not their chat, routine or hand-off threads, their events,
+    their runs' steps or traces."""
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    try:
+        _ids, reads = await _used(a, b)
+        assert (await b.post("/api/organisation/leave", json={})).status_code == 204
+        assert await _statuses(b, reads) == dict.fromkeys(reads, 404)
     finally:
         await a.aclose()
         await b.aclose()

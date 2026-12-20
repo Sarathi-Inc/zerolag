@@ -32,6 +32,7 @@ from zerolag.db import make_engine, make_sessionmaker
 from zerolag.employees.routes import router as employees_router
 from zerolag.feedback import sync as _feedback_sync  # noqa: F401  (registers the sync tick)
 from zerolag.feedback.routes import router as feedback_router
+from zerolag.feedback.routes import shared_router as shared_feedback_router
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
 from zerolag.handoffs.routes import router as handoffs_router
@@ -50,6 +51,7 @@ from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
 from zerolag.orgs.routes import router as orgs_router
+from zerolag.orgs.share_routes import router as share_router
 from zerolag.outside import a2a as outside_a2a
 from zerolag.outside import account_mcp
 from zerolag.outside import mcp as outside_mcp
@@ -307,6 +309,7 @@ def create_app(
     app.include_router(deploy.router)
     app.include_router(versions_router)
     app.include_router(feedback_router)
+    app.include_router(shared_feedback_router)
     app.include_router(improve_router)
     app.include_router(autonomy_router)
     app.include_router(notices_router)
@@ -323,6 +326,7 @@ def create_app(
     app.include_router(token_requests_router)
     app.include_router(memory_router)
     app.include_router(orgs_router)
+    app.include_router(share_router)
     app.include_router(skills_router)
     app.include_router(skills_agent_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns

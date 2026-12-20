@@ -120,11 +120,14 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
             headers={"x-should-retry": "false", LIMIT_HEADER: refusal.code},
         )
 
-    # long_running is per token, the count per agent: an agent's tokens must share the flag.
+    # long_running is per token, the count per person and agent: an agent's tokens must share
+    # the flag.
     if (
         token.purpose in AGENT_PURPOSES
         and token.agent_id is not None
-        and await requests_last_minute(db, token.agent_id, now, outside=token.outside)
+        and await requests_last_minute(
+            db, token.agent_id, now, outside=token.outside, owner_id=token.owner_id
+        )
         >= (settings.task_rpm_limit if token.long_running else settings.agent_rpm_limit)
     ):
         return anthropic_error(

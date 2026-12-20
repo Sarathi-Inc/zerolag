@@ -254,6 +254,25 @@ async def test_proxy_agent_rpm_limit(app, client, upstream_mock, monkeypatch, se
         assert r.status_code == 200
 
 
+async def test_another_persons_requests_dont_rate_limit_the_owners_runs(
+    app, client, upstream_mock, monkeypatch, settings
+):
+    """A shared AI employee's per-minute limit is each person's: Rahul's runs on the agent
+    never push Priya's into 429."""
+    monkeypatch.setattr(settings, "agent_rpm_limit", 2)
+    rahul, _, _ = await _setup(app, "rahul@example.com", agent_id="agt_1")
+    priya, _, _ = await _setup(app, "priya@example.com", agent_id="agt_1")
+    _counting(upstream_mock, httpx.Response(200, json=_message()))
+    for _ in range(2):
+        r = await client.post(URL, json=_body(), headers={"x-api-key": rahul})
+        assert r.status_code == 200
+    for _ in range(2):
+        r = await client.post(URL, json=_body(), headers={"x-api-key": priya})
+        assert r.status_code == 200, r.text
+    r = await client.post(URL, json=_body(), headers={"x-api-key": priya})
+    assert r.status_code == 429  # her own limit still holds
+
+
 async def test_preview_token_with_agent_id_is_not_rate_limited(
     app, client, upstream_mock, monkeypatch, settings
 ):

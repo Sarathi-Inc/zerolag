@@ -123,14 +123,12 @@ async def stop_member(db: Any, owner_id: str, project_id: str, settings: Any) ->
     employee row (FOR SHARE/UPDATE) inside `start_job` to close this instead: `try_start` holds
     the hand-off's start lock on another pooled connection while it runs, and this holds the
     employee row while it waits on that lock, so the two would hang."""
+    # Everyone's hand-offs to it: the owner's, and those of people running a lead of the
+    # owner's shared with them (the member works for them as them).
     ids = (
         await db.scalars(
             select(Handoff.id)
-            .where(
-                Handoff.owner_id == owner_id,
-                Handoff.callee_project_id == project_id,
-                Handoff.status == "queued",
-            )
+            .where(Handoff.callee_project_id == project_id, Handoff.status == "queued")
             .order_by(Handoff.created_at)
         )
     ).all()
@@ -145,17 +143,16 @@ async def stop_member(db: Any, owner_id: str, project_id: str, settings: Any) ->
         stopped = chain.MEMBER_FAILED.format(name=name, reason=STOPPED)
         row.result_json = jobs.seal({"error": stopped}, settings)
     serving = (
-        await db.scalars(
-            select(AssistantJob.id).where(
-                AssistantJob.owner_id == owner_id,
+        await db.execute(
+            select(AssistantJob.id, AssistantJob.owner_id).where(
                 AssistantJob.agent_id == project_id,
                 AssistantJob.handoff_id.is_not(None),
                 AssistantJob.status.in_(ACTIVE),
             )
         )
     ).all()
-    for job_id in serving:
-        await jobs.request_stop(db, owner_id, job_id)
+    for job_id, job_owner in serving:
+        await jobs.request_stop(db, job_owner, job_id)
 
 
 async def _waited_on(db: Any, row: Handoff, settings: Any) -> bool:

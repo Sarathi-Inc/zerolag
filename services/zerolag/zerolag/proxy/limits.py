@@ -423,15 +423,24 @@ async def spend_refusal(
 
 
 async def requests_last_minute(
-    db: AsyncSession, agent_id: str, now: datetime, *, outside: bool = False
+    db: AsyncSession,
+    agent_id: str,
+    now: datetime,
+    *,
+    outside: bool = False,
+    owner_id: str | None = None,
 ) -> int:
     """Model calls in the last 60 s by one agent's tokens: its outside callers' jobs and its
-    own work are counted apart (`outside`), so outside work can't use up the owner's own."""
+    own work are counted apart (`outside`), so outside work can't use up the owner's own.
+    With `owner_id`, only that person's tokens: each person using a shared AI employee has the
+    limit to themselves."""
+    mine = () if owner_id is None else (ModelToken.owner_id == owner_id,)
     count = await db.scalar(
         select(func.count())
         .select_from(UsageEvent)
         .join(ModelToken, ModelToken.id == UsageEvent.token_id)
         .where(
+            *mine,
             UsageEvent.agent_id == agent_id,
             # test sessions share the id but not the limit
             ModelToken.purpose.in_(AGENT_PURPOSES),

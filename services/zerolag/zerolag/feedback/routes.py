@@ -3,21 +3,29 @@ and io agents), and from an AI employee's chat and routine runs.
 
 Open to the agent's collaborators, who act as the owner (`sharing.access`); a stranger's
 request is a 404.
+
+/api/employees/{project_id}/feedback: someone using a shared AI employee rates their own runs
+and lists their own ratings. Their item lands in the owner's inbox as a "user" item holding
+only their comment and the step that went wrong (`employee_feedback.failing_step`).
 """
 
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 
+from zerolag.accounts.models import User
+from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.builder.routes import CurrentUser, Json
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import feedback as employee_feedback
+from zerolag.employees import who
 from zerolag.feedback import sorter, store, sync
 from zerolag.feedback.models import STATUSES, FeedbackItem
+from zerolag.http import require_json
 from zerolag.proxy.limits import json_for_collaborator
 from zerolag.runtime import activity
 from zerolag.sharing.access import (
@@ -31,6 +39,11 @@ from zerolag.sharing.access import (
 from zerolag.versions import cases as saved
 
 router = APIRouter(prefix="/api/projects", tags=["feedback"])
+shared_router = APIRouter(
+    prefix="/api/employees",
+    tags=["feedback"],
+    dependencies=[Depends(session_only), Depends(require_json)],
+)
 
 CORRECTION_MAX = 2000
 
@@ -149,6 +162,7 @@ SAVED_NOTE = "Saved to their memory."
 EMPLOYEE_NO_PREFERENCE = "An AI employee's feedback can't be saved as a preference."
 
 IN_A_VERSION = "This feedback is part of a version, so it can't be dismissed."
+NO_CONVERSATION = "This feedback has no conversation to test with."
 VERSION_STATUSES = ("proposed", "live", "reverted")
 
 Status = Literal[
@@ -321,6 +335,8 @@ async def accept_feedback(
     project, plan = await _inbox_project(access)
     item = await _item(access, project, fid)
     db, settings = scope.db, request.app.state.settings
+    if item.source == "user":  # only a comment and a step: nothing to replay or check
+        raise HTTPException(status_code=409, detail=NO_CONVERSATION)
     if item.case_id is not None:
         raise HTTPException(status_code=409, detail=ALREADY_MADE)
     try:
@@ -410,3 +426,115 @@ async def save_preference(
     item = await _item(access, project, fid)
     item.status_note = SAVED_NOTE
     return await _finish(request, access, item)
+
+
+# --- someone using a shared AI employee ---------------------------------------------------------
+
+
+async def _shared_with(db: Any, user: User, project_id: str) -> Project:
+    """The project of an AI employee shared with `user` for use (never their own: the owner
+    rates on the inbox route). 404 without such a share; 409 once the share they used it
+    through was withdrawn."""
+    try:
+        _employee, reach = await who.employee_for(db, user, project_id)
+    except who.SharedAway:
+        raise HTTPException(status_code=409, detail=who.SHARED_AWAY) from None
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Not found") from None
+    project = await db.get(Project, project_id)
+    if reach == "owner" or project is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return project
+
+
+@shared_router.post("/{project_id}/feedback", status_code=201)
+async def rate_shared_run(
+    project_id: str, user: CurrentUser, body: FeedbackBody, request: Request
+) -> dict[str, Any]:
+    """Rate your own finished run of a shared AI employee. The owner's inbox gets your comment
+    and the step that went wrong, never what you asked, the answer or your apps' data."""
+    app, settings = request.app, request.app.state.settings
+    async with app.state.sessionmaker() as db:
+        project = await _shared_with(db, user, project_id)
+        owner_id = project.owner_id
+        await db.commit()  # hold no connection while the job is read
+    if body.origin not in EMPLOYEE_ORIGINS:
+        raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
+    try:
+        found = await employee_feedback.failing_step(app, project_id, user.id, body.run_id)
+    except employee_feedback.NotFinished:
+        raise HTTPException(status_code=409, detail=employee_feedback.FINISHED_ONLY) from None
+    except ConnectionsError as e:  # its plain sentence
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    except ValueError:
+        raise HTTPException(status_code=502, detail=activity.UNREADABLE_MESSAGE) from None
+    if found is None:
+        raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
+    correction = (body.correction or "").strip() or None
+    try:
+        sealed = store.seal_content({"correction": correction, "step": found["step"]}, settings)
+    except ConnectionsError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    async with app.state.sessionmaker() as db:
+        project = await _shared_with(db, user, project_id)  # still shared with them
+        await db.refresh(project, with_for_update=True)  # one writer at a time: the cap holds
+        item = await store.owner_item(db, project_id, body.run_id, "user", rater_id=user.id)
+        resort = False
+        if item is None:
+            if not await store.make_room(db, project_id):
+                raise HTTPException(status_code=409, detail=store.OVER_CAP)
+            item = FeedbackItem(
+                project_id=project_id,
+                owner_id=owner_id,
+                source="user",
+                rater_id=user.id,
+                origin=body.origin,
+                run_id=body.run_id,
+                rating=body.rating,
+                content_ciphertext=sealed,
+            )
+            db.add(item)
+            resort = body.rating == "down"
+        else:
+            # A second rating on the same run replaces the first, and is sorted only if it
+            # never was (a first thumbs-up): each sort is the owner's cost, so re-rating a
+            # run never sorts it again.
+            never_sorted = item.rating == "up" and item.label == "unlabelled"
+            item.rating, item.content_ciphertext = body.rating, sealed
+            item.origin = body.origin
+            resort = body.rating == "down" and never_sorted
+        await db.flush()
+        await db.refresh(item)
+        out, item_id = store.raters_item_json(item, settings), item.id
+        await db.commit()
+    if resort:
+        sorter.start(app, item_id)
+    return out
+
+
+@shared_router.get("/{project_id}/feedback")
+async def my_shared_feedback(project_id: str, user: CurrentUser, request: Request) -> dict:
+    """Your own ratings of a shared AI employee's runs, newest first; never anyone else's."""
+    settings = request.app.state.settings
+    async with request.app.state.sessionmaker() as db:
+        await _shared_with(db, user, project_id)
+        rows = list(
+            await db.scalars(
+                select(FeedbackItem)
+                .where(
+                    FeedbackItem.project_id == project_id,
+                    FeedbackItem.source == "user",
+                    FeedbackItem.rater_id == user.id,
+                )
+                .order_by(FeedbackItem.created_at.desc(), FeedbackItem.id.desc())
+                .limit(PAGE_MAX)
+            )
+        )
+        items, unreadable = [], 0
+        for r in rows:
+            try:
+                items.append(store.raters_item_json(r, settings))
+            except ConnectionsError:
+                unreadable += 1
+        await db.commit()
+    return {"items": items, "unreadable": unreadable}

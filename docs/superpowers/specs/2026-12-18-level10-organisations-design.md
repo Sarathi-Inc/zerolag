@@ -104,7 +104,10 @@ The owner picked A (2026-12-18).
   - **edit** (co-editors): named people who can change it.
 - Only the owner and co-editors can change a shared thing. Only the owner can delete it or change
   who it's shared with.
-- Withdrawing a share takes effect at once for new work. Work already running finishes.
+- Withdrawing a share takes effect at once: new work is refused, and work already running or
+  waiting for the people it reached stops, its approvals expired (changed 2026-12-19 in plan 2a's
+  final review: a waiting job could otherwise be woken by a later answer). Leaving or being
+  removed from the organisation does the same.
 - Shared things show who owns them. Things used through a share are labelled with whose account
   they act in.
 

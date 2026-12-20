@@ -190,7 +190,7 @@ export default function Page() {
               </Section>
             ) : null}
             {sharedShown.length ? (
-              <Section id="sh-h" title="Shared with me" note="Agents other people invited you to help with">
+              <Section id="sh-h" title="Shared with me" note="AI employees and agents other people shared with you">
                 {sharedShown.map((p) => (
                   <SharedRosterRow key={p.id} project={p} />
                 ))}

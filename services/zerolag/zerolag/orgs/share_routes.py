@@ -1,0 +1,201 @@
+"""Sharing an AI employee with your organisation or one of its departments (Level 10, 2a).
+
+GET and PUT `/api/agents/{project_id}/shares` are the owner's: who it can reach, the one
+audience it is shared with now (for use), and the knowledge people it reaches will search
+through it. DELETE `/api/shares/{id}` withdraws one share (its owner, or an admin of the
+organisation it was made to). Anyone else gets "not found". Who a share reaches is decided in
+`orgs.access`; writes are committed before the response is sent."""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.assistant.routes import session_only
+from zerolag.builder.models import Project
+from zerolag.employees.models import Employee
+from zerolag.http import require_json
+from zerolag.knowledge.models import AgentConnection, DocumentSwitch
+from zerolag.orgs import service, shares
+from zerolag.orgs.access import can
+from zerolag.orgs.models import Department, Organisation, Share
+from zerolag.orgs.service import NOT_FOUND, OrgError
+from zerolag_knowledge.models import Document, KnowledgeBase
+
+router = APIRouter(tags=["sharing"], dependencies=[Depends(session_only)])
+Json = Depends(require_json)
+Person = Annotated[User, Depends(current_user)]
+
+USE_ONLY = "For now you can share an AI employee for use only."
+EMPLOYEES_ONLY = "Only AI employees can be shared with your organisation for now."
+
+
+class DepartmentAudience(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_id: str
+
+
+class AudienceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    audience: Literal["only_me", "organisation"] | DepartmentAudience
+    level: str = "use"
+
+
+def _refuse(e: OrgError) -> HTTPException:
+    return HTTPException(status_code=e.status, detail=e.detail)
+
+
+async def _owned(db: AsyncSession, user: User, project_id: str) -> Project:
+    """The agent, when the person may manage it (its owner). Anyone else: not found."""
+    p = await db.get(Project, project_id)
+    if (
+        p is None
+        or p.kind != "agent"
+        or not await can(db, user, "manage", "agent", p.owner_id, p.id)
+    ):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return p
+
+
+async def _names(db: AsyncSession, rows: list[Share]) -> dict[str, str]:
+    """Each audience's name: the organisation's or the department's."""
+    org_ids = [s.audience_id for s in rows if s.audience_kind == "organisation"]
+    dep_ids = [s.audience_id for s in rows if s.audience_kind == "department"]
+    out: dict[str, str] = {}
+    if org_ids:
+        found = await db.execute(
+            select(Organisation.id, Organisation.name).where(Organisation.id.in_(org_ids))
+        )
+        out |= {i: n for i, n in found.all()}
+    if dep_ids:
+        found = await db.execute(
+            select(Department.id, Department.name).where(Department.id.in_(dep_ids))
+        )
+        out |= {i: n for i, n in found.all()}
+    return out
+
+
+async def _knowledge(db: AsyncSession, project: Project) -> list[str]:
+    """The owner's knowledge bases this agent searches: people it is shared with can search
+    them through it."""
+    rows = await db.scalars(
+        select(KnowledgeBase.name)
+        .join(AgentConnection, AgentConnection.kb_id == KnowledgeBase.id)
+        .where(
+            AgentConnection.agent_id == project.id,
+            AgentConnection.enabled.is_(True),
+            KnowledgeBase.account_id == project.owner_id,
+            KnowledgeBase.level == "company",
+        )
+        .order_by(KnowledgeBase.name)
+    )
+    return list(rows)
+
+
+async def _own_documents(db: AsyncSession, project: Project) -> bool:
+    """Whether the agent's own knowledge base holds a document it searches (current, not
+    failed, not switched off): people it is shared with can search those through it too."""
+    found = await db.scalar(
+        select(Document.id)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .outerjoin(
+            DocumentSwitch,
+            (DocumentSwitch.document_id == Document.id) & (DocumentSwitch.agent_id == project.id),
+        )
+        .where(
+            KnowledgeBase.account_id == project.owner_id,
+            KnowledgeBase.level == "agent",
+            KnowledgeBase.agent_id == project.id,
+            Document.superseded_by.is_(None),
+            Document.status != "failed",
+            DocumentSwitch.enabled.is_not(False),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def _view(db: AsyncSession, user: User, project: Project) -> dict:
+    m = await service.membership(db, user.id)
+    org = await db.get(Organisation, m.org_id)
+    departments = await db.scalars(
+        select(Department)
+        .where(Department.org_id == m.org_id, Department.is_default.is_(False))
+        .order_by(Department.name, Department.id)
+    )
+    rows = await shares.shares_of(db, "agent", project.id)
+    names = await _names(db, rows)
+    return {
+        # Everyone is the organisation itself: it is not listed again as a department.
+        "audiences": [{"kind": "organisation", "id": org.id, "name": org.name}]
+        + [{"kind": "department", "id": d.id, "name": d.name} for d in departments],
+        "shares": [
+            {
+                "id": s.id,
+                "audience_kind": s.audience_kind,
+                "audience_id": s.audience_id,
+                "name": names.get(s.audience_id, ""),
+                "level": s.level,
+            }
+            for s in rows
+        ],
+        "knowledge": await _knowledge(db, project),
+        "ownDocuments": await _own_documents(db, project),
+    }
+
+
+@router.get("/api/agents/{project_id}/shares")
+async def get_shares(project_id: str, db: Db, user: Person) -> dict:
+    project = await _owned(db, user, project_id)
+    try:
+        out = await _view(db, user, project)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return out
+
+
+@router.put("/api/agents/{project_id}/shares", dependencies=[Json])
+async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) -> dict:
+    """Share it with one audience for use, replacing any earlier one; `only_me` withdraws
+    them all. Builder's call for 2a: one audience at a time."""
+    project = await _owned(db, user, project_id)
+    if body.level != "use":
+        raise HTTPException(status_code=400, detail=USE_ONLY)
+    if await db.scalar(select(Employee.id).where(Employee.project_id == project.id)) is None:
+        raise HTTPException(status_code=409, detail=EMPLOYEES_ONLY)
+    # One writer at a time per agent, so two changes leave one audience.
+    await db.refresh(project, with_for_update=True)
+    try:
+        keep: str | None = None
+        if body.audience == "organisation":
+            org_id = (await service.membership(db, user.id)).org_id
+            keep = (await shares.share(db, user, "agent", project.id, "organisation", org_id)).id
+        elif isinstance(body.audience, DepartmentAudience):
+            keep = (
+                await shares.share(
+                    db, user, "agent", project.id, "department", body.audience.department_id
+                )
+            ).id
+        for s in await shares.shares_of(db, "agent", project.id):
+            if s.id != keep:
+                await shares.withdraw(db, user, s.id)
+        out = await _view(db, user, project)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return out
+
+
+@router.delete("/api/shares/{share_id}", status_code=204, dependencies=[Json])
+async def delete_share(share_id: str, db: Db, user: Person) -> Response:
+    try:
+        await shares.withdraw(db, user, share_id)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return Response(status_code=204)

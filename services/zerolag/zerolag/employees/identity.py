@@ -9,7 +9,7 @@ grants one on an approval card.
 
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,7 @@ from zerolag.assistant.models import AssistantThread
 from zerolag.autonomy import history
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.connections.models import AgentAppPermission, StandingPermission
-from zerolag.employees.models import Employee, EmployeeRoutine
+from zerolag.employees.models import Employee, EmployeeRoutine, EmployeeRoutinePerson
 from zerolag.employees.plan import EmployeePlan, Routine
 from zerolag.ids import new_id
 from zerolag.versions import store as versions
@@ -152,10 +152,18 @@ async def _sync_routines(db: AsyncSession, employee: Employee, routines: list[Ro
             row = EmployeeRoutine(employee_id=employee.id, key=key, enabled=True)
             db.add(row)
         else:
+            # The owner's state, and each person's who turned it on for themselves.
+            people = EmployeeRoutinePerson.routine_id == row.id
             if (row.kind, row.cron, row.timezone) != (plan.kind, plan.cron, plan.timezone):
                 row.next_run_at = None  # rescheduled by the tick
+                await db.execute(
+                    update(EmployeeRoutinePerson).where(people).values(next_run_at=None)
+                )
             if row.kind != plan.kind:
                 row.cursor_json = None
+                await db.execute(
+                    update(EmployeeRoutinePerson).where(people).values(cursor_json=None)
+                )
         row.name = plan.name
         row.kind = plan.kind
         row.cron = plan.cron
@@ -168,12 +176,24 @@ async def _sync_routines(db: AsyncSession, employee: Employee, routines: list[Ro
         t.routine_id: t
         for t in (
             await db.scalars(
-                select(AssistantThread).where(AssistantThread.routine_id.in_([r.id for r in rows]))
+                select(AssistantThread).where(
+                    AssistantThread.routine_id.in_([r.id for r in rows]),
+                    AssistantThread.owner_id == employee.owner_id,
+                )
             )
         ).all()
     }
     for row in rows:
         title = routine_title(row.name)
+        # The routine's threads of people it is shared with keep its name too.
+        await db.execute(
+            update(AssistantThread)
+            .where(
+                AssistantThread.routine_id == row.id,
+                AssistantThread.owner_id != employee.owner_id,
+            )
+            .values(title=title)
+        )
         thread = threads.get(row.id)
         if thread is None:
             db.add(

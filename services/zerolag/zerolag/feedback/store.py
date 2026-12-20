@@ -106,10 +106,16 @@ def status_text(item: FeedbackItem) -> str:
     return STATUS_TEXT[item.status]
 
 
+# Shown with a "user" item in the owner's inbox.
+USER_NOTE = "From someone using your shared AI employee. Their messages and app data stay private."
+
+
 def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
-    """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one."""
+    """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one.
+    A "user" item (someone using a shared AI employee) has no conversation: it carries the
+    note and the step that went wrong instead, and never says who rated it."""
     content = content_of(item, settings)
-    return {
+    out = {
         "id": item.id,
         "source": item.source,
         "runId": item.run_id,
@@ -127,6 +133,26 @@ def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
         "statusNote": item.status_note,
         "draft": draft_of(item, settings),
         "caseId": item.case_id,
+        "createdAt": _iso(item.created_at),
+        "updatedAt": _iso(item.updated_at),
+    }
+    if item.source == "user":  # the run is theirs: never named to the owner
+        out |= {"runId": None, "note": USER_NOTE, "step": content.get("step")}
+    return out
+
+
+def raters_item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+    """A "user" item as the person who gave it sees it: their rating, comment, the step and
+    what became of it; never the owner's label, reason or notes."""
+    content = content_of(item, settings)
+    return {
+        "id": item.id,
+        "runId": item.run_id,
+        "rating": item.rating,
+        "correction": content.get("correction"),
+        "step": content.get("step"),
+        "status": item.status,
+        "statusText": status_text(item),
         "createdAt": _iso(item.created_at),
         "updatedAt": _iso(item.updated_at),
     }
@@ -158,16 +184,23 @@ async def make_room(db: AsyncSession, project_id: str) -> bool:
 
 
 async def owner_item(
-    db: AsyncSession, project_id: str, run_id: str, source: str = "owner"
+    db: AsyncSession,
+    project_id: str,
+    run_id: str,
+    source: str = "owner",
+    rater_id: str | None = None,
 ) -> FeedbackItem | None:
-    """The run's rating from Zerolag by `source` ("owner", or "collaborator" for the agent's
-    collaborators)."""
+    """The run's rating from Zerolag by `source` ("owner", "collaborator" for the agent's
+    collaborators, or "user" with `rater_id` for someone using a shared AI employee)."""
     return await db.scalar(
         select(FeedbackItem)
         .where(
             FeedbackItem.project_id == project_id,
             FeedbackItem.source == source,
             FeedbackItem.run_id == run_id,
+            FeedbackItem.rater_id == rater_id
+            if rater_id is not None
+            else FeedbackItem.rater_id.is_(None),
         )
         .order_by(FeedbackItem.created_at, FeedbackItem.id)
         .limit(1)

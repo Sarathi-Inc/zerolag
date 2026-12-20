@@ -11,6 +11,7 @@ from test_generate_build import _login, _project
 from zerolag.assistant.models import AssistantJob, AssistantStep
 from zerolag.autonomy import collect, history, watcher
 from zerolag.autonomy.models import AgentAutonomy, AgentRun
+from zerolag.builder.models import Project
 from zerolag.connections.models import Approval
 from zerolag.feedback.models import FeedbackItem
 from zerolag.runtime import activity
@@ -560,8 +561,9 @@ async def test_rollback_bad_runs_include_send_backs(app, fleet):
     from zerolag.autonomy import watch
 
     pid = await _sent_back(app, fleet)
-    window = SimpleNamespace(project_id=pid, version_number=2, started_at=T0)
     async with app.state.sessionmaker() as s:
+        owner = (await s.get(Project, pid)).owner_id
+        window = SimpleNamespace(project_id=pid, owner_id=owner, version_number=2, started_at=T0)
         assert await watch._bad_runs(s, window) == ["r0"]
 
 
@@ -570,4 +572,37 @@ async def test_drift_bad_runs_include_send_backs(app, fleet):
 
     pid = await _sent_back(app, fleet)
     async with app.state.sessionmaker() as s:
-        assert await loop._bad_runs(s, pid, 2, NOW) == ["r0"]
+        owner = (await s.get(Project, pid)).owner_id
+        assert await loop._bad_runs(s, pid, owner, 2, NOW) == ["r0"]
+
+
+async def test_another_persons_declines_and_jobs_stay_out_of_a_persons_job(app):
+    """On a shared AI employee, one person's declined card isn't another person's job's
+    refusal, and another person's job running meanwhile doesn't take the owner's decline."""
+    from zerolag.accounts.models import User
+
+    oid = await _owner(app)
+    employee = await _employee(app, oid)
+    pid = employee.project_id
+    async with app.state.sessionmaker() as s:
+        rahul = User(email="rahul-refused@example.com", password_hash="x")
+        s.add(rahul)
+        await s.flush()
+        mine = _job_row(employee, oid, pid, T0, T0 + timedelta(minutes=10))
+        theirs = _job_row(employee, oid, pid, T0 + timedelta(minutes=5), T0 + timedelta(minutes=15))
+        theirs.owner_id = rahul.id
+        s.add_all([mine, theirs])
+        for key, who, minute in (("owner", oid, 7), ("rahul", rahul.id, 12)):
+            s.add(
+                Approval(
+                    owner_id=who,
+                    agent_id=pid,
+                    status="rejected",
+                    dedupe_key=key,
+                    expires_at=T0 + timedelta(days=1),
+                    decided_at=T0 + timedelta(minutes=minute),
+                )
+            )
+        await s.commit()
+        assert await collect.refused_in(s, mine) == 1  # the owner's, not Rahul's
+        assert await collect.refused_in(s, theirs) == 1  # Rahul's own, not the owner's

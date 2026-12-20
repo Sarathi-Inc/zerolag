@@ -1,4 +1,5 @@
-"""AI employees' tables: the employee, its routines, and the people scan's checkpoints.
+"""AI employees' tables: the employee, its routines (and each sharer's own state of them),
+and the people scan's checkpoints.
 
 An employee is a builder project (`projects.kind = 'agent'`) whose plan has the template
 "employee". Its agent id everywhere (permissions, tokens, approvals, usage) is the project id.
@@ -95,6 +96,37 @@ class EmployeeRoutine(Base):
     # A plain sentence on how the last run (or skip, or poll) went.
     last_outcome: Mapped[str | None] = mapped_column(String, default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+
+class EmployeeRoutinePerson(Base):
+    """A routine of a shared AI employee as one person it is shared with for use runs it:
+    their own switch (off until they turn it on), new-mail cursor, schedule and last run, and
+    their own routine thread (`assistant_threads.routine_id`, owned by them). The routine's
+    definition (name, kind, schedule, instructions, limits) stays on `employee_routines`; the
+    owner's own state stays there too."""
+
+    __tablename__ = "employee_routine_people"
+    __table_args__ = (Index("ix_employee_routine_people_next_run_at", "next_run_at"),)
+
+    routine_id: Mapped[str] = mapped_column(
+        ForeignKey("employee_routines.id", ondelete="CASCADE"), primary_key=True
+    )
+    owner_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    cursor_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_job_id: Mapped[str | None] = mapped_column(String, default=None)
+    last_outcome: Mapped[str | None] = mapped_column(String, default=None)
+    thread_id: Mapped[str | None] = mapped_column(
+        ForeignKey("assistant_threads.id", ondelete="SET NULL"), default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now

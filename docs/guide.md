@@ -395,8 +395,9 @@ ready, a new member's plan) and, on a drafted member, `teamLead`. Builder eval c
 
 Everyone belongs to one organisation. Signing up creates "My organisation" with you as its admin,
 and people who were already on Zerolag were moved into an organisation of their own. Open
-**Organisation** in the sidebar (after Connections) to see it. Nothing is shared yet: your agents,
-AI employees and memory stay private to you, and a colleague without a share reaches nothing.
+**Organisation** in the sidebar (after Connections) to see it. Your agents, AI employees and memory
+stay private to you until you share an AI employee (below), and a colleague without a share
+reaches nothing.
 
 **Roles.** An organisation has admins and members. This is separate from the Zerolag platform admin
 in Settings. Admins invite people by email (an invite lasts 14 days), change roles and remove
@@ -412,13 +413,56 @@ sign-up, a new person also needs the usual sign-up invite; an organisation invit
 keeps their things.
 
 **Departments.** Admins create, rename and remove departments and choose who is in each. **Everyone**
-always includes the whole organisation and can't be renamed or removed. Departments exist for
-sharing, which comes next.
+always includes the whole organisation and can't be renamed or removed. You share an AI employee
+with your whole organisation or with one department.
 
 In code, the package is `services/zerolag/zerolag/orgs/` (routes under `/api/organisation`). Agent routes
 check access through `can` in `orgs/access.py`; the other owner checks still use `OwnerScope` and
-move to `can` in plan 2. A test sweeps the routes to prove a colleague without a share reaches
-nothing.
+move to `can` in plan 2. Tests sweep the routes to prove a colleague without a share reaches
+nothing, and a colleague with a share reaches only what is theirs (below).
+
+### Sharing an AI employee (Level 10, plan 2a)
+
+You can let people in your organisation use one of your AI employees. Open it, click **Share**
+and choose who can use it: **Only you**, **Everyone in** your organisation, or one department.
+It is shared with one of these at a time. Zerolag asks before it reaches more people, and the
+dialog names the knowledge they will be able to search through it: the company knowledge it
+uses and its own documents. They can use it on their own apps. Only you can change it.
+
+**Who it reaches.** Only people in your own organisation: everyone in it, or the members of the
+department you chose. Someone who leaves the organisation, or is removed, loses it at once.
+
+**It works as the person using it.** Each person gets their own conversation with it, under
+"Shared with me" in AI employees, with the banner "Shared by <your email>. It works in your
+apps, with your approvals and your memory." In their runs it uses *their* connected apps, asks
+*them* to approve actions, follows *their* "Always allow" rules, reads and writes *their*
+memory, and the cost counts on *their* account and daily limit. Your instructions, version,
+app permissions, knowledge and attached skills stay yours, and they can't change them. If it
+leads a team, they reach its members only through it. You never see their conversations,
+runs, approvals or memory, and they never see yours.
+
+**Routines start off for them.** Nothing runs on their accounts until they choose: each routine
+has a **Run this for me** switch, and it runs on their apps with their own progress. Turning a
+routine off for yourself stops only your runs; people who turned it on keep it until they turn
+it off, you pause the AI employee, or you take the routine out of its plan.
+
+**Feedback reaches you without their data.** When someone rates a run, your feedback inbox gets
+their comment and the step that went wrong (its app and action names), marked "From someone
+using your shared AI employee. Their messages and app data stay private." What they asked, the
+answer, their app results and their memory are never kept, so their feedback can't become a
+saved test. They see only their own ratings. Their runs' cost and time count in the AI
+employee's health, without their content.
+
+**Stopping.** Choose **Only you** to withdraw it (an admin of your organisation can also withdraw
+a share made to it). New runs are refused at once, with "This AI employee isn't shared with
+you any more."; a run already going stops and the approvals it waits on expire, and their
+routines turn off (they turn them on again if you share it again). The same happens when someone
+leaves the organisation, and they then find nothing at all. Anyone can always stop their own run.
+
+**Not in this release yet:** editing an AI employee together, making your own copy of one,
+sharing chat or io agents, sharing skills from your library, and reaching shared AI employees
+with personal tokens. Outside access (REST, MCP, A2A) stays yours and runs as you. Invite-link
+collaborators (below) work as before.
 
 ## Sharing an agent
 

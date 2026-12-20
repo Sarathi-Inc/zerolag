@@ -5,15 +5,24 @@ import { Copy, Link2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
+  audienceOptions,
   cancelInviteLink,
   createInviteLink,
+  currentAudience,
+  getShares,
   getSharing,
+  knowledgeLine,
+  LEVEL_LINE,
+  needsConfirm,
+  setShareAudience,
   parseAllowance,
   removeCollaborator,
   setHelperAllowance,
   SHARE_NOTE,
   shareDescription,
+  type AudienceValue,
   type Collaborator,
+  type Shares,
   type Sharing,
 } from "@/lib/data";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
@@ -21,6 +30,7 @@ import { FieldError } from "@/components/studio/field-error";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /** "Expires 22 Dec 2026". */
@@ -155,7 +165,106 @@ export function SharePanel(p: SharePanelProps) {
   );
 }
 
-/** Share one agent: the owner invites collaborators by link, and removes them. */
+export interface AudiencePanelProps {
+  /** null while it loads */
+  shares: Shares | null;
+  /** the audience it is shared with now */
+  value: AudienceValue;
+  busy: boolean;
+  error: string | null;
+  onChoose: (v: AudienceValue) => void;
+}
+
+/** Who in the organisation may use this AI employee: only you, everyone, or one department. One
+ *  audience at a time; people it reaches use it on their own apps. */
+export function AudiencePanel(p: AudiencePanelProps) {
+  const knowledge = p.shares ? knowledgeLine(p.shares.knowledge, p.shares.ownDocuments) : null;
+  return (
+    <section aria-labelledby="audience-h" className="flex flex-col gap-2">
+      <h3 id="audience-h" className="text-[15px] font-semibold text-text">
+        Who can use it
+      </h3>
+      {!p.shares ? (
+        <Skeleton className="h-20 rounded-card" />
+      ) : (
+        <RadioGroup aria-labelledby="audience-h" value={p.value} onValueChange={p.onChoose} disabled={p.busy} className="gap-2.5">
+          {audienceOptions(p.shares).map((o) => (
+            <label key={o.value} className="flex cursor-pointer items-center gap-2.5 text-[14px] text-text">
+              <RadioGroupItem value={o.value} />
+              {o.label}
+            </label>
+          ))}
+        </RadioGroup>
+      )}
+      <p className="text-[13px] text-muted">{LEVEL_LINE}</p>
+      {knowledge ? <p className="text-[13px] text-muted">{knowledge}</p> : null}
+      {p.error ? <FieldError id="audience-error">{p.error}</FieldError> : null}
+    </section>
+  );
+}
+
+/** The organisation part of the Share dialog (AI employees): loads who it reaches, changes it,
+ *  and asks first before it reaches more people. */
+function Audience({ projectId, open }: { projectId: string; open: boolean }) {
+  const [shares, setShares] = useState<Shares | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState<AudienceValue | null>(null);
+  const value = shares ? currentAudience(shares) : "only_me";
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    getShares(projectId).then(
+      (s) => live && setShares(s),
+      (e) => live && setError(errorMessage(e, "Zerolag couldn't load who can use this AI employee — try again.")),
+    );
+    return () => {
+      live = false;
+    };
+  }, [open, projectId]);
+
+  async function choose(next: AudienceValue) {
+    setBusy(true);
+    setError(null);
+    try {
+      setShares(await setShareAudience(projectId, next));
+      toast(next === "only_me" ? "Only you can use it now" : "Shared");
+    } catch (e) {
+      setError(errorMessage(e, "Zerolag couldn't change who can use it — try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const label = asking && shares ? audienceOptions(shares).find((o) => o.value === asking)?.label : null;
+  return (
+    <>
+      <AudiencePanel
+        shares={shares}
+        value={value}
+        busy={busy}
+        error={error}
+        onChoose={(next) => (needsConfirm(value, next) ? setAsking(next) : void choose(next))}
+      />
+      <ConfirmDialog
+        open={asking !== null}
+        onOpenChange={(o) => !o && setAsking(null)}
+        title={label ? `Share with ${label}?` : ""}
+        description={(shares && knowledgeLine(shares.knowledge, shares.ownDocuments)) || LEVEL_LINE}
+        confirmLabel="Share"
+        onConfirm={async () => {
+          const next = asking;
+          setAsking(null);
+          if (next) await choose(next);
+        }}
+      />
+    </>
+  );
+}
+
+/** Share one agent: the owner invites collaborators by link, and removes them. An AI employee
+ *  can also be shared with the owner's organisation or one department, for use. */
 export function ShareDialog({
   projectId,
   title,
@@ -257,6 +366,7 @@ export function ShareDialog({
             <DialogTitle className="text-xl font-semibold">Share {title}</DialogTitle>
             <DialogDescription>{shareDescription(employee)}</DialogDescription>
           </DialogHeader>
+          {employee ? <Audience projectId={projectId} open={open} /> : null}
           <SharePanel
             sharing={sharing}
             newUrl={newUrl}

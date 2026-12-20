@@ -206,6 +206,9 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
                     select(AssistantJob.id)
                     .where(
                         AssistantJob.agent_id == pid,
+                        # the owner's own jobs: another person's run of a shared employee is
+                        # theirs, never read to replay
+                        AssistantJob.owner_id == owner_id,
                         AssistantJob.kind == KIND,
                         AssistantJob.status == "done",
                         AssistantJob.ended_at > watch.started_at,

@@ -11,7 +11,8 @@ import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { AgentTabs, landingTab, redirectFor, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
 import { EmployeeHeader } from "@/components/studio/employee/employee-header";
-import { loadEmployee, markOpened, type EmployeeSummary } from "@/lib/employees";
+import { loadEmployee, loadSharedUse, markOpened, type EmployeeSummary, type SharedUse } from "@/lib/employees";
+import { SharedEmployee } from "@/components/studio/employee/shared-employee";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AgentLayout({ children }: { children: ReactNode }) {
@@ -23,6 +24,8 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   const [agent, setAgent] = useState<Agent | null | undefined>(undefined);
   const [project, setProject] = useState<ProjectAgent | null>(null);
   const [employee, setEmployee] = useState<EmployeeSummary | null>(null);
+  // an AI employee shared with the person for use only: its own page, no agent workspace
+  const [shared, setShared] = useState<SharedUse | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [redirecting, setRedirecting] = useState<string | null>(null);
@@ -36,12 +39,24 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     let live = true;
     // A real project (prj_…) comes from the API; other ids are the sample agents.
     type Found = { agent: Agent; project: ProjectAgent | null; employee: EmployeeSummary | null };
-    const load: Promise<Found | null> = isProjectId(id)
-      ? loadProject(id).then(([p, e]) => (p ? { agent: agentFromProject(p), project: p, employee: e } : null))
+    type Loaded = Found | { shared: SharedUse } | null;
+    const load: Promise<Loaded> = isProjectId(id)
+      ? loadProject(id).then(async ([p, e]) => {
+          if (p) return { agent: agentFromProject(p), project: p, employee: e };
+          // not the person's to open: an AI employee shared with them for use, or nothing
+          const use = await loadSharedUse(id);
+          return use ? { shared: use } : null;
+        })
       : getAgent(id).then((a) => (a ? { agent: a, project: null, employee: null } : null));
     load.then(
-      (found) => {
+      (loaded) => {
         if (!live) return;
+        if (loaded && "shared" in loaded) {
+          setShared(loaded.shared);
+          return;
+        }
+        setShared(null);
+        const found = loaded;
         const p = found?.project;
         const e = found?.employee ?? null;
         if (p && !e && (p.draft.status === "conversing" || p.draft.status === "prd")) {
@@ -105,11 +120,13 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     return () => markOpened(id);
   }, [ready, id]);
 
-  if (agent === null) notFound();
+  if (agent === null && !shared) notFound();
 
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
-      {failed ? (
+      {shared ? (
+        <SharedEmployee key={id} projectId={id} initial={shared.state === "use" ? shared.detail : null} />
+      ) : failed ? (
         <EmptyState
           icon={CloudOff}
           title="Can't reach Zerolag right now"

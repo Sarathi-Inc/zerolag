@@ -4,6 +4,10 @@ Members are the owner's own AI employees and deployed chat or io agents. Never t
 drafts, the Assistant, or another owner's (or a shared-in) agent. Delegate may ask any of
 them; an employee may ask only the ones on its Can ask list. A member that isn't ready is
 listed (`ready` False) and refuses at call time.
+
+A lead shared with a person brings its list (`in_run`): in their run of it the members are
+the lead owner's, on the lead's list, and only AI employees (a deployed agent runs on its
+owner's account). Their own Delegate and their own lists never reach someone else's agents.
 """
 
 from dataclasses import dataclass
@@ -132,6 +136,26 @@ async def members_for(db: AsyncSession, owner_id: str, caller_agent_id: str | No
     return [m for m in listed if m is not None and m.project_id != caller_agent_id]
 
 
+async def in_run(
+    db: AsyncSession, person_id: str, caller_agent_id: str | None
+) -> tuple[str, list[Member]]:
+    """Who a job of `person_id` may ask, and whose agents they are. Delegate and the person's
+    own employees: `members_for` as the person. A lead shared with them: the lead's list in its
+    owner's projects, AI employees only; nobody once the share is gone. Anyone else's agent
+    (a member run as them through a lead) asks nobody."""
+    if caller_agent_id is None:
+        return person_id, await members_for(db, person_id, None)
+    lead = await db.get(Project, caller_agent_id)
+    if lead is None or lead.owner_id == person_id:
+        return person_id, await members_for(db, person_id, caller_agent_id)
+    from zerolag.employees.who import shared_level
+
+    if await shared_level(db, person_id, lead) is None:
+        return lead.owner_id, []
+    listed = await members_for(db, lead.owner_id, caller_agent_id)
+    return lead.owner_id, [m for m in listed if m.kind == "employee"]
+
+
 async def owned_employee_project(db: AsyncSession, owner_id: str, project_id: str) -> Employee:
     employee = await db.scalar(
         select(Employee).where(Employee.project_id == project_id, Employee.owner_id == owner_id)
@@ -188,13 +212,14 @@ async def _is_task_agent(db: AsyncSession, project_id: str) -> bool:
 
 
 async def name_of(db: AsyncSession, owner_id: str, agent_id: str) -> str:
-    """An agent's name as people see it: "Delegate", an employee's or an agent's name."""
+    """An agent's name as people see it: "Delegate", an employee's or an agent's name. For
+    `owner_id`'s own agents, and ones they reach (shared with them, or a shared lead's member);
+    "An agent" for anything else."""
     from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+    from zerolag.employees.who import reaches
 
-    project = await db.scalar(
-        select(Project).where(Project.id == agent_id, Project.owner_id == owner_id)
-    )
-    if project is None:
+    project = await db.scalar(select(Project).where(Project.id == agent_id))
+    if project is None or not await reaches(db, owner_id, project):
         return "An agent"
     if project.kind == ASSISTANT_KIND:
         return "Delegate"

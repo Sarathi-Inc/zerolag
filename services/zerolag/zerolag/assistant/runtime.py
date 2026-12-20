@@ -26,7 +26,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -68,6 +68,8 @@ HELPER_BUSY = "Collaborators already have 2 test conversations running. Try agai
 HELPER_WAITING_FULL = "Collaborators have 5 test conversations waiting. Try again later."
 NOT_SHARED = "That wasn't found."  # a helper thread whose collaborator was just removed
 NO_EMPLOYEE = "That AI employee isn't available."
+# A person whose use share of an AI employee was withdrawn (`employees/who.SHARED_AWAY`).
+SHARED_AWAY = "This AI employee isn't shared with you any more."
 EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
 NOT_SET_UP = "Delegate isn't available on this Zerolag."
@@ -633,8 +635,12 @@ async def start_job(
     per-owner lock as the job count. Raises JobRefused.
 
     `agent_id` None: the job runs as the owner's Assistant. Otherwise it is an AI employee's
-    project id: the employee must be the owner's, and the thread that employee's (a routine's
-    or a collaborator's helper thread also needs the employee active, not paused).
+    project id: the employee must be the owner's, or shared with them for use (then the job
+    runs as them; a share withdrawn since they used it is SHARED_AWAY; outside tasks stay the
+    owner's), or, for a hand-off, a member on the Can ask list of a lead shared with them,
+    asked by their own job on that lead (`who.team_hand_off`), and the thread theirs and that
+    employee's (a routine's or a
+    collaborator's helper thread also needs the employee active, not paused).
 
     Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
     routines waiting overnight on cards never lock out the person. Waiting jobs have their
@@ -664,16 +670,27 @@ async def start_job(
         # Counted under a per-owner lock, so two requests can't both take the third slot.
         count = await _owner_counts(db, owner_id)
         status = None
+        access = "owner"
         if agent_id is not None:
-            from zerolag.employees.models import Employee
+            from zerolag.employees import who
 
-            status = await db.scalar(
-                select(Employee.status).where(
-                    Employee.project_id == agent_id, Employee.owner_id == owner_id
-                )
-            )
-            if status is None:
+            # The owner's own AI employee, or one shared with this person (`employees/who`).
+            # Someone else's hand-off job runs only as a member of a lead shared with them.
+            found = None
+            try:
+                found, access = await who.employee_for(db, owner_id, agent_id)
+            except who.SharedAway:
+                if handoff_id is None:
+                    raise JobRefused(SHARED_AWAY) from None
+            except LookupError:
+                if handoff_id is None:
+                    raise JobRefused(NO_EMPLOYEE) from None
+            if handoff_id is not None and (found is None or access != "owner"):
+                found = await who.team_hand_off(db, owner_id, agent_id, handoff_id)
+                access = "team"
+            if found is None:
                 raise JobRefused(NO_EMPLOYEE)
+            status = found.status
         thread = await db.scalar(
             select(AssistantThread).where(
                 AssistantThread.id == thread_id, AssistantThread.owner_id == owner_id
@@ -685,6 +702,13 @@ async def start_job(
             raise LookupError("a helper thread is a chat")
         if (handoff_id is not None) != thread.handoff or (thread.handoff and agent_id is None):
             raise LookupError("a hand-off's job runs on its own hand-off thread")
+        if access == "team" and (outside or not thread.handoff or thread.helper_user_id):
+            raise JobRefused(NO_EMPLOYEE)  # a team member works only on its hand-off thread
+        if access in ("use", "edit") and (
+            outside or thread.handoff or thread.helper_user_id is not None
+        ):
+            # Outside tasks stay the owner's; a shared lead's members are reached as "team".
+            raise JobRefused(NO_EMPLOYEE)
         if thread.helper_user_id is not None and not await _still_shared(db, thread):
             # Checked under the per-owner lock `stop_helper_jobs` also takes: a send that
             # passed the route's check just before the collaborator was removed starts nothing.
@@ -893,6 +917,58 @@ async def stop_helper_jobs(
         await _expire_job_approvals(db, job)
     await db.flush()
     return [j.id for j in found]
+
+
+async def stop_jobs_out_of_reach(db: AsyncSession, people: Iterable[str]) -> list[str]:
+    """Some people's access to others' AI employees changed (a share withdrawn or moved, they
+    left or were removed from an organisation, a department changed): ask each of their
+    active jobs on an AI employee they no longer reach (`who.reaches`) to stop, and expire
+    the approvals those jobs wait on now, as `stop_helper_jobs` does, so a waiting job can't
+    be woken by a card answered later. Their own agents' jobs (and Delegate's), and helper
+    jobs (the owner's), are never touched. Call after the change is flushed; the caller
+    commits. Returns the job ids.
+
+    Each person's job lock (`start_job`'s) is taken in a fixed order before their jobs are
+    read: a start either committed before this looks (and is stopped here) or waits for the
+    change's commit and is refused by it."""
+    from zerolag.browser import runs as browser_runs
+    from zerolag.employees import who
+
+    stopped: list[str] = []
+    for person in sorted(set(people)):
+        key = f"assistant_jobs:{person}"
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+        found = (
+            await db.scalars(
+                select(AssistantJob)
+                .join(Project, Project.id == AssistantJob.agent_id)
+                .where(
+                    AssistantJob.owner_id == person,
+                    AssistantJob.status.in_(ACTIVE),
+                    Project.owner_id != person,
+                )
+                .order_by(AssistantJob.id)
+                .with_for_update(of=AssistantJob)
+            )
+        ).all()
+        for job in found:
+            project = await db.get(Project, job.agent_id)
+            if project is None or await who.reaches(db, person, project):
+                continue
+            job.stop_requested = True
+            approval_ids = (
+                await db.scalars(
+                    select(AssistantStep.approval_id).where(
+                        AssistantStep.job_id == job.id, AssistantStep.approval_id.is_not(None)
+                    )
+                )
+            ).all()
+            for approval_id in approval_ids:
+                await browser_runs.expire_approval(db, approval_id, owner_id=person)
+            await _expire_job_approvals(db, job)
+            stopped.append(job.id)
+    await db.flush()
+    return stopped
 
 
 # --- the workflow and its steps -------------------------------------------------------------
@@ -1283,6 +1359,13 @@ async def wait_poll(job_id: str, seq: int, polls: int) -> str:
             return "stop"
         if job.stop_requested:
             return "stop"
+        if job.agent_id is not None:
+            from zerolag.employees import who
+
+            # Someone else's AI employee they no longer reach (left the organisation, the
+            # share withdrawn): a waiting job never resumes, whatever answered its wait.
+            if await who.refusal(db, job.owner_id, job.agent_id) is not None:
+                return "stop"
         body = unseal(row.body_json, settings) or {}
         wait = body.get("wait") or {}
         ctx = _ctx(app, job)
