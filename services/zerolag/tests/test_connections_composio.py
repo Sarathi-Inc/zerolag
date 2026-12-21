@@ -4,9 +4,11 @@ import httpx
 import pytest
 
 from zerolag.connections.composio import (
+    ACTION_VERSIONS,
     MSG_DOWN,
     MSG_RECONNECT,
     MSG_REFUSED,
+    UPLOAD_TIMEOUT_S,
     ComposioError,
     ComposioProvider,
     composio_configured,
@@ -182,6 +184,16 @@ async def test_execute_passes_user_and_account():
         return httpx.Response(200, json={"successful": True, "data": {"messages": []}})
 
     assert await make(h).execute("u1", con(), "GMAIL_FETCH_EMAILS", {"q": "a"}) == {"messages": []}
+
+
+async def test_storage_actions_ask_for_the_version_that_has_them():
+    def h(req):
+        body = json.loads(req.content)
+        assert body["version"] == ACTION_VERSIONS["SUPABASE_UPLOAD_STORAGE_OBJECT"]
+        assert req.extensions["timeout"]["read"] == UPLOAD_TIMEOUT_S
+        return httpx.Response(200, json={"successful": True, "data": {"ok": 1}})
+
+    assert await make(h).execute("u1", con(), "SUPABASE_UPLOAD_STORAGE_OBJECT", {}) == {"ok": 1}
 
 
 async def test_disconnect_deletes():

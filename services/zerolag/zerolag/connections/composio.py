@@ -53,6 +53,17 @@ def _items(body: Any) -> list[dict[str, Any]]:
     return list((body or {}).get("items") or [])
 
 
+# Actions the default toolkit version doesn't have, each pinned to the version that does.
+ACTION_VERSIONS = {
+    "SUPABASE_GET_STORAGE_BUCKET": "20261211_00",
+    "SUPABASE_GET_STORAGE_OBJECT_INFO": "20261211_00",
+    "SUPABASE_UPLOAD_STORAGE_OBJECT": "20261211_00",
+}
+CALL_TIMEOUT_S = 30.0
+UPLOAD_TIMEOUT_S = 120.0
+ACTION_TIMEOUTS = {"SUPABASE_UPLOAD_STORAGE_OBJECT": UPLOAD_TIMEOUT_S}
+
+
 class ComposioProvider:
     """Share one instance per process: the catalogue and auth-config caches live on it."""
 
@@ -71,6 +82,7 @@ class ComposioProvider:
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         account_call: bool = False,
+        timeout_s: float = CALL_TIMEOUT_S,
     ) -> Any:
         try:
             r = await self._http.request(
@@ -79,7 +91,7 @@ class ComposioProvider:
                 params=params,
                 json=json,
                 headers={"x-api-key": self._key},
-                timeout=30,
+                timeout=timeout_s,
             )
         except httpx.HTTPError:
             raise ComposioError(MSG_DOWN) from None
@@ -224,19 +236,25 @@ class ComposioProvider:
     async def execute(
         self, owner_id: str, connection: Connection, action: str, args: dict[str, Any]
     ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "user_id": self.user_id(owner_id),
+            "connected_account_id": connection.provider_ref,
+            "arguments": args,
+        }
+        if action in ACTION_VERSIONS:
+            payload["version"] = ACTION_VERSIONS[action]
         body = await self._call(
             "POST",
             f"/tools/execute/{quote(action, safe='')}",
-            json={
-                "user_id": self.user_id(owner_id),
-                "connected_account_id": connection.provider_ref,
-                "arguments": args,
-            },
+            json=payload,
             account_call=True,
+            timeout_s=ACTION_TIMEOUTS.get(action, CALL_TIMEOUT_S),
         )
         if body.get("successful") is False:
-            log.info("composio action %s reported failure", action)
-            raise ComposioError(MSG_REFUSED)
+            # TODO(temporary): show the provider's error text while we find the real SQL issue.
+            detail = str(body.get("error") or "")[:500]
+            log.info("composio action %s reported failure: %s", action, detail)
+            raise ComposioError(f"{MSG_REFUSED} {detail}".strip())
         data = body.get("data")
         return data if isinstance(data, dict) else {"result": data}
 
@@ -264,7 +282,7 @@ class ComposioProvider:
             raise ComposioError(MSG_REFUSED)
         try:
             r = await self._http.put(
-                url, content=content, headers={"Content-Type": mimetype}, timeout=60
+                url, content=content, headers={"Content-Type": mimetype}, timeout=UPLOAD_TIMEOUT_S
             )
         except httpx.HTTPError:
             raise ComposioError(MSG_DOWN) from None

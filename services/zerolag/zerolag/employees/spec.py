@@ -38,7 +38,12 @@ NOT_OFFERED = (brain.PROPOSE_EMPLOYEE, brain.ASK_PERSON)
 # Not in a collaborator's helper thread: these read the owner's mailbox in bulk from code (a
 # scan, an attachment, a message before filing). Every app call there waits for the owner, so
 # the tool could never finish; the collaborator uses app_run / app_propose instead.
-HELPER_NOT_OFFERED = ("people_rank", "attachment_text", "drive_file_attachment")
+HELPER_NOT_OFFERED = (
+    "people_rank",
+    "attachment_text",
+    "drive_file_attachment",
+    "save_attachments",
+)
 
 # Employee-only tools (Task 2: people_rank, attachment_text, knowledge_write...). Each runs
 # in-process (`JobTool.run`), calling gateway tools through `ctx.call_tool`.
