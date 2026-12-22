@@ -623,8 +623,15 @@ class LocalDocker:
     @staticmethod
     def _own_image(client: Any) -> str | None:
         # Inside a container the hostname is its id (Docker's default); only read.
+        # `containers.get` also matches a name: a container merely named like this host
+        # (maybe another project's) is not ours, so its id must start with the hostname.
+        host = socket.gethostname()
+        if not host:
+            return None
         try:
-            c = client.containers.get(socket.gethostname())
+            c = client.containers.get(host)
+            if not str(getattr(c, "id", "") or "").startswith(host):
+                return None
             return str(c.image.id) or None
         except (docker.errors.NotFound, docker.errors.APIError):
             return None

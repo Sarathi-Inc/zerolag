@@ -790,7 +790,7 @@ async def test_local_docker_own_image_is_the_api_containers(monkeypatch):
     from test_runtime_target import StubClient, local
 
     client = StubClient()
-    me = SimpleNamespace(image=SimpleNamespace(id="sha256:api"))
+    me = SimpleNamespace(id="abc123" + "0" * 58, image=SimpleNamespace(id="sha256:api"))
     asked: list[str] = []
 
     def get(name):
@@ -805,3 +805,22 @@ async def test_local_docker_own_image_is_the_api_containers(monkeypatch):
     monkeypatch.setattr(socket, "gethostname", lambda: "laptop.local")
     assert await local(client).own_image() is None
     assert asked == ["abc123", "laptop.local"]
+
+
+async def test_local_docker_own_image_ignores_a_container_named_like_the_hostname(monkeypatch):
+    """`containers.get` also matches by name: a container (maybe another project's) named
+    like the API's hostname is not the API's own unless its id starts with the hostname."""
+    import socket
+    from types import SimpleNamespace
+
+    from test_runtime_target import StubClient, local
+
+    client = StubClient()
+    other = SimpleNamespace(id="f00d" * 16, image=SimpleNamespace(id="sha256:theirs"))
+    client.containers.get = lambda name: other
+    monkeypatch.setattr(socket, "gethostname", lambda: "api-host")
+    assert await local(client).own_image() is None
+    monkeypatch.setattr(socket, "gethostname", lambda: "")
+    assert await local(client).own_image() is None
+    monkeypatch.setattr(socket, "gethostname", lambda: "f00df00d")
+    assert await local(client).own_image() == "sha256:theirs"  # a real id prefix
