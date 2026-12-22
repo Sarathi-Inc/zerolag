@@ -1,4 +1,6 @@
 import { api } from "./api";
+import { appName } from "./approvals";
+import { audienceBody, type AudienceValue, type ShareAudience } from "./data/sharing";
 import type { Status } from "@/components/studio/status-chip";
 
 /** Typed client for /api/connections. Shapes follow the API's JSON. */
@@ -174,4 +176,69 @@ export function flashFor(
 ): Flash | null {
   const seed = parseFlash(params);
   return seed ? flashText(seed, connections) : null;
+}
+
+// --- sharing a connection (Level 10, plan 4): the owner's ---------------------------------------
+
+export type ConnectionLevel = "read" | "draft" | "act";
+export const LEVEL_LABELS: Record<ConnectionLevel, string> = { read: "Read only", draft: "Draft", act: "Act (each action approved)" };
+export const LEVEL_HELP: Record<ConnectionLevel, string> = {
+  read: "They can look things up. Nothing is written.",
+  draft: "They can also prepare drafts. Each draft asks the person who used it.",
+  act: "They can also act in your name. Every action asks the approver first.",
+};
+export const APPROVER_LABEL = "Who approves actions";
+export const APPROVER_ME = "Me";
+export const SHARED_WITH_YOU = "Shared with you";
+export const SHARE_LINE = "Colleagues' Delegate and AI employees use it as you. They never see your sign-in. Withdraw it any time.";
+export const CALLS_TITLE = "Used by colleagues";
+export const NO_CALLS = "No one has used it yet.";
+
+export interface ConnectionShares {
+  audiences: ShareAudience[];
+  shares: { id: string; audience_kind: "organisation" | "department"; audience_id: string; name: string; level: ConnectionLevel; approver_id: string | null; approver_email: string | null }[];
+  /** what colleagues did through it: who, what and how it went (never the arguments) */
+  calls: { by: string; action: string; risk: string; outcome: string; at: string | null }[];
+}
+export interface SharedConnection {
+  id: string;
+  app: string;
+  label: string;
+  shared_by: string;
+  level: ConnectionLevel;
+  /** who approves its actions (the owner when none is named) */
+  approver: string;
+}
+
+export const levelOf = (s: { shares: { level: string }[] }): ConnectionLevel => (s.shares[0]?.level as ConnectionLevel | undefined) ?? "read";
+/** The approver picker's value: "me" is the owner (no named approver). */
+export const approverBody = (v: string): string | null => (v === "me" ? null : v);
+/** The PUT body: the approver counts only for act. */
+export function shareBody(v: AudienceValue, level: ConnectionLevel, approverId: string | null) {
+  return { audience: audienceBody(v), level, approver_id: v !== "only_me" && level === "act" ? approverId : null };
+}
+export const getConnectionShares = (id: string) => api<ConnectionShares>(`${B}/${encodeURIComponent(id)}/shares`);
+export const setConnectionShares = (id: string, v: AudienceValue, level: ConnectionLevel, approverId: string | null) =>
+  api<ConnectionShares>(`${B}/${encodeURIComponent(id)}/shares`, { method: "PUT", body: shareBody(v, level, approverId) });
+export const getSharedConnections = () => api<{ shared: SharedConnection[] }>(`${B}/shared`).then((r) => r.shared);
+
+/** "p@x.co: Gmail send email (send), ok, 2026-12-21" */
+export function callLine(c: ConnectionShares["calls"][number]): string {
+  const [app, ...rest] = c.action.split("_");
+  const action = rest.length ? `${appName(app.toLowerCase())} ${rest.join(" ").toLowerCase()}` : appName(app.toLowerCase());
+  return `${c.by}: ${action} (${c.risk}), ${c.outcome}${c.at ? `, ${c.at.slice(0, 10)}` : ""}`;
+}
+
+/** What the Shared with you row says: who shared it, at which level, who approves. */
+export function sharedConnectionLine(s: SharedConnection): string {
+  const parts = [`Shared by ${s.shared_by}`, LEVEL_LABELS[s.level] ?? s.level];
+  if (s.level === "act" && s.approver && s.approver !== s.shared_by) parts.push(`Approved by ${s.approver}`);
+  return parts.join(" · ");
+}
+
+/** Who it is shared with now (one audience at a time). */
+export function connectionAudience(s: Pick<ConnectionShares, "shares">): AudienceValue {
+  const first = s.shares[0];
+  if (!first) return "only_me";
+  return first.audience_kind === "organisation" ? "organisation" : `dep:${first.audience_id}`;
 }

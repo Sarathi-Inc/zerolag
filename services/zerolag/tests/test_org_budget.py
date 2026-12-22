@@ -256,7 +256,7 @@ async def test_personal_org_takes_the_persons_timezone(db):
 async def test_second_member_clears_copied_totals(kdb, db, settings: Settings):
     a, a_tok = await _person(db, "a@example.com", daily_cap_usd=Decimal(50))
     org = await _org_of(db, a)
-    org.daily_cap_usd = Decimal(12)  # as migration 0078 copied A's caps
+    org.daily_cap_usd = Decimal(12)  # as migration 0082 copied A's caps
     org.monthly_cap_usd = Decimal(100)
     await db.flush()
     b, _b = await _person(db, "b@example.com")

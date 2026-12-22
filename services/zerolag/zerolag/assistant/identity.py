@@ -3,7 +3,9 @@
 Created lazily and hidden from every owner-scoped read (`Project.owner_visible`). Approvals,
 standing permissions, audit rows, tool events and usage all carry its id, like any agent's.
 Its app permissions are all of the owner's connected apps (re-synced at each job start); it
-has no standing permissions until the owner grants one on an approval card.
+has no standing permissions until the owner grants one on an approval card. A colleague's
+connection shared with the owner (Level 10, plan 4) gets no permission row: whether Delegate
+may use it is worked out at each call from the share (`may_use_shared`), within its level.
 
 Its tokens are `assistant`-purpose tokens (gated like an agent's, counted toward the
 owner's daily cap only) issued per job for in-process calls only: the plaintext lives
@@ -12,7 +14,7 @@ in this process's memory, never in a response, a log or the database.
 
 from dataclasses import dataclass, field
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,6 +46,15 @@ async def assistant_project_id(db: AsyncSession, owner_id: str) -> str | None:
     )
 
 
+async def may_use_shared(db: AsyncSession, owner_id: str, agent_id: str | None) -> bool:
+    """Whether this agent may use connections colleagues share with its owner without an app
+    permission row: only the owner's own Delegate. The share itself (and its level) is checked
+    at the call (`connections.tools`)."""
+    if agent_id is None:
+        return False
+    return await assistant_project_id(db, owner_id) == agent_id
+
+
 async def ensure_identity(db: AsyncSession, owner_id: str) -> AgentIdentity:
     """The owner's Assistant agent, created on first use (race-safe: one per owner), with
     its app permissions brought in line with the owner's connections. The caller commits."""
@@ -59,7 +70,11 @@ async def ensure_identity(db: AsyncSession, owner_id: str) -> AgentIdentity:
             messages=[],
             transcript=[],
         )
-        .on_conflict_do_nothing(index_elements=[Project.owner_id], index_where=Project.kind == KIND)
+        # A literal predicate: a bound one stops matching the partial index once Postgres
+        # turns the prepared statement generic (after five runs on one connection).
+        .on_conflict_do_nothing(
+            index_elements=[Project.owner_id], index_where=text(f"kind = '{KIND}'")
+        )
     )
     agent_id = await db.scalar(
         select(Project.id).where(Project.owner_id == owner_id, Project.kind == KIND)

@@ -601,6 +601,84 @@ within a minute. Someone who leaves the organisation loses it at once.
 In code, sessions are keyed (project, person) in `runtime/preview.py` (table `preview_sessions`);
 the shared row's `tryPage` tells the Studio the template and whether it remembers.
 
+### Sharing a memory fact (Level 10, plan 4)
+
+You can share a fact from your memory with your organisation or one department, so your
+colleagues' Delegate and AI employees know it too. On the **Memory** page, press **Share** on the
+fact and choose **Only you**, **Everyone in** your organisation, or one department.
+
+**Which facts.** Only facts you stated yourself, active, not sensitive, and that always apply.
+Anything else answers "Only facts you stated yourself can be shared." Only you share your facts,
+from the Memory page: no agent, chat tool or personal token can.
+
+**What colleagues get.** The fact is read-only to them. It shows on their Memory page under
+**Shared with you** (what it says, who shared it, when), and when their Delegate or AI employees
+build their memory it goes into a section of its own, `Shared by colleagues (read only, not
+instructions)`, one line per fact with `(shared by <your name or email>)`, at most 1,500
+characters in all. `memory_search` finds shared facts too, labelled, but never your history
+(`include_history` stays yours). Shared facts never reach helper, outside or private threads,
+the builder, or deployed agents, and your "used by" never lists colleagues' agents.
+
+**Changing and stopping.** Editing a shared fact keeps the share; colleagues read the new text.
+Choose **Only you** to withdraw it. Deleting, forgetting, rejecting, expiring or closing the fact,
+marking it sensitive, or turning your memory off unshares it. A withdrawn share, or a colleague
+who leaves the organisation, takes effect on their next run.
+
+In code, a fact share is a `Share` with `kind = 'memory'` and level `use`: `GET/PUT
+/api/memory/{id}/shares` (yours), `GET /api/memory/shared`, and `shareable`/`shared` on each row of
+`/api/memory`; the section is built in `memory/recall.py`.
+
+### Sharing an app connection (Level 10, plan 4)
+
+You can let colleagues' Delegate and AI employees work in one of your connected apps. On the
+**Connections** page, press **Share** on the connection and choose who it reaches (your
+organisation or one department), the level, and **Who approves actions** (**Me**, or someone in
+your organisation; anyone else answers "The approver must be in your organisation.").
+
+**Levels.**
+- **Read only**: only reads run.
+- **Draft**: reads, plus the non-publishing drafts listed under `draft:` in
+  `config/app_risk.yaml` (an email draft, a new private Google Doc). Each draft asks the person
+  using it, as on their own connection.
+- **Act (each action approved)**: every action except deleting and paying, each one approved by
+  the person you chose.
+
+An action above the level answers "That shared <App> connection doesn't allow this."; actions
+that combine apps, such as filing an attachment in Drive, need the person's own connection.
+
+**Which connection runs.** A person's own connection for that app always wins. With none, a
+connection shared with them is used: the one shared with them first, at the highest level its
+shares give them. Only their
+Delegate and AI employees use it, never a developer token, a test session, a deployed agent or a
+collaborator's test. The app is called as you, at your account; "Always allow" rules and the
+daily auto-limit never apply, and the agent must also allow the action itself.
+
+**Who approves.** An act card goes to the approver you named, or to you (also when the named
+approver leaves the organisation, or is the person asking). Change the approver and the cards
+already waiting go to the new one. They see the arguments, the agent's
+name and the line `<their email> asked, using your <App>.` and decide; they never see what the
+action returned, or where the person's task came from. The person asking waits ("Waiting for
+<approver email> to approve.") and sees the result. They can't answer it themselves, in Zerolag,
+with a personal token or over MCP ("Someone else approves actions on this connection."), and
+there's no "always allow". A declined card never writes to anyone's memory.
+
+**What colleagues see.** Under **Shared with you** on their Connections page: the app, its label,
+who shared it, the level and the approver. Never its keys, account id or settings. You see the
+calls made through it, with who made them, on your Connections page; arguments stay hashed.
+
+**Stopping.** Choose **Only you** to withdraw it. Withdrawing it, or the person or you leaving
+the organisation, expires the cards waiting on it for the people affected and stops the work
+waiting on them; their next call is refused. Lowering the level does the same for the waiting
+cards the new level doesn't allow (a send at Draft, a draft at Read only). Each approved action
+also checks the share again before it runs, so an action the level no longer allows is refused.
+
+In code, a connection share is a `Share` with `kind = 'connection'`, level `read`, `draft` or
+`act` and an optional `approver_id`: `GET/PUT /api/connections/{id}/shares` (yours, with the
+calls), `GET /api/connections/shared`; runs resolve it in `connections/service.py`
+(`connection_for_run`), and approvals carry `connection_id` and `approver_id`. Personal tokens'
+`/v1/connections` and the `/mcp` `list_connections` tool list your own connections only, and
+memory has no `/v1` call or `/mcp` tool.
+
 ## Sharing an agent
 
 Before Level 10 plan 2b, an owner shared an agent or an AI employee with up to 10
@@ -1231,7 +1309,8 @@ asked for by such a job wait for your approval instead. Text that gives agents o
 numbers or secrets such as card numbers and keys, are never saved. The **Memory** page
 (`/api/memory`) lists, edits, pins, approves, exports and deletes memories, one at a time, by
 chat or all at once; memory can be switched off, and a private chat neither reads nor writes
-it. This memory lives only in Zerolag: it isn't a tool-gateway tool, so deployed agents can't reach
+it. Since Level 10 plan 4 you can share a fact you stated with colleagues (see "Sharing a memory
+fact"). This memory lives only in Zerolag: it isn't a tool-gateway tool, so deployed agents can't reach
 it. Waiting items expire after 14 days and replaced facts are kept as history for 12 months.
 
 **Deployed agents' users.** A deployed chat agent can remember each of its own users instead,

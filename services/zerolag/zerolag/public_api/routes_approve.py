@@ -48,6 +48,7 @@ STATUSES = {
     approvals.MSG_NOT_FOUND: 404,
     approvals.MSG_NO_APPROVE: 403,
     approvals.MSG_IN_ZEROLAG: 403,
+    approvals.MSG_SOMEONE_ELSE: 403,  # a card on a shared connection: its approver answers
     approvals.MSG_EXPIRED: 409,
     approvals.MSG_ALREADY: 409,
     approvals.MSG_CHANGED: 409,

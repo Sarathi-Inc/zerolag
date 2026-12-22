@@ -107,7 +107,7 @@ async def test_block_escapes_angle_brackets(db, mapp):
 async def test_about_block_records_uses(db, mapp):
     o = await _user(db)
     m = await _mem(db, mapp, o, "Prefers short replies")
-    block = await recall.about_block(db, o, None, "job_1")
+    block = await recall.about_block(db, await db.get(User, o), None, "job_1")
     await db.commit()
     assert "Prefers short replies" in block
     uses = (await db.scalars(select(MemoryUse))).all()
@@ -120,11 +120,23 @@ async def test_search_hybrid_finds_by_keyword_and_meaning(db, mapp):
     await _mem(db, mapp, o, "Likes tea")
     await _mem(db, mapp, o, "Walks every morning")
     res = await recall.search(
-        db, mapp, owner_id=o, agent_id=None, query="zeppelin", limit=5, job_id="j1"
+        db,
+        mapp,
+        reader=await db.get(User, o),
+        agent_id=None,
+        query="zeppelin",
+        limit=5,
+        job_id="j1",
     )
     assert res[0]["id"] == kw.id
     res2 = await recall.search(
-        db, mapp, owner_id=o, agent_id=None, query="likes tea", limit=5, job_id="j1"
+        db,
+        mapp,
+        reader=await db.get(User, o),
+        agent_id=None,
+        query="likes tea",
+        limit=5,
+        job_id="j1",
     )
     assert res2[0]["text"] == "Likes tea"
     assert set(res[0]) == {"id", "text", "date", "basis", "applies_to", "agent"}
@@ -140,11 +152,17 @@ async def test_search_agent_names_and_limit(db, mapp):
     for i in range(10):
         await _mem(db, mapp, o, f"Fact filler {i}")
     res = await recall.search(
-        db, mapp, owner_id=o, agent_id=None, query="fact", limit=50, job_id="j1"
+        db, mapp, reader=await db.get(User, o), agent_id=None, query="fact", limit=50, job_id="j1"
     )
     assert len(res) == 8
     res = await recall.search(
-        db, mapp, owner_id=o, agent_id=None, query="from agent owner", limit=3, job_id="j1"
+        db,
+        mapp,
+        reader=await db.get(User, o),
+        agent_id=None,
+        query="from agent owner",
+        limit=3,
+        job_id="j1",
     )
     by = {r["text"]: r["agent"] for r in res}
     assert by["Fact from agent"] == "Inbox helper"
@@ -154,7 +172,9 @@ async def test_search_agent_names_and_limit(db, mapp):
 async def test_search_records_uses(db, mapp):
     o = await _user(db)
     m = await _mem(db, mapp, o, "Speaks French")
-    await recall.search(db, mapp, owner_id=o, agent_id=None, query="French", limit=3, job_id="j9")
+    await recall.search(
+        db, mapp, reader=await db.get(User, o), agent_id=None, query="French", limit=3, job_id="j9"
+    )
     await db.commit()
     uses = (await db.scalars(select(MemoryUse))).all()
     assert [(u.memory_id, u.how, u.job_id) for u in uses] == [(m.id, "search", "j9")]
@@ -166,7 +186,7 @@ async def test_search_owner_filtered(db, mapp):
     await _mem(db, mapp, b, "Speaks French")
     await _mem(db, mapp, a, "Waiting French", status="waiting")
     res = await recall.search(
-        db, mapp, owner_id=a, agent_id=None, query="French", limit=5, job_id="j"
+        db, mapp, reader=await db.get(User, a), agent_id=None, query="French", limit=5, job_id="j"
     )
     assert res == []
 
@@ -178,7 +198,13 @@ async def test_search_include_history_finds_closed_fact(db, mapp):
     new = await _mem(db, mapp, o, "Lives in Delhi")
     other = await _user(db, "other@example.com")
     await _mem(db, mapp, other, "Works from Pune", status="closed", valid_to=datetime.now(UTC))
-    kw = {"owner_id": o, "agent_id": None, "query": "Works from Pune", "limit": 10, "job_id": "j1"}
+    kw = {
+        "reader": await db.get(User, o),
+        "agent_id": None,
+        "query": "Works from Pune",
+        "limit": 10,
+        "job_id": "j1",
+    }
     plain = await recall.search(db, mapp, **kw)
     assert old.id not in {m["id"] for m in plain}
     assert all("closed" not in m for m in plain)

@@ -2,15 +2,15 @@
 takes its member's own caps as its totals (null stays null); a larger one gets no totals, so
 only each person's share applies. The time zone is the first admin's.
 
-Revision ID: 0078
-Revises: 0077
+Revision ID: 0082
+Revises: 0081
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0078"
-down_revision = "0077"
+revision = "0082"
+down_revision = "0081"
 branch_labels = None
 depends_on = None
 
