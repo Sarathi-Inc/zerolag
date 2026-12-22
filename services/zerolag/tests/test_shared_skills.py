@@ -376,3 +376,131 @@ async def test_token_sees_shared_skills_at_level(app):
     listed = (await sam.get("/v1/skills", headers=auth(outsider))).json()["skills"]
     assert "brief" not in {s["name"] for s in listed}
     await _close(priya, rahul, sam)
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+
+async def _colleague(app, admin_id: str, email: str) -> tuple[httpx.AsyncClient, str]:
+    c, uid = await _person(app, email)
+    await _join(app, admin_id, uid)
+    return c, uid
+
+
+async def test_coeditor_version_waits_for_owner_delegate(app):
+    """A co-editor's save is not the owner's say-so: the owner's Delegate stays on the
+    version it used, and the co-editor's shows as waiting until the owner accepts it."""
+    (priya, pid), (rahul, _rid), (sam, _sid) = await _people(app)
+    await _skill(app, pid, "brief", "Priya's brief")
+    r = await priya.post("/api/skills/brief/coeditors", json={"email": "rahul@x.io"})
+    assert r.status_code == 201, r.text
+    assert (await rahul.put("/api/skills/brief", json=EDIT)).status_code == 200
+    ctx = await _delegate_ctx(app, pid)
+    tools, section = await skill_tools.for_delegate(ctx)
+    assert "- brief: brief d" in section
+    assert "Rahul's better brief" not in await _use(ctx, tools, "brief")
+    one = (await priya.get("/api/skills/brief")).json()
+    assert (one["delegate_version"], one["pending_token_version"]) == (1, 2)
+    listed = {s["name"]: s for s in (await priya.get("/api/skills")).json()}
+    assert listed["brief"]["pending_token_version"] == 2
+    assert (await priya.post("/api/skills/brief/accept", json={"version": 2})).status_code == 200
+    tools, _ = await skill_tools.for_delegate(ctx)
+    assert "Rahul's better brief" in await _use(ctx, tools, "brief")
+    # Her own next save is hers: Delegate follows it
+    await _skill(app, pid, "brief", "Priya's brief v3")
+    tools, _ = await skill_tools.for_delegate(ctx)
+    assert "v3" in await _use(ctx, tools, "brief")
+    await _close(priya, rahul, sam)
+
+
+async def test_pin_owner_carried_only_for_unchanged_pin(app):
+    (priya, pid), (rahul, _rid), (sam, _sid) = await _people(app)
+    cora, cid = await _colleague(app, pid, "cora@x.io")
+    await _skill(app, cid, "brief", "Cora's brief")
+    await _skill(app, cid, "brief", "Cora's brief v2")
+    r = await cora.post("/api/skills/brief/coeditors", json={"email": "priya@x.io"})
+    assert r.status_code == 201, r.text
+    await _skill(app, pid, "brief", "Priya's own brief")
+    emp = await _employee(app, pid, skills=[{"name": "brief", "version": 2, "ownerId": cid}])
+    # The pin unchanged (no version, no owner): it stays Cora's, at its version
+    r = await priya.put(f"/api/agents/{emp}/skills", json=[{"name": "brief"}])
+    assert r.status_code == 200, r.text
+    assert await _latest_skills(app, emp) == [{"name": "brief", "version": 2, "ownerId": cid}]
+    # A version without an owner means her own skill
+    r = await priya.put(f"/api/agents/{emp}/skills", json=[{"name": "brief", "version": 1}])
+    assert r.status_code == 200, r.text
+    assert await _latest_skills(app, emp) == [{"name": "brief", "version": 1}]
+    # Back to Cora's, then her own by owner: Cora's version 2 isn't carried to her own skill
+    r = await priya.put(
+        f"/api/agents/{emp}/skills", json=[{"name": "brief", "version": 2, "ownerId": cid}]
+    )
+    assert r.status_code == 200, r.text
+    r = await priya.put(f"/api/agents/{emp}/skills", json=[{"name": "brief", "ownerId": pid}])
+    assert r.status_code == 200, r.text
+    assert await _latest_skills(app, emp) == [{"name": "brief", "version": 1}]
+    await _close(priya, rahul, sam, cora)
+
+
+async def test_third_party_withdraw_stops_shared_employee_pin(app):
+    """Rahul runs Priya's employee, which pins Cora's skill shared with Priya. Cora
+    withdraws it from Priya: Rahul's next run of the employee goes without it."""
+    (priya, pid), (rahul, rid), (sam, _sid) = await _people(app)
+    cora, cid = await _colleague(app, pid, "cora@x.io")
+    await _skill(app, cid, "brief", "Cora's brief")
+    r = await cora.post("/api/skills/brief/coeditors", json={"email": "priya@x.io"})
+    assert r.status_code == 201, r.text
+    share_id = r.json()["coeditors"][0]["share_id"]
+    lead = await _employee(app, pid, skills=[{"name": "brief", "version": 1, "ownerId": cid}])
+    async with app.state.sessionmaker() as db:
+        from zerolag.orgs import shares
+
+        org_id = (await orgs.membership(db, pid)).org_id
+        await shares.share(db, await db.get(User, pid), "agent", lead, "organisation", org_id)
+        await db.commit()
+    ctx = await _job_ctx(app, rid, lead)
+    spec = await employee_spec.build(ctx)
+    assert "Cora's brief" in await _use(ctx, spec.tools, "brief")
+    r = await cora.delete(f"/api/skills/brief/coeditors/{share_id}")
+    assert r.status_code == 204
+    spec = await employee_spec.build(await _job_ctx(app, rid, lead))
+    assert "brief" not in spec.system_prompt
+    assert await _use(ctx, spec.tools, "brief") == "This skill isn't available."
+    await _close(priya, rahul, sam, cora)
+
+
+async def test_coeditor_leaves_skill(app):
+    (priya, pid), (rahul, _rid), (sam, _sid) = await _people(app)
+    await _skill(app, pid, "brief", "Priya's brief")
+    r = await priya.post("/api/skills/brief/coeditors", json={"email": "rahul@x.io"})
+    assert r.status_code == 201, r.text
+    # Someone who isn't a co-editor has nothing to leave
+    assert (await sam.delete("/api/skills/brief/coeditors/me")).status_code == 404
+    assert (await rahul.get("/api/skills/brief")).status_code == 200
+    assert (await rahul.delete("/api/skills/brief/coeditors/me")).status_code == 204
+    assert (await rahul.get("/api/skills/brief")).status_code == 404
+    assert (await rahul.delete("/api/skills/brief/coeditors/me")).status_code == 404
+    assert (await priya.get("/api/skills/brief/shares")).json()["coeditors"] == []
+    await _close(priya, rahul, sam)
+
+
+def test_switching_a_pins_owner_is_a_risky_change():
+    from types import SimpleNamespace
+
+    from zerolag.builder.prd import SkillRef
+    from zerolag.builder.tools import _adds_owner_things
+    from zerolag.public_api.risk import risky_additions
+
+    own = {"skills": [{"name": "brief", "version": 1}]}
+    cora = {"skills": [{"name": "brief", "version": 1, "ownerId": "usr_cora"}]}
+    assert risky_additions(own, cora) == ['the skill "brief"']
+    assert risky_additions(cora, own) == ['the skill "brief"']
+    assert risky_additions(cora, cora) == []
+
+    def plan(*refs: dict) -> SimpleNamespace:
+        skills = [SkillRef.model_validate(r) for r in refs]
+        return SimpleNamespace(knowledge=None, tools=[], skills=skills, employee=None)
+
+    assert not _adds_owner_things(cora, plan({"name": "brief"}))  # unchanged
+    assert _adds_owner_things(cora, plan({"name": "brief", "version": 1}))  # to the owner's own
+    assert _adds_owner_things(own, plan({"name": "brief", "ownerId": "usr_cora"}))
+    assert not _adds_owner_things(own, plan({"name": "brief", "version": 1}))

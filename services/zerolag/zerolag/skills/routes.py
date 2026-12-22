@@ -150,18 +150,24 @@ def _delegate_version(
         return pref.delegate_version
     if shared:
         return 0
-    return next((v.version for v in versions if v.author in ("owner", "zerolag")), 0)
+    return next((v.version for v in versions if _owners_own(v)), 0)
+
+
+def _owners_own(v: SkillVersion) -> bool:
+    """A version the skill's owner (or Zerolag) wrote in the Studio: not a token's, not a
+    co-editor's."""
+    return v.author in ("owner", "zerolag") and v.editor_id is None
 
 
 def _pending(
     versions: list[SkillVersion], pref: SkillPref | None, shared: bool = False
 ) -> int | None:
-    """A newer version waiting for the person to accept: one a token wrote, or, for a
-    colleague's skill they turned on, any later version."""
+    """A newer version waiting for the person to accept: one a token or a co-editor wrote,
+    or, for a colleague's skill they turned on, any later version."""
     used = _delegate_version(versions, pref, shared)
     if shared and not used:
         return None
-    newer = [v.version for v in versions if (shared or v.author == "token") and v.version > used]
+    newer = [v.version for v in versions if (shared or not _owners_own(v)) and v.version > used]
     return max(newer) if newer else None
 
 

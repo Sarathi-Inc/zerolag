@@ -13,11 +13,11 @@ outside their organisation are listed apart, removed through the collaborator ro
 
 `/api/skills/{name}/shares` and `/api/skills/{name}/coeditors` do the same for a skill in the
 owner's library (Level 10, 2c): one audience at a time for `use` or `edit`, and co-editors
-(edit shares to one colleague, ten at most). Zerolag's skills belong to nobody: not found."""
+(edit shares to one colleague, ten at most), who may leave (`DELETE …/coeditors/me`). Zerolag's skills belong to nobody: not found."""
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -449,6 +449,40 @@ async def add_skill_coeditor(name: str, body: CoeditorIn, db: Db, user: Person) 
         raise _refuse(e) from None
     await db.commit()
     return out
+
+
+# Declared before `/coeditors/{share_id}`, so "me" is never read as a share id.
+@router.delete("/api/skills/{name}/coeditors/me", status_code=204, dependencies=[Json])
+async def leave_skill(
+    name: str,
+    db: Db,
+    user: Person,
+    owner: Annotated[str | None, Query(max_length=64)] = None,
+) -> Response:
+    """A co-editor stops being one (Leave): of the skill of that name they co-edit (`owner`
+    picks one when two colleagues' skills share the name)."""
+    stmt = (
+        select(Skill.id)
+        .join(Share, Share.thing_id == Skill.id)
+        .where(
+            Skill.name == name,
+            Share.kind == "skill",
+            Share.audience_kind == "person",
+            Share.audience_id == user.id,
+        )
+        .order_by(Share.created_at, Share.id)
+    )
+    if owner is not None:
+        stmt = stmt.where(Skill.owner_id == owner)
+    skill_id = await db.scalar(stmt.limit(1))
+    if skill_id is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    try:
+        await shares.leave(db, user, skill_id, "skill")
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return Response(status_code=204)
 
 
 @router.delete("/api/skills/{name}/coeditors/{share_id}", status_code=204, dependencies=[Json])

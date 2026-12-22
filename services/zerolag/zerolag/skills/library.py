@@ -73,9 +73,11 @@ def _doc(skill: Skill, v: SkillVersion) -> SkillDoc:
 
 
 async def _latest(db: AsyncSession, skill_id: str, authors: tuple[str, ...] | None = None):
+    """The newest version; with `authors`, the newest of theirs that no co-editor saved (the
+    owner's own say-so: a co-editor's version, like a token's, waits to be accepted)."""
     q = select(SkillVersion).where(SkillVersion.skill_id == skill_id)
     if authors:
-        q = q.where(SkillVersion.author.in_(authors))
+        q = q.where(SkillVersion.author.in_(authors), SkillVersion.editor_id.is_(None))
     return (await db.execute(q.order_by(SkillVersion.version.desc()).limit(1))).scalar_one_or_none()
 
 

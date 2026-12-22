@@ -985,6 +985,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("PUT", "/api/skills/{name}/shares"): _create_skill_shares,
     ("POST", "/api/skills/{name}/coeditors"): _create_skill_shares,
     ("DELETE", "/api/skills/{name}/coeditors/{share_id}"): _create_skill_coeditor_share,
+    ("DELETE", "/api/skills/{name}/coeditors/me"): _create_skill_shares,
 }
 
 

@@ -183,13 +183,13 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
         await jobs.stop_jobs_out_of_reach(db, audience)
 
 
-async def leave(db: AsyncSession, by: User, project_id: str) -> None:
-    """A co-editor gives up their own edit share of an agent (Leave); OrgError 404 when
-    they have none. Their jobs on it stop, as when the owner removes them."""
+async def leave(db: AsyncSession, by: User, thing_id: str, kind: str = "agent") -> None:
+    """A co-editor gives up their own edit share of an agent or a skill (Leave); OrgError
+    404 when they have none. Their jobs on an agent stop, as when the owner removes them."""
     s = await db.scalar(
         select(Share).where(
-            Share.kind == "agent",
-            Share.thing_id == project_id,
+            Share.kind == kind,
+            Share.thing_id == thing_id,
             Share.audience_kind == "person",
             Share.audience_id == by.id,
         )
@@ -198,6 +198,8 @@ async def leave(db: AsyncSession, by: User, project_id: str) -> None:
         raise OrgError(404, NOT_FOUND)
     await db.delete(s)
     await db.flush()
+    if kind != "agent":
+        return
     from zerolag.assistant import runtime as jobs
 
     await jobs.stop_jobs_out_of_reach(db, [by.id])

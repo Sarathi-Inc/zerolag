@@ -22,6 +22,7 @@ from zerolag.builder.prd import (
     BUILDER_TOOLS,
     Prd,
     PrdView,
+    SkillRef,
     diff_fields,
     tier_for,
 )
@@ -392,6 +393,29 @@ def _plan_knowledge(data: dict[str, Any] | None) -> list[str]:
     return [n for n in names or [] if isinstance(n, str)]
 
 
+def _plan_pins(data: dict[str, Any] | None) -> dict[str, tuple[int | None, str | None]]:
+    """A stored plan's pins: name -> (version, a colleague's id or None for the owner's own)."""
+    refs = (data or {}).get("skills")
+    return {
+        r["name"]: (
+            r["version"] if isinstance(r.get("version"), int) else None,
+            library.pin_owner(r),
+        )
+        for r in refs or []
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    }
+
+
+def pin_owner_for(ref: SkillRef, pinned: dict[str, tuple[int | None, str | None]]) -> str | None:
+    """Whose skill a plan's ref means: the owner it names; else, for a pin left unchanged
+    (no version and no owner), the owner the previous plan pinned for that name; else the
+    agent owner's own (None)."""
+    if ref.owner_id is not None:
+        return ref.owner_id
+    before = pinned.get(ref.name)
+    return before[1] if before is not None and ref.version is None else None
+
+
 def _plan_skills(data: dict[str, Any] | None) -> list[str]:
     """A stored plan's attached skill names."""
     refs = (data or {}).get("skills")
@@ -421,8 +445,10 @@ def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
     owners = (*APP_TOOLS, *BROWSER_TOOLS)  # the owner's apps and browser sessions
     if any(t in owners and t not in had_tools for t in prd.tools):
         return True
-    if not {r.name for r in prd.skills} <= set(_plan_skills(previous)):
-        return True  # attaching a skill from the owner's library is the owner's call
+    pinned = _plan_pins(previous)
+    had_pins = {(name, owner) for name, (_v, owner) in pinned.items()}
+    if any((r.name, pin_owner_for(r, pinned)) not in had_pins for r in prd.skills):
+        return True  # attaching a skill (or another person's of that name) is the owner's call
     apps = {g.app.strip().lower() for g in prd.employee.apps} if prd.employee else set()
     return not apps <= _plan_apps(previous)
 
@@ -520,19 +546,20 @@ async def _skill_refusal(
     a colleague's shared with them now (`owner_id`, filled in when only one colleague shares
     a skill of that name and the owner has none). A ref without a version (or owner) keeps
     what the previous plan pinned for that name (pins are sticky: the owner updates them
-    explicitly); a new name is pinned to the latest."""
+    explicitly); a new name is pinned to the latest. The owner is decided first: a ref
+    naming neither keeps the previous pin's (`pin_owner_for`), one with a version and no
+    owner means the agent owner's own; the version carries over only for the same owner."""
     owner = project.owner_id
-    pinned = {
-        r["name"]: (r["version"], library.pin_owner(r))
-        for r in (previous or {}).get("skills") or []
-        if isinstance(r, dict) and isinstance(r.get("version"), int)
-    }
+    pinned = _plan_pins(previous)
     for ref in prd.skills:
         if ref.owner_id == owner:
             ref.owner_id = None
+            explicit_own = True
+        else:
+            explicit_own = False
         before = pinned.get(ref.name)
-        if ref.owner_id is None and before is not None:
-            ref.owner_id = before[1]
+        if not explicit_own:
+            ref.owner_id = pin_owner_for(ref, pinned)
         if ref.version is None and before is not None and before[1] == ref.owner_id:
             ref.version = before[0]
         if ref.owner_id is None and await library.get(db, owner, ref.name) is None:
