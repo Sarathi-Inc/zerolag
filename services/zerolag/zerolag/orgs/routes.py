@@ -2,14 +2,17 @@
 
 Everything is scoped to the signed-in person's own organisation; another organisation's
 invite, member or department is a 404. Members see colleagues' emails and roles (membership
-information), never anyone's agents, memory, knowledge or connections. Writes are committed
-before the response is sent."""
+information), never anyone's agents, memory, knowledge or connections. Admins also see the
+organisation's budget and each person's share and today's spend total: never a breakdown by
+agent, thread or tool. Writes are committed before the response is sent."""
 
 from collections import defaultdict
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,10 +20,12 @@ from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.accounts.routes import valid_email
 from zerolag.assistant.routes import session_only
+from zerolag.config import Settings
 from zerolag.http import require_json
 from zerolag.orgs import service
 from zerolag.orgs.models import Department, DepartmentMember, Organisation, OrgInvite, OrgMember
 from zerolag.orgs.service import OrgError
+from zerolag.proxy.limits import effective_cap, org_spent_this_month, org_spent_today, spent_today
 
 router = APIRouter(
     prefix="/api/organisation", tags=["organisation"], dependencies=[Depends(session_only)]
@@ -52,6 +57,36 @@ class UserIdsIn(BaseModel):
     user_ids: list[str]
 
 
+# A person's daily share: dollars with two decimals, the same range the platform admin sets.
+_SHARE = Field(ge=0, le=10000, decimal_places=2)
+
+
+class ShareIn(BaseModel):
+    daily_cap_usd: Annotated[Decimal, _SHARE] | None  # None: back to the default
+
+
+def _money(x: Decimal) -> str:
+    return f"{x:.2f}"
+
+
+async def _spend_fields(db: AsyncSession, person: User, settings: Settings, now: datetime) -> dict:
+    """What an admin sees of a member's money: their share and today's spend total, only."""
+    return {
+        "share_usd": _money(effective_cap(person, settings)),
+        "share_is_default": person.daily_cap_usd is None,
+        "spent_today": _money(await spent_today(db, person.id, now, tz=person.timezone)),
+    }
+
+
+async def _budget_out(db: AsyncSession, org: Organisation, now: datetime) -> dict:
+    return {
+        "daily_cap_usd": None if org.daily_cap_usd is None else _money(org.daily_cap_usd),
+        "monthly_cap_usd": None if org.monthly_cap_usd is None else _money(org.monthly_cap_usd),
+        "spent_today": _money(await org_spent_today(db, org.id, now)),
+        "spent_this_month": _money(await org_spent_this_month(db, org.id, now)),
+    }
+
+
 def _refuse(e: OrgError) -> HTTPException:
     return HTTPException(status_code=e.status, detail=e.detail)
 
@@ -77,7 +112,7 @@ async def _department_out(db: AsyncSession, d: Department, org_id: str) -> dict:
 
 
 @router.get("")
-async def get_organisation(db: Db, user: Person) -> dict:
+async def get_organisation(request: Request, db: Db, user: Person) -> dict:
     try:
         mine = await service.membership(db, user.id)
     except OrgError as e:
@@ -85,7 +120,7 @@ async def get_organisation(db: Db, user: Person) -> dict:
     org = await db.get(Organisation, mine.org_id)
     rows = (
         await db.execute(
-            select(OrgMember, User.email)
+            select(OrgMember, User)
             .join(User, User.id == OrgMember.user_id)
             .where(OrgMember.org_id == org.id)
             .order_by(OrgMember.joined_at, User.email)
@@ -103,8 +138,22 @@ async def get_organisation(db: Db, user: Person) -> dict:
     for d in departments:
         for uid in d["member_ids"]:
             in_departments[uid].append(d["id"])
+    admin = mine.role == "admin"
+    settings = request.app.state.settings
+    now = datetime.now(UTC)
+    members = []
+    for m, person in rows:
+        row = {
+            "user_id": m.user_id,
+            "email": person.email,
+            "role": m.role,
+            "departments": in_departments[m.user_id],
+        }
+        if admin:
+            row |= await _spend_fields(db, person, settings, now)
+        members.append(row)
     invites: list[dict] = []
-    if mine.role == "admin":
+    if admin:
         pending = await db.scalars(
             select(OrgInvite)
             .where(
@@ -115,22 +164,17 @@ async def get_organisation(db: Db, user: Person) -> dict:
             .order_by(OrgInvite.created_at)
         )
         invites = [_invite_out(i) for i in pending if service._live(i)]
-    return {
+    out = {
         "id": org.id,
         "name": org.name,
         "role": mine.role,
-        "members": [
-            {
-                "user_id": m.user_id,
-                "email": email,
-                "role": m.role,
-                "departments": in_departments[m.user_id],
-            }
-            for m, email in rows
-        ],
+        "members": members,
         "departments": departments,
         "invites": invites,
     }
+    if admin:
+        out["budget"] = await _budget_out(db, org, now)
+    return out
 
 
 @router.patch("", dependencies=[Json])
@@ -193,6 +237,24 @@ async def set_role(user_id: str, body: RoleIn, db: Db, user: Person) -> dict:
     except OrgError as e:
         raise _refuse(e) from None
     out = {"user_id": m.user_id, "role": m.role}
+    await db.commit()
+    return out
+
+
+@router.put("/members/{user_id}/share", dependencies=[Json])
+async def set_share(user_id: str, body: ShareIn, request: Request, db: Db, user: Person) -> dict:
+    try:
+        person = await service.set_share(db, user, user_id, body.daily_cap_usd)
+    except OrgError as e:
+        raise _refuse(e) from None
+    m = await service.membership(db, person.id)
+    out = {
+        "user_id": person.id,
+        "email": person.email,
+        "role": m.role,
+        "departments": [d.id for d in await service.departments_of(db, person.id)],
+    }
+    out |= await _spend_fields(db, person, request.app.state.settings, datetime.now(UTC))
     await db.commit()
     return out
 

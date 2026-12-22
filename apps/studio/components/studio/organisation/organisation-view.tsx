@@ -10,6 +10,7 @@ import { useRefreshSession } from "@/components/studio/session";
 import { NameSection } from "./name-section";
 import { PeopleSection } from "./people-section";
 import { DepartmentsSection } from "./departments-section";
+import { BudgetSection } from "./budget-section";
 
 /** Runs a change, shows the API's sentence when it fails, and reloads the organisation when it works. */
 export function useAct(reload: () => Promise<void>) {
@@ -38,6 +39,7 @@ export function OrganisationView({ org, selfId, reload }: { org: Organisation; s
   return (
     <div className="flex flex-col gap-10">
       <NameSection org={org} isAdmin={isAdmin} reload={reload} />
+      {isAdmin && org.budget ? <BudgetSection budget={org.budget} /> : null}
       <PeopleSection org={org} selfId={selfId} isAdmin={isAdmin} reload={reload} />
       <DepartmentsSection org={org} isAdmin={isAdmin} reload={reload} />
       {org.members.length > 1 && (

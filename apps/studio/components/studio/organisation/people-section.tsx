@@ -3,7 +3,10 @@
 import { useState } from "react";
 import {
   ROLE_LABELS,
+  SHARE_INVALID,
   inviteMember,
+  parseShare,
+  setMemberShare,
   removeAndReload,
   setMemberRole,
   withdrawInvite,
@@ -28,6 +31,43 @@ function RoleSelect({ value, label, onChange, disabled }: { value: OrgRole; labe
       <option value="member">{ROLE_LABELS.member}</option>
       <option value="admin">{ROLE_LABELS.admin}</option>
     </select>
+  );
+}
+
+/** A member's daily share: empty means the default. Saves on Enter or when the field loses focus. */
+function ShareField({ m, busy, save }: { m: OrgMember; busy: boolean; save: (cap: string | null) => void }) {
+  const current = m.share_is_default ? "" : (m.share_usd ?? "");
+  const [value, setValue] = useState(current);
+  function commit() {
+    const cap = parseShare(value);
+    if (cap === undefined) {
+      toast(SHARE_INVALID);
+      setValue(current);
+      return;
+    }
+    if (cap === (m.share_is_default ? null : (m.share_usd ?? null))) return;
+    save(cap);
+  }
+  return (
+    <form
+      className="flex items-center gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        commit();
+      }}
+    >
+      <span className="text-[13px] text-muted">Share $</span>
+      <Input
+        aria-label={`Daily share for ${m.email}`}
+        inputMode="decimal"
+        placeholder="Default"
+        className="h-10 w-24"
+        value={value}
+        disabled={busy}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={commit}
+      />
+    </form>
   );
 }
 
@@ -62,13 +102,24 @@ export function PeopleSection({
       </h2>
       <ul className="flex flex-col gap-2">
         {org.members.map((m) => (
-          <li key={m.user_id} className="flex items-center gap-3 rounded-card border border-border bg-surface px-4 py-2.5">
+          <li key={m.user_id} className="flex flex-wrap items-center gap-3 rounded-card border border-border bg-surface px-4 py-2.5">
             <span className="min-w-0 flex-1 truncate text-[15px] text-text">
               {m.email}
               {m.user_id === selfId ? <span className="ml-2 text-[13px] text-muted">You</span> : null}
             </span>
             {isAdmin ? (
               <>
+                {m.spent_today !== undefined ? (
+                  <span className="text-[13px] text-muted tabular-nums">Today ${m.spent_today}</span>
+                ) : null}
+                {m.share_usd !== undefined ? (
+                  <ShareField
+                    key={`${m.share_usd}-${m.share_is_default}`}
+                    m={m}
+                    busy={busy}
+                    save={(cap) => void act(() => setMemberShare(m.user_id, cap))}
+                  />
+                ) : null}
                 <RoleSelect
                   label={`Role for ${m.email}`}
                   value={m.role}

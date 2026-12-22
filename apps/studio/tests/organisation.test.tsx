@@ -166,6 +166,83 @@ describe("organisation calls", () => {
   });
 });
 
+describe("budget and shares", () => {
+  const withMoney = (budget: Organisation["budget"]): Organisation => {
+    const o = make("admin");
+    return {
+      ...o,
+      budget,
+      members: o.members.map((m, i) => ({
+        ...m,
+        share_usd: i === 0 ? "20.00" : "5.00",
+        share_is_default: i === 0,
+        spent_today: i === 0 ? "0.00" : "1.25",
+      })),
+    };
+  };
+  const esc = (t: string) => t.replaceAll("'", "&#x27;");
+  const totals = { daily_cap_usd: "50.00", monthly_cap_usd: "900.00", spent_today: "1.25", spent_this_month: "30.10" };
+
+  it("shows an admin the spend against the totals, and who sets them", () => {
+    const h = view(withMoney(totals));
+    expect(h).toContain(">Budget<");
+    expect(h).toContain("$1.25 of $50.00");
+    expect(h).toContain("$30.10 of $900.00");
+    expect(h).toContain(esc(org.TOTALS_NOTE));
+    expect(org.TOTALS_NOTE).toBe("Zerolag sets your organisation's totals.");
+    expect(h).not.toContain(esc(org.NO_ORG_LIMIT));
+  });
+
+  it("says there is no organisation limit when a total is null", () => {
+    const h = view(withMoney({ ...totals, monthly_cap_usd: null }));
+    expect(org.NO_ORG_LIMIT).toBe("No organisation limit. Each person's share applies.");
+    expect(h.split(esc(org.NO_ORG_LIMIT))).toHaveLength(2);
+    expect(h).toContain("$30.10");
+  });
+
+  it("people show today's spend and an editable share: the amount, or empty for Default", () => {
+    const h = view(withMoney(totals));
+    expect(h).toContain("Today $1.25");
+    expect(h).toContain('aria-label="Daily share for sam@acme.com"');
+    expect(h).toMatch(/aria-label="Daily share for sam@acme.com"[^>]*value="5.00"/);
+    expect(h).toMatch(/aria-label="Daily share for me@acme.com"[^>]*value=""/);
+    expect(h).toContain('placeholder="Default"');
+  });
+
+  it("a member sees no budget, no shares and no spend", () => {
+    const h = view(make("member"));
+    expect(h).not.toContain(">Budget<");
+    expect(h).not.toContain("Daily share for");
+    expect(h).not.toContain("Today $");
+  });
+
+  it("parseShare: default, amounts and refusals", () => {
+    expect(org.parseShare("")).toBeNull();
+    expect(org.parseShare(" Default ")).toBeNull();
+    expect(org.parseShare("5")).toBe("5.00");
+    expect(org.parseShare("$7.5")).toBe("7.50");
+    expect(org.parseShare("0")).toBe("0.00");
+    for (const bad of ["-1", "1.234", "abc", "10000.01", "1e3"]) expect(org.parseShare(bad)).toBeUndefined();
+  });
+
+  it("spendLine", () => {
+    expect(org.spendLine("1.25", "50.00")).toBe("$1.25 of $50.00");
+    expect(org.spendLine("1.25", null)).toBe("$1.25");
+  });
+
+  it("setMemberShare puts the amount, or null for the default", async () => {
+    const calls = stubFetch();
+    await org.setMemberShare("u2", "5.00");
+    await org.setMemberShare("u2", null);
+    expect(calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      "PUT /api/organisation/members/u2/share",
+      "PUT /api/organisation/members/u2/share",
+    ]);
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ daily_cap_usd: "5.00" });
+    expect(JSON.parse(calls[1].init.body as string)).toEqual({ daily_cap_usd: null });
+  });
+});
+
 describe("Home invite notice", () => {
   const invite = { id: "i1", organisation_name: "Acme", invited_by_email: "boss@acme.com", role: "member" as const, expires_at: "" };
   it("shows the exact copy and both buttons", () => {

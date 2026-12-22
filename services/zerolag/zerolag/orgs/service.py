@@ -6,6 +6,7 @@ then re-reads the memberships, so two admins acting at once can't leave none. Fu
 flush but never commit; the request commits."""
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import delete, func, select
@@ -20,6 +21,8 @@ from zerolag_knowledge.models import KnowledgeBase
 Role = Literal["admin", "member"]
 
 INVITE_DAYS = 14
+# At most this many invites created per organisation in a rolling 24 hours.
+INVITES_PER_DAY = 20
 PERSONAL_ORG_NAME = "My organisation"
 EVERYONE = "Everyone"
 
@@ -40,6 +43,7 @@ DEPARTMENT_HAS_COLLECTIONS = "This department still has collections. Delete them
 BAD_DEPARTMENT_NAME = "A department name must be 1 to 60 characters."
 BAD_ORG_NAME = "An organisation name must be 1 to 80 characters."
 NOT_FOUND = "Not found"
+INVITES_LIMIT = f"Your organisation has sent {INVITES_PER_DAY} invites today. Try again tomorrow."
 
 
 class OrgError(Exception):
@@ -153,6 +157,14 @@ async def invite(db: AsyncSession, by: User, email: str, role: Role) -> OrgInvit
     if already is not None:
         raise OrgError(409, ALREADY_IN)
     now = datetime.now(UTC)
+    # The organisation row is locked (`_admin`), so two invites at once count each other.
+    sent = await db.scalar(
+        select(func.count())
+        .select_from(OrgInvite)
+        .where(OrgInvite.org_id == m.org_id, OrgInvite.created_at > now - timedelta(hours=24))
+    )
+    if (sent or 0) >= INVITES_PER_DAY:
+        raise OrgError(429, INVITES_LIMIT)
     pending = await db.scalars(
         select(OrgInvite).where(
             OrgInvite.org_id == m.org_id,
@@ -174,6 +186,21 @@ async def invite(db: AsyncSession, by: User, email: str, role: Role) -> OrgInvit
     db.add(inv)
     await db.flush()
     return inv
+
+
+async def set_share(db: AsyncSession, by: User, user_id: str, cap: Decimal | None) -> User:
+    """An organisation admin sets a member's daily share (`users.daily_cap_usd`), or clears it
+    back to the default (None). Someone outside the admin's organisation is a 404."""
+    m = await _admin(db, by)
+    target = await db.scalar(
+        select(OrgMember).where(OrgMember.org_id == m.org_id, OrgMember.user_id == user_id)
+    )
+    if target is None:
+        raise OrgError(404, NOT_FOUND)
+    person = await db.get(User, user_id)
+    person.daily_cap_usd = cap
+    await db.flush()
+    return person
 
 
 async def pending_invites_for(db: AsyncSession, user: User) -> list[OrgInvite]:

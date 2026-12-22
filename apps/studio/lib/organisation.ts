@@ -10,6 +10,19 @@ export interface OrgMember {
   role: OrgRole;
   /** department ids; always includes Everyone's */
   departments: string[];
+  /** Admins only: the person's daily share (dollars, 2 decimals), whether it's the default,
+   *  and today's spend total. Never a breakdown by agent, thread or tool. */
+  share_usd?: string;
+  share_is_default?: boolean;
+  spent_today?: string;
+}
+
+/** Admins only. A null total means no organisation limit: only each person's share applies. */
+export interface OrgBudget {
+  daily_cap_usd: string | null;
+  monthly_cap_usd: string | null;
+  spent_today: string;
+  spent_this_month: string;
 }
 
 export interface OrgDepartment {
@@ -36,12 +49,31 @@ export interface Organisation {
   departments: OrgDepartment[];
   /** empty for members */
   invites: OrgInvite[];
+  /** admins only */
+  budget?: OrgBudget;
 }
 
 export const ROLE_LABELS: Record<OrgRole, string> = { admin: "Admin", member: "Member" };
 export const EVERYONE_NOTE = "Everyone in your organisation";
 export const LEAVE_CONFIRM = "You'll move to an organisation of your own. Your things come with you.";
 export const INVITE_PRIVACY = "Your agents, AI employees and memory come with you and stay private.";
+
+export const NO_ORG_LIMIT = "No organisation limit. Each person's share applies.";
+export const TOTALS_NOTE = "Zerolag sets your organisation's totals.";
+export const SHARE_INVALID = "Enter an amount like 5.00, or leave it empty for the default.";
+
+/** "$1.25 of $50.00", or "$1.25" when there is no total (the caller adds NO_ORG_LIMIT). */
+export const spendLine = (spent: string, cap: string | null) => (cap === null ? `$${spent}` : `$${spent} of $${cap}`);
+
+/** What the admin typed as a share: null for the default (empty or "default"), the amount with
+ *  2 decimals, or undefined when it isn't an amount from 0 to 10000 with at most 2 decimals. */
+export function parseShare(input: string): string | null | undefined {
+  const t = input.trim().replace(/^\$/, "");
+  if (t === "" || t.toLowerCase() === "default") return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return undefined;
+  const n = Number(t);
+  return n <= 10000 ? n.toFixed(2) : undefined;
+}
 
 /** The line on Home for one waiting invite. */
 export const inviteLine = (invitedBy: string | null, organisation: string) => `${invitedBy ?? "Someone"} invited you to join ${organisation}.`;
@@ -64,6 +96,9 @@ export const leaveOrganisation = () => api<unknown>(`${B}/leave`, { method: "POS
 export const setMemberRole = (userId: string, role: OrgRole) =>
   api<unknown>(member(userId), { method: "PATCH", body: { role } });
 export const removeMember = (userId: string) => api<void>(member(userId), { method: "DELETE" });
+/** Set a member's daily share, or null to return it to the default. Admins only. */
+export const setMemberShare = (userId: string, dailyCapUsd: string | null) =>
+  api<OrgMember>(`${member(userId)}/share`, { method: "PUT", body: { daily_cap_usd: dailyCapUsd } });
 
 export const createDepartment = (name: string) => api<unknown>(`${B}/departments`, { method: "POST", body: { name } });
 export const renameDepartment = (id: string, name: string) => api<unknown>(dept(id), { method: "PATCH", body: { name } });
