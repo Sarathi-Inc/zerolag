@@ -130,6 +130,7 @@ async def approve_team(
         raise TeamRefused(refusal)
     drafts = await drafts_of(db, lead.id)
     now = _now()
+    payer_id = editor.id if editor is not None else None  # kept for a retry
     steps: list[dict[str, Any]] = []
     for member in team.members:
         if member.agent_id is not None:
@@ -158,6 +159,7 @@ async def approve_team(
             if build_mod.build_running(draft.id) or draft.status == "building":
                 raise TeamRefused(build_mod.busy_message(draft.id))
             version.approved_at = now
+            version.payer_id = payer_id
         steps.append(
             _step(
                 member.draft_key,
@@ -169,6 +171,7 @@ async def approve_team(
             )
         )
     latest.approved_at = now
+    latest.payer_id = payer_id
     lead.status = "building"
     row = TeamBuild(
         lead_project_id=lead.id, owner_id=owner_id, prd_version=latest.version, steps=steps
@@ -180,7 +183,7 @@ async def approve_team(
         lead.id,
         row.id,
         **token_kw(personal_token_id),
-        payer_id=editor.id if editor is not None else None,
+        payer_id=payer_id,
     )
 
 
@@ -218,17 +221,20 @@ def _step(
 
 async def retry_team(app: FastAPI, db: AsyncSession, lead: Project) -> TeamBuild:
     """Resume the lead's failed team build at its first unfinished step. The caller holds the
-    lead's row lock. Commits. Raises `TeamRefused`."""
+    lead's row lock. Commits. Raises `TeamRefused`. It is on whoever approved the team plan (the
+    co-editor kept on the lead's plan version), as the team build was."""
     if team_running(lead.id) or lead.status == "building":
         raise TeamRefused(TEAM_BUSY)
     row = await latest_team_build(db, lead.id)
     if row is None or row.status != "failed":
         raise TeamRefused(NOTHING_TO_RETRY)
-    plan = await db.scalar(
-        select(PrdVersion.data).where(
+    approved = await db.scalar(
+        select(PrdVersion).where(
             PrdVersion.project_id == lead.id, PrdVersion.version == row.prd_version
         )
     )
+    plan = approved.data if approved is not None else None
+    payer_id = approved.payer_id if approved is not None else None
     if isinstance(plan, dict) and plan.get("team") is not None:
         refusal = await check_team(
             db, lead.owner_id, lead.id, TeamPlan.model_validate(plan["team"])
@@ -243,7 +249,7 @@ async def retry_team(app: FastAPI, db: AsyncSession, lead: Project) -> TeamBuild
     row.status, row.error, row.ended_at = "building", None, None
     lead.status = "building"
     await db.commit()
-    spawn(app, lead.id, row.id)
+    spawn(app, lead.id, row.id, payer_id=payer_id)
     return row
 
 
@@ -386,7 +392,13 @@ async def _build_member(
             keep = await is_built_agent(s, project)  # a change builds beside the live version
             try:
                 build = await build_mod.start_build(
-                    app, s, project, approved.version, keep_status=keep, spawn=False
+                    app,
+                    s,
+                    project,
+                    approved.version,
+                    keep_status=keep,
+                    spawn=False,
+                    payer_id=payer_id,
                 )
             except build_mod.BuildConflict as exc:
                 return str(exc)
@@ -421,13 +433,16 @@ async def _activate_member(
         after = await current_version(s, project_id)
         owner_id = project.owner_id
         await s.commit()
-    await _after_activation(app, project_id, owner_id, before, after)
+    await _after_activation(app, project_id, owner_id, before, after, payer_id)
     return None
 
 
-async def _after_activation(app: FastAPI, project_id: str, owner_id: str, before, after) -> None:
+async def _after_activation(
+    app: FastAPI, project_id: str, owner_id: str, before, after, payer_id: str | None = None
+) -> None:
     """What approving an employee plan does after commit: a new version closes stale
-    improvements and writes the employee's tests when it has none. Never raises."""
+    improvements and writes the employee's tests when it has none (on `payer_id`, the
+    co-editor who approved the team, when set). Never raises."""
     if after is None or (before is not None and after.id == before.id):
         return
     try:
@@ -435,7 +450,9 @@ async def _after_activation(app: FastAPI, project_id: str, owner_id: str, before
             await build_mod.close_proposals(app, project_id)
         from zerolag.autonomy import pools  # pools run agents, which import the build
 
-        pools.after_plan_version(app, project_id, owner_id)
+        pools.after_plan_version(
+            app, project_id, owner_id, **({"payer_id": payer_id} if payer_id else {})
+        )
     except Exception:
         log.exception("could not finish activating %s", project_id)
 
@@ -478,7 +495,7 @@ async def _finish_lead(
         lead.messages = [*lead.messages, ui_message("assistant", text)]  # reassign: JSON
         await s.commit()
         lead_id = lead.id
-    await _after_activation(app, lead_id, owner_id, before, after)
+    await _after_activation(app, lead_id, owner_id, before, after, payer_id)
 
 
 async def _lead_of(db: AsyncSession, row: TeamBuild) -> Project | None:

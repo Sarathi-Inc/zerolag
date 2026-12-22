@@ -103,8 +103,6 @@ async def _share_with_person(
     )
     if found is not None:
         return found
-    if kind == "agent":
-        await _end_collaboration(db, by.id, thing_id, person_id)
     org_id = (await service.membership(db, by.id)).org_id
     count = await db.scalar(
         select(func.count())
@@ -119,6 +117,8 @@ async def _share_with_person(
     )
     if (count or 0) >= MAX_COEDITORS:
         raise OrgError(409, TOO_MANY_COEDITORS if kind == "agent" else TOO_MANY_SKILL_COEDITORS)
+    if kind == "agent":  # only once the cap allows it: a refusal leaves them as they were
+        await _end_collaboration(db, by.id, thing_id, person_id)
     row = Share(
         kind=kind,
         thing_id=thing_id,

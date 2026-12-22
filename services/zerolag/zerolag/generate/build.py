@@ -330,6 +330,7 @@ async def start_build(
             stages=initial_stages(),
             cases=[],
             checks=[],
+            payer_id=payer_id,  # what starts later from it (its rebuild check) is theirs too
         )
         db.add(build)
         if not keep_status:

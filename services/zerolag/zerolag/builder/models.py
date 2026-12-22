@@ -108,6 +108,11 @@ class PrdVersion(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # "collaborator" when a collaborator's builder turn submitted it ("owner" or None: the owner)
     submitted_by: Mapped[str | None] = mapped_column(String, default=None)
+    # The co-editor who approved it: the work that follows it (its tests, a team build and
+    # its retry) is on their account. None: the owner's (also when that account is gone).
+    payer_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
 
 
 class BuilderTurn(Base):

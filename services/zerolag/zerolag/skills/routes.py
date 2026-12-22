@@ -21,7 +21,7 @@ from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import SkillRef
 from zerolag.http import require_json
 from zerolag.outside.models import PersonalToken
-from zerolag.sharing.access import AgentAccess, owner_only_access
+from zerolag.sharing.access import AgentAccess, owner_only_access, payer_id_of
 from zerolag.skills import attach, library, manage
 from zerolag.skills.format import ParsedSkill, SkillError
 from zerolag.skills.manage import (
@@ -512,7 +512,9 @@ async def set_agent_skills(
     db = access.scope.db
     await db.refresh(access.project, with_for_update=True)
     try:
-        version = await attach.set_skills(request.app, db, access.project, refs)
+        version = await attach.set_skills(
+            request.app, db, access.project, refs, payer_id=payer_id_of(access)
+        )
     except attach.AttachError as exc:
         await db.rollback()
         raise HTTPException(exc.status, str(exc)) from None

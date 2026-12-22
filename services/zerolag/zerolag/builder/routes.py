@@ -541,6 +541,7 @@ async def approve_project(
         if override is not None and override != latest.data["modelTier"]["tier"]:
             latest = await _override_tier(request, db, project, latest, override)
         latest.approved_at = datetime.now(UTC)
+        latest.payer_id = payer_id_of(access)
         try:
             await start_build(
                 request.app,
@@ -604,6 +605,7 @@ async def approve_project(
     if latest.data.get("template") == EMPLOYEE:
         # An AI employee is activated, never built: no code, no container, no deploy.
         latest.approved_at = datetime.now(UTC)
+        latest.payer_id = payer_id_of(access)
         await _retitle(db, project)
         before = await current_version(db, project.id)
         await end_dropped_team(db, project, latest)  # before activate moves the active plan
@@ -620,13 +622,17 @@ async def approve_project(
             # Level 8: its Hidden and Core tests are written in the background when it has none.
             from zerolag.autonomy import pools  # pools run agents, which import this module
 
-            pools.after_plan_version(request.app, project.id, project.owner_id)
+            payer = payer_id_of(access)  # a co-editor's plan: its tests are on them
+            pools.after_plan_version(
+                request.app, project.id, project.owner_id, **({"payer_id": payer} if payer else {})
+            )
         return await agent_view(access, request.app.state.settings, project)
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:
         latest = await _override_tier(request, db, project, latest, override)
     latest.approved_at = datetime.now(UTC)
+    latest.payer_id = payer_id_of(access)
     await _retitle(db, project)
     try:  # sets `building`, commits, then runs the build in the background
         await start_build(
