@@ -58,8 +58,9 @@ UNEXPECTED = "The test run failed unexpectedly."
 
 
 async def _agents(app: Any) -> tuple[list[_Agent], list[tuple[str, str, str]]]:
-    """The deployed native agents with saved cases, oldest project first; and those that
-    can't be checked (no version for the deployed build): (project id, agent name, why)."""
+    """The deployed native agents with saved cases, oldest project first; and those with
+    saved cases that can't be checked (no version for the deployed build): (project id, agent
+    name, why). An agent without saved cases has nothing to run and is in neither list."""
     out: list[_Agent] = []
     unchecked: list[tuple[str, str, str]] = []
     async with app.state.sessionmaker() as db:
@@ -79,20 +80,19 @@ async def _agents(app: Any) -> tuple[list[_Agent], list[tuple[str, str, str]]]:
         for rt, project, number in rows:
             if rt.deployed_container != AgentScope(project.id, "deployed").name():
                 continue  # a container (task agent, or not yet moved inside)
-            if number is None or not rt.deployed_build_id:
-                unchecked.append((project.id, project.title, NO_VERSION))
-                continue
             n = await db.scalar(
                 select(func.count())
                 .select_from(SavedCase)
                 .where(SavedCase.project_id == project.id)
             )
-            if n:
-                out.append(
-                    _Agent(
-                        project.id, project.owner_id, project.title, rt.deployed_build_id, number, n
-                    )
-                )
+            if not n:
+                continue  # no saved cases: nothing to run, versioned or not
+            if number is None or not rt.deployed_build_id:
+                unchecked.append((project.id, project.title, NO_VERSION))
+                continue
+            out.append(
+                _Agent(project.id, project.owner_id, project.title, rt.deployed_build_id, number, n)
+            )
         await db.commit()
     return out, unchecked
 

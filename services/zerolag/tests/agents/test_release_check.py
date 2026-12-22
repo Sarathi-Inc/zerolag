@@ -219,6 +219,27 @@ async def test_an_agent_without_a_version_is_listed_unchecked(app, upstream_mock
     assert "accepted" in "\n".join(lines).lower()
 
 
+async def test_an_agent_without_a_version_or_saved_cases_is_skipped(
+    app, upstream_mock, monkeypatch
+):
+    """No version and no saved cases: nothing to run, so it isn't listed unchecked."""
+    from sqlalchemy import delete
+
+    pid = await _without_version(app, upstream_mock)
+    async with app.state.sessionmaker() as s:
+        await s.execute(delete(SavedCase).where(SavedCase.project_id == pid))
+        await s.commit()
+    fake = FakeRuns({})
+    monkeypatch.setattr(release_check.runs, "run_saved", fake)
+    report = await release_check.check(app)
+    assert report.unchecked == [] and report.agents == 0
+    assert not any(pid in line for line in report.lines)
+    assert fake.calls == []
+    lines, out = _out()
+    assert await release_check.run(app, yes=True, accept=False, out=out) == 0
+    assert not any(pid in line for line in lines)
+
+
 async def test_one_agent_failing_unexpectedly_never_stops_the_report(
     app, upstream_mock, monkeypatch, caplog
 ):
