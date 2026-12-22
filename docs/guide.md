@@ -438,8 +438,8 @@ your organisation or one department.
 its owner can read now. People an agent is shared with search those collections through the agent
 but can't browse them. Delegate searches everything you can read. A search over documents from more
 than one account uses text retrieval, since graph mode reads one account. Whoever uploads a
-document pays for its graph extraction. If a department is deleted, its collections become personal
-collections of the person who made them.
+document pays for its graph extraction. A department that still has collections can't be deleted:
+delete its collections first.
 
 ### Sharing an AI employee (Level 10, plan 2a)
 

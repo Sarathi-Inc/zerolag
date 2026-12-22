@@ -465,22 +465,34 @@ async def test_upload_bills_uploader(company, kapp, monkeypatch):  # noqa: F811
         assert owners == [rahul.id]
 
 
-async def test_department_deleted_collections_become_creators_personal(company, kapp):  # noqa: F811
-    """A deleted department's collections become their creator's personal ones: nobody
-    outside the department starts reading them."""
-    priya, rahul, sam = company["priya"], company["rahul"], company["sam"]
+async def test_department_with_collections_cannot_be_deleted(company, kapp):  # noqa: F811
+    """A department that still has collections isn't deleted, even when their creator has left
+    the organisation: nothing about its collections changes. Once they're deleted, it goes."""
+    priya, rahul = company["priya"], company["rahul"]
     pitches = (await _create(rahul, "Pitches", {"kind": "department", "id": company["sales"]}))[
         "id"
     ]
-    r = await priya.c.delete(f"/api/organisation/departments/{company['sales']}")
-    assert r.status_code == 204, r.text
+    url = f"/api/organisation/departments/{company['sales']}"
+    r = await priya.c.delete(url)
+    assert (r.status_code, r.json()["detail"]) == (
+        409,
+        "This department still has collections. Delete them first.",
+    )
     async with kapp.state.sessionmaker() as db:
-        assert await db.get(KbGroup, pitches) is None
-    got = [(k["id"], k["group"], k["access"]) for k in await _listed(rahul)]
-    assert got == [(pitches, "personal", "manage")]
-    for p in (sam, priya):
-        assert await _listed(p) == []
-        assert (await p.c.get(f"{BASE}/bases/{pitches}/documents")).status_code == 404
+        await orgs.remove_member(db, await db.get(User, priya.id), rahul.id)
+        await db.commit()
+    r = await priya.c.delete(url)
+    assert (r.status_code, r.json()["detail"]) == (
+        409,
+        "This department still has collections. Delete them first.",
+    )
+    async with kapp.state.sessionmaker() as db:
+        group = await db.get(KbGroup, pitches)
+        assert group is not None and group.department_id == company["sales"]
+    assert [k["id"] for k in await _listed(rahul)] == []
+    assert [(k["id"], k["group"]) for k in await _listed(priya)] == [(pitches, "department")]
+    assert (await priya.c.delete(f"{BASE}/bases/{pitches}")).status_code == 204
+    assert (await priya.c.delete(url)).status_code == 204
 
 
 async def test_leaving_a_department_drops_editor_rows(company, kapp):  # noqa: F811

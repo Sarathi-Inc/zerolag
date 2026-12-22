@@ -417,8 +417,10 @@ plus the connected collections their owner can read now; people an agent is shar
 through the agent. Delegate searches everything the person can read. The uploader pays for an upload's
 graph extraction. Owner decisions 2026-12-22: a search spanning documents from more than one account
 uses text retrieval (graph mode reads one account); any editor of a group collection, or an
-organisation admin, can delete it. Deleting a department turns its collections into personal
-collections of their creator. A copy connects only the collections its new owner can read.
+organisation admin, can delete it. A department that still has collections can't be deleted
+(final review 2026-12-22): its collections are deleted first, and nothing about them changes
+before that. A copy connects only the collections its new owner can read. Known: a group
+collection's documents are extracted into the graph with its creator's active ontology.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default

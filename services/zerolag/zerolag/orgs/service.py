@@ -36,6 +36,7 @@ EVERYONE_FIXED = (
     "Everyone always includes the whole organisation, so it can't be renamed or removed."
 )
 NOT_IN_ORG = "Everyone here must be in your organisation."
+DEPARTMENT_HAS_COLLECTIONS = "This department still has collections. Delete them first."
 BAD_DEPARTMENT_NAME = "A department name must be 1 to 60 characters."
 BAD_ORG_NAME = "An organisation name must be 1 to 80 characters."
 NOT_FOUND = "Not found"
@@ -381,29 +382,21 @@ async def rename_department(
 
 
 async def delete_department(db: AsyncSession, by: User, department_id: str) -> None:
-    """Remove a department. Its collections become their creator's personal collections (the
-    `kb_groups` rows go), so no document is lost and nobody who couldn't read them starts to:
-    from now on only the creator reads them, with named editors only while they are in the
-    creator's organisation (decided at read time)."""
+    """Remove a department. One that still has collections is refused: they belong to the
+    department, so they're deleted first (by an editor or an admin), and nothing about them
+    changes here."""
     m = await _admin(db, by)
     d = await _department(db, m.org_id, department_id)
     if d.is_default:
         raise OrgError(409, EVERYONE_FIXED)
+    has = await db.scalar(
+        select(KbGroup.kb_id)
+        .where(KbGroup.department_id == d.id, KbGroup.org_id == m.org_id)
+        .limit(1)
+    )
+    if has is not None:
+        raise OrgError(409, DEPARTMENT_HAS_COLLECTIONS)
     were = await _department_members(db, d.id)
-    grouped = select(KbGroup.kb_id).where(KbGroup.department_id == d.id, KbGroup.org_id == m.org_id)
-    # The creator owns it now: their own editor row has nothing left to say.
-    await db.execute(
-        delete(KbEditor).where(
-            KbEditor.kb_id.in_(grouped),
-            KbEditor.user_id
-            == select(KnowledgeBase.account_id)
-            .where(KnowledgeBase.id == KbEditor.kb_id)
-            .scalar_subquery(),
-        )
-    )
-    await db.execute(
-        delete(KbGroup).where(KbGroup.department_id == d.id, KbGroup.org_id == m.org_id)
-    )
     await db.delete(d)
     await db.flush()
     await _stop_out_of_reach(db, were)
