@@ -126,6 +126,12 @@ docker compose -p zerolag up -d --build   # Postgres, API :8000, Studio :3000, S
   "(cached)") until the builder, tools, model catalog, eval driver or `config/models.yaml` change.
   Use `--no-cache` for a clean full run, and for every BASELINE.md entry.
 - Loop evals (`python -m zerolag.evals.loop`) run 4 cases at once; `--concurrency 1` for one at a time.
+- When `RUNTIME_VERSION` (`services/zerolag/zerolag/agents/version.py`, the in-process chat/io
+  agent runtime) changes, run the release check:
+  `cd services/zerolag && uv run python -m zerolag.agents.release_check`. It reruns every
+  deployed native agent's saved tests (each case metered like a test run; it asks first unless
+  `--yes`) and exits 1 on a case that passed on the earlier runtime and fails now; `--accept`
+  records the regressions as accepted.
 
 ## How work is planned
 

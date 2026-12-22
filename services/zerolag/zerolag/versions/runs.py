@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from zerolag.agents.version import RUNTIME_VERSION
 from zerolag.assistant.runtime import seal, unseal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import replay
@@ -45,6 +46,12 @@ INTERRUPTED = "The test run was interrupted."
 # (a failure is rerun once), up to this cap.
 RUN_BASE = timedelta(minutes=15)
 RUN_MAX = timedelta(hours=6)
+
+
+def runtime_of(build_id: str | None) -> str | None:
+    """The runtime a version's saved cases run on: a build (a chat or io agent) runs inside
+    Zerolag; an AI employee's version (no build) records none."""
+    return RUNTIME_VERSION if build_id is not None else None
 
 
 def run_lifetime(n_cases: int) -> timedelta:
@@ -429,15 +436,22 @@ async def last_passed(
 async def store_run(
     app: Any, project_id: str, owner_id: str, version_number: int, results: list[dict[str, Any]]
 ) -> str:
-    """Store a finished run of the version's saved cases (the agent's weekly re-run) as the
-    owner's own runs are stored; returns its id."""
+    """Store a finished run of the version's saved cases (the agent's weekly re-run, the
+    release check) as the owner's own runs are stored; returns its id. A built version's run
+    (a chat or io agent: it ran inside Zerolag) records the runtime it ran on."""
     now = datetime.now(UTC)
     async with app.state.sessionmaker() as s:
+        build_id = await s.scalar(
+            select(AgentVersion.build_id).where(
+                AgentVersion.project_id == project_id, AgentVersion.number == version_number
+            )
+        )
         run = CaseRun(
             project_id=project_id,
             owner_id=owner_id,
             version_number=version_number,
             status="done",
+            runtime_version=runtime_of(build_id),
             results_json=seal(results, app.state.settings),
             total=len(results),
             passed=sum(1 for r in results if r.get("passed")),

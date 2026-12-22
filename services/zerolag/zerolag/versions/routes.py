@@ -385,6 +385,7 @@ async def start_run(
             owner_id=project.owner_id,
             version_number=body.version,
             status="running",
+            runtime_version=runs.runtime_of(build_id),
         )
         db.add(run)
         await db.commit()
