@@ -592,3 +592,58 @@ async def test_editor_sees_can_approve_collaborator_does_not(app, kdb, monkeypat
     latest = (await editor.get(_url(pid, "/latest"))).json()["improvement"]
     assert latest["canApprove"] is True
     assert (await helper.get(_url(pid, f"/{iid}"))).json()["canApprove"] is False
+
+
+async def test_collaborator_made_coeditor_then_removed_has_no_access(app, kdb, _key):
+    """An outside collaborator who joins the organisation and is made a co-editor loses their
+    collaborator row then (and their helper jobs stop, as migration 0069 did), so removing the
+    co-editor leaves them nothing, not helper mode."""
+    from decimal import Decimal
+
+    from test_route_sweep import _make_employee
+
+    from zerolag.assistant import runtime as jobs
+    from zerolag.employees.models import Employee
+    from zerolag.sharing.models import ProjectCollaborator
+
+    owner, oid = await _login(app)
+    employee_id, _routine = await _make_employee(owner)
+    async with app.state.sessionmaker() as s:
+        pid = await s.scalar(select(Employee.project_id).where(Employee.id == employee_id))
+    helper, hid = await _join(app, owner, pid)
+    async with app.state.sessionmaker() as s:
+        thread = AssistantThread(owner_id=oid, agent_id=pid, helper_user_id=hid, title="t")
+        s.add(thread)
+        await s.flush()
+        job = AssistantJob(
+            thread_id=thread.id,
+            owner_id=oid,
+            agent_id=pid,
+            kind="employee",
+            model="m",
+            status="running",
+            max_steps=10,
+            max_usd=Decimal(1),
+            max_seconds=600,
+            input_json=jobs.seal([{"role": "user", "content": "hi"}], app.state.settings),
+        )
+        s.add(job)
+        await s.commit()
+        job_id = job.id
+    email = (await helper.get("/api/auth/me")).json()["email"]
+    r = await owner.post("/api/organisation/invites", json={"email": email, "role": "member"})
+    assert r.status_code == 201, r.text
+    r = await helper.post(f"/api/organisation/invites/{r.json()['id']}/accept", json={})
+    assert r.status_code == 200, r.text
+    r = await owner.post(f"/api/agents/{pid}/coeditors", json={"email": email})
+    assert r.status_code == 201, r.text
+    share_id = r.json()["coeditors"][0]["share_id"]
+    assert r.json()["outside"] == []
+    async with app.state.sessionmaker() as s:
+        assert await s.get(ProjectCollaborator, (pid, hid)) is None
+        assert (await s.get(AssistantJob, job_id)).stop_requested is True
+    assert (await helper.get(f"/api/projects/{pid}")).json()["access"]["role"] == "editor"
+    r = await owner.delete(f"/api/agents/{pid}/coeditors/{share_id}")
+    assert r.status_code == 204, r.text
+    r = await helper.get(f"/api/projects/{pid}")
+    assert (r.status_code, r.json()) == (404, NOT_FOUND)

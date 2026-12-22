@@ -101,6 +101,7 @@ async def _share_with_person(
     )
     if found is not None:
         return found
+    await _end_collaboration(db, by.id, thing_id, person_id)
     org_id = (await service.membership(db, by.id)).org_id
     count = await db.scalar(
         select(func.count())
@@ -127,6 +128,22 @@ async def _share_with_person(
     db.add(row)
     await db.flush()
     return row
+
+
+async def _end_collaboration(
+    db: AsyncSession, owner_id: str, project_id: str, person_id: str
+) -> None:
+    """A collaborator made a co-editor stops being one (as migration 0069 did): their row
+    goes, so removing the co-editor later leaves them nothing, and their helper jobs on the
+    agent stop (the threads stay the owner's history)."""
+    from zerolag.assistant.runtime import stop_helper_jobs  # it imports the agent's tools
+    from zerolag.sharing.models import ProjectCollaborator
+
+    row = await db.get(ProjectCollaborator, (project_id, person_id))
+    if row is None:
+        return
+    await db.delete(row)
+    await stop_helper_jobs(db, owner_id, project_id, person_id)
 
 
 async def _audience_org(db: AsyncSession, s: Share) -> str | None:
