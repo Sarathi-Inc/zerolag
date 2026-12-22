@@ -56,7 +56,6 @@ from zerolag.knowledge.tool import project_id_for
 from zerolag.orgs.access import (
     best_connection_shares,
     connection_allows,
-    connection_approver,
     connection_shares,
 )
 from zerolag.orgs.models import Share
@@ -865,9 +864,8 @@ async def _ask(
             if shared is not None and shared.share is not None:
                 connection_id = shared.conn.id
                 if not all(is_draft(i.action, i.risk) for i in items):  # type: ignore[arg-type]
-                    approver_id = await connection_approver(db, shared.share)
-                    if approver_id == token.owner_id:  # never one's own: the owner answers
-                        approver_id = shared.share.owner_id
+                    # never one's own: the owner answers then
+                    approver_id = await approvals.card_approver(db, shared.share, token.owner_id)
             approval = await approvals.create(
                 db,
                 owner_id=token.owner_id,

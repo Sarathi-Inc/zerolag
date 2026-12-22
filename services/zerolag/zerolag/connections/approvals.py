@@ -257,6 +257,50 @@ async def reroute_from(db: AsyncSession, user_id: str) -> None:
     )
 
 
+async def card_approver(db: AsyncSession, share: Any, asker_id: str) -> str:
+    """Who answers an act card asked through this share now: its approver
+    (`orgs.access.connection_approver`), never the person asking (then the connection's
+    owner)."""
+    from zerolag.orgs.access import connection_approver
+
+    approver_id = await connection_approver(db, share)
+    return share.owner_id if approver_id == asker_id else approver_id
+
+
+async def reroute_connection(db: AsyncSession, connection_id: str) -> None:
+    """A connection's shares changed (its approver, a level, an audience): each waiting card
+    pinned to it that someone else answers goes to whoever answers it now, from the share
+    that reaches its asker (as when it was asked). Cards that no share reaches any more are
+    expired by `assistant.runtime.stop_jobs_out_of_reach`, not here."""
+    from zerolag.accounts.models import User
+    from zerolag.orgs.access import best_connection_shares, connection_shares
+
+    cards = (
+        await db.scalars(
+            select(Approval)
+            .where(
+                Approval.connection_id == connection_id,
+                Approval.status == "pending",
+                Approval.approver_id.is_not(None),
+            )
+            .order_by(Approval.id)
+            .with_for_update()
+        )
+    ).all()
+    for card in cards:
+        asker = await db.get(User, card.owner_id)
+        if asker is None:
+            continue
+        rows = [(s, c) for s, c in await connection_shares(db, asker) if c.id == connection_id]
+        if not rows:
+            continue
+        share, _conn = next(iter(best_connection_shares(rows).values()))
+        now = await card_approver(db, share, card.owner_id)
+        if now != card.approver_id:
+            card.approver_id = now
+    await db.flush()
+
+
 def _same_agent(agent_id: str | None):
     return Approval.agent_id.is_(None) if agent_id is None else Approval.agent_id == agent_id
 

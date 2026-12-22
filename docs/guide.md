@@ -643,7 +643,8 @@ collaborator's test. The app is called as you, at your account; "Always allow" r
 daily auto-limit never apply, and the agent must also allow the action itself.
 
 **Who approves.** An act card goes to the approver you named, or to you (also when the named
-approver leaves the organisation, or is the person asking). They see the arguments, the agent's
+approver leaves the organisation, or is the person asking). Change the approver and the cards
+already waiting go to the new one. They see the arguments, the agent's
 name and the line `<their email> asked, using your <App>.` and decide; they never see what the
 action returned, or where the person's task came from. The person asking waits ("Waiting for
 <approver email> to approve.") and sees the result. They can't answer it themselves, in Zerolag,
@@ -656,8 +657,9 @@ calls made through it, with who made them, on your Connections page; arguments s
 
 **Stopping.** Choose **Only you** to withdraw it. Withdrawing it, or the person or you leaving
 the organisation, expires the cards waiting on it for the people affected and stops the work
-waiting on them; their next call is refused. Each approved action checks the share again before
-it runs, so after you lower the level an approved action the new level doesn't allow is refused.
+waiting on them; their next call is refused. Lowering the level does the same for the waiting
+cards the new level doesn't allow (a send at Draft, a draft at Read only). Each approved action
+also checks the share again before it runs, so an action the level no longer allows is refused.
 
 In code, a connection share is a `Share` with `kind = 'connection'`, level `read`, `draft` or
 `act` and an optional `approver_id`: `GET/PUT /api/connections/{id}/shares` (yours, with the

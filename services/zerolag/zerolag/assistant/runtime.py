@@ -978,11 +978,13 @@ async def stop_jobs_out_of_reach(db: AsyncSession, people: Iterable[str]) -> lis
 
 async def _stop_on_shared_connections(db: AsyncSession, person: str) -> list[str]:
     """The person's waiting cards on colleagues' shared connections that no share reaches
-    them with now: each expires, and the person's jobs waiting on it stop (their cards
-    expire too). The caller holds the person's job lock. Returns the stopped jobs' ids."""
+    them with now, or only at a level that no longer allows every action on the card
+    (`orgs.access.connection_allows`): each expires, and the person's jobs waiting on it stop
+    (their cards expire too). The caller holds the person's job lock. Returns the stopped
+    jobs' ids."""
     from zerolag.browser import runs as browser_runs
-    from zerolag.connections.models import Approval
-    from zerolag.orgs.access import connection_level
+    from zerolag.connections.models import Approval, ApprovalItem
+    from zerolag.orgs.access import connection_allows, connection_level
 
     cards = (
         await db.execute(
@@ -995,8 +997,17 @@ async def _stop_on_shared_connections(db: AsyncSession, person: str) -> list[str
     ).all()
     stopped: list[str] = []
     for approval_id, connection_id in cards:
-        if await connection_level(db, person, connection_id) is not None:
-            continue
+        level = await connection_level(db, person, connection_id)
+        if level is not None:
+            items = (
+                await db.execute(
+                    select(ApprovalItem.action, ApprovalItem.risk).where(
+                        ApprovalItem.approval_id == approval_id
+                    )
+                )
+            ).all()
+            if all(connection_allows(level, action, risk) for action, risk in items):
+                continue
         waiting = (
             await db.scalars(
                 select(AssistantJob)

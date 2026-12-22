@@ -12,7 +12,7 @@ after reading the share again; a withdraw, a level drop or someone leaving stops
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from test_personal_tokens import _make
 from test_shared_connections import (
     CREATE_DRAFT,
@@ -119,8 +119,9 @@ async def test_card_goes_to_named_approver_else_owner(app, fake, team, people):
     plain, _agent_id = await _employee_token(app, rahul)
     first = await _card(app, await _send(app, plain))
     assert (first.owner_id, first.connection_id, first.approver_id) == (rahul, conn.id, priya)
-    # The share names Asha: the next card is hers to answer.
+    # The share names Asha: the waiting card and the next one are hers to answer.
     await _share(app, priya, conn.id, "act", approver_id=asha)
+    assert (await _card(app, first.id)).approver_id == asha
     second = await _card(app, await _send(app, plain, "c@d.test"))
     assert (second.connection_id, second.approver_id) == (conn.id, asha)
     # A draft on a shared connection asks Rahul himself (pinned, nobody else answers it).
@@ -130,20 +131,18 @@ async def test_card_goes_to_named_approver_else_owner(app, fake, team, people):
     assert (draft.connection_id, draft.approver_id) == (conn.id, None)
     assert fake.calls == []
     # Each sees what is theirs: the approver the card they answer, with who asked.
-    listed = (await priya_c.get("/api/approvals")).json()["approvals"]
-    assert [a["id"] for a in listed] == [first.id]
-    (view,) = listed
+    assert (await priya_c.get("/api/approvals")).json()["approvals"] == []
+    listed = (await asha_c.get("/api/approvals")).json()["approvals"]
+    assert {a["id"] for a in listed} == {first.id, second.id}
+    view = next(a for a in listed if a["id"] == first.id)
     assert view["can_decide"] is True
     assert view["shared_connection"] == {
         "app": "gmail",
         "label": "Gmail",
         "owner_email": "priya@x.io",
-        "approver_email": "priya@x.io",
+        "approver_email": "asha@x.io",
         "requester_email": "rahul@x.io",
     }
-    assert [a["id"] for a in (await asha_c.get("/api/approvals")).json()["approvals"]] == [
-        second.id
-    ]
     # Rahul sees his three cards, waiting on someone else for two of them.
     mine = {a["id"]: a for a in (await rahul_c.get("/api/approvals")).json()["approvals"]}
     assert set(mine) == {first.id, second.id, draft.id}
@@ -315,7 +314,15 @@ async def test_level_drop_after_card_refuses_run(app, fake, team):
     await _share(app, priya, conn.id, "act")
     plain, _agent_id = await _employee_token(app, rahul)
     card_id = await _send(app, plain)
-    await _share(app, priya, conn.id, "read")  # the same share, now read only
+    # The same share, now read only, without the share change's clean-up (which expires the
+    # card): the run itself still refuses.
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(Share)
+            .where(Share.kind == "connection", Share.thing_id == conn.id)
+            .values(level="read")
+        )
+        await db.commit()
     r = await priya_c.post(f"/api/approvals/{card_id}/decision", json={"approve": True})
     assert r.status_code == 200, r.text
     item = (await _card(app, card_id)).items[0]
@@ -477,4 +484,55 @@ async def test_named_approver_never_answers_their_own_card(app, fake, team):
         assert await approvals.token_may_decide(db, card, token) == SOMEONE_ELSE
     assert (await rahul_c.get("/api/approvals/count")).json()["pending"] == 0
     assert (await priya_c.get("/api/approvals/count")).json()["pending"] == 1
+    assert fake.calls == []
+
+
+async def test_changing_the_approver_reroutes_waiting_cards(app, fake, team, people):
+    priya_c, priya = team["priya"]
+    _, rahul = team["rahul"]
+    asha_c, asha = await _join(app, priya, "asha@x.io", people)
+    conn = await _connect(app, priya)
+    body = {"audience": "organisation", "level": "act", "approver_id": asha}
+    r = await priya_c.put(f"/api/connections/{conn.id}/shares", json=body)
+    assert r.status_code == 200, r.text
+    plain, _agent_id = await _employee_token(app, rahul)
+    card_id = await _send(app, plain)
+    assert (await _card(app, card_id)).approver_id == asha
+    # Priya switches the approver to herself: the waiting card is hers now, not Asha's.
+    body["approver_id"] = None
+    r = await priya_c.put(f"/api/connections/{conn.id}/shares", json=body)
+    assert r.status_code == 200, r.text
+    assert (await _card(app, card_id)).approver_id == priya
+    r = await asha_c.post(f"/api/approvals/{card_id}/decision", json={"approve": True})
+    assert r.status_code in (403, 404)
+    assert (await asha_c.get("/api/approvals/count")).json()["pending"] == 0
+    assert fake.calls == []
+    # And back to Asha, through the share itself: the card follows.
+    await _share(app, priya, conn.id, "act", approver_id=asha)
+    assert (await _card(app, card_id)).approver_id == asha
+    await _share(app, priya, conn.id, "act")
+    r = await priya_c.post(f"/api/approvals/{card_id}/decision", json={"approve": True})
+    assert r.status_code == 200, r.text
+    assert len(fake.calls) == 1
+
+
+async def test_lowering_the_level_expires_cards_it_no_longer_allows(app, fake, team):
+    _, priya = team["priya"]
+    _, rahul = team["rahul"]
+    conn = await _connect(app, priya)
+    await _share(app, priya, conn.id, "act")
+    plain, agent = await _employee_token(app, rahul)
+    send_id = await _send(app, plain)
+    send_job = await _waiting_job(app, rahul, agent, send_id)
+    out = await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"})
+    draft_id = out["approval_id"]
+    # Down to draft: the send waits no longer (and its job stops); the draft still may.
+    await _share(app, priya, conn.id, "draft")
+    assert (await _card(app, send_id)).status == "expired"
+    async with app.state.sessionmaker() as db:
+        assert (await db.get(AssistantJob, send_job)).stop_requested is True
+    assert (await _card(app, draft_id)).status == "pending"
+    # Down to read: the draft goes too.
+    await _share(app, priya, conn.id, "read")
+    assert (await _card(app, draft_id)).status == "expired"
     assert fake.calls == []

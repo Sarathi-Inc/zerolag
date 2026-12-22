@@ -111,7 +111,22 @@ async def share(
         row.level = level
         row.approver_id = approver_id
     await db.flush()
+    if kind == "connection":
+        await _connection_changed(db, row)
     return row
+
+
+async def _connection_changed(db: AsyncSession, s: Share) -> None:
+    """A connection share was made, changed or withdrawn: waiting cards pinned to the
+    connection that its level no longer allows (or that no share reaches) expire and the jobs
+    waiting on them stop; the rest go to whoever answers them now."""
+    from zerolag.assistant import runtime as jobs
+    from zerolag.connections import approvals
+
+    audience = await _audience(db, s)
+    if audience:
+        await jobs.stop_jobs_out_of_reach(db, audience)
+    await approvals.reroute_connection(db, s.thing_id)
 
 
 async def _share_with_person(
@@ -209,11 +224,12 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
         )
         if admin is None:
             raise OrgError(404, NOT_FOUND)
-    audience = await _audience(db, s) if s.kind in ("agent", "connection") else []
+    audience = await _audience(db, s) if s.kind == "agent" else []
     await db.delete(s)
     await db.flush()
-    # Their jobs on it stop now, and the cards those wait on expire (on a connection: the
-    # cards pinned to it, and the jobs waiting on those).
+    if s.kind == "connection":  # the cards pinned to it, and the jobs waiting on those
+        await _connection_changed(db, s)
+    # Their jobs on it stop now, and the cards those wait on expire.
     if audience:
         from zerolag.assistant import runtime as jobs
 
