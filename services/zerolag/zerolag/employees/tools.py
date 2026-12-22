@@ -75,6 +75,7 @@ NOT_ITS_BASE = (
     "This AI employee can only write to its own knowledge bases. Add that one to its plan first."
 )
 NO_BASES = "This AI employee has no knowledge base in its plan to save to."
+CANT_WRITE = "You can't add documents to {name}."
 BASE_OFF = "That knowledge base is turned off for this AI employee."
 TOO_MANY_WRITES = f"This run has written {MAX_WRITES} documents, the most one run can."
 KB_FULL = f"That knowledge base already holds {MAX_KB_DOCUMENTS} documents."
@@ -515,6 +516,11 @@ async def _base_refusal(app: Any, owner_id: str, agent_id: str, base: str) -> st
         return NO_BASES
     if _fold(base) not in writable:
         return NOT_ITS_BASE
+    async with app.state.sessionmaker() as db:
+        try:
+            await _write_target(db, owner_id, base)
+        except _CantWrite as exc:
+            return str(exc)
     return None
 
 
@@ -604,12 +610,18 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     )
 
 
+class _CantWrite(Exception):
+    """The plan names a collection the owner may read but not change."""
+
+
 async def _write_target(db: Any, owner_id: str, base: str) -> Any:
-    """The collection of this name (folded) the owner may change now, first in the order a
-    name is matched (`attachable_bases`): their own personal ones, then group ones they edit,
-    then colleagues' personal ones they are an editor of. Never one only because it is stored
-    under their account (a group collection stays there after they leave its group). None:
-    there is none, and the caller makes a personal one."""
+    """The collection of this name (folded) the plan's name means: the first match in the
+    order a name is matched (`attachable_bases`): their own personal ones, the company's, their
+    departments', then ones shared with them. Never one only because it is stored under their
+    account (a group collection stays there after they leave its group). None: no collection
+    of that name is attachable, and the caller makes a personal one. Raises `_CantWrite` when
+    the first match is one the owner can't change: a same-named personal collection would
+    shadow it."""
     from zerolag.accounts.models import User
     from zerolag.knowledge.plan import attachable_bases
     from zerolag.orgs.access import wiki_level
@@ -622,6 +634,7 @@ async def _write_target(db: Any, owner_id: str, base: str) -> Any:
             continue
         if origin == "yours" or await wiki_level(db, user, kb) in ("manage", "edit"):
             return kb
+        raise _CantWrite(CANT_WRITE.format(name=kb.name))
     return None
 
 
@@ -651,7 +664,11 @@ async def write_document(
             # turned off stays off: then nothing is written.
             key = f"company_kb:{owner_id}"
             await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-            kb = await _write_target(db, owner_id, base)
+            try:
+                kb = await _write_target(db, owner_id, base)
+            except _CantWrite as exc:
+                await db.rollback()
+                return {"ok": False, "error": str(exc)}
             if kb is None:
                 kb = KnowledgeBase(id=new_id("kb"), account_id=owner_id, name=base, level="company")
                 db.add(kb)

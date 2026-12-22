@@ -16,7 +16,7 @@ from zerolag.knowledge.models import AgentConnection, IngestJob, KbEditor, KbGro
 from zerolag.orgs import service as orgs
 from zerolag.orgs import shares
 from zerolag.proxy.tokens import ModelToken
-from zerolag_knowledge.models import Document
+from zerolag_knowledge.models import Document, KnowledgeBase
 
 BASE = "/api/knowledge"
 GONE = "That collection doesn't exist."
@@ -677,9 +677,17 @@ async def test_employee_writes_only_where_its_owner_edits(company, kapp):  # noq
     assert (await _add_editor(priya, pitches, "rahul@x.io")).status_code == 200
     assert await write("pitches") == (pitches, priya.id, rahul.id)
     assert (await write("Leads"))[0] == leads
-    # He only reads Briefs: the write goes to a personal collection of his own.
-    kb_id, account, _ = await write("Briefs")
-    assert kb_id != briefs and account == rahul.id
+    # He only reads Briefs: the write is refused, and no same-named collection of his own
+    # appears to shadow it.
+    out = await et.write_document(
+        kapp, owner_id=rahul.id, agent_id=pid, base="briefs", title="T", text="Some text."
+    )
+    assert out == {"ok": False, "error": "You can't add documents to Briefs."}
+    async with kapp.state.sessionmaker() as db:
+        named = set(
+            await db.scalars(select(KnowledgeBase.id).where(KnowledgeBase.name == "Briefs"))
+        )
+    assert named == {briefs}
     # Out of Sales, he writes into none of them, even the one he created.
     r = await priya.c.put(
         f"/api/organisation/departments/{company['sales']}/members", json={"user_ids": [priya.id]}
