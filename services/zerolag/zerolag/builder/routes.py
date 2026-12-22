@@ -270,7 +270,8 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     `orgs.access`); an edit share wins, then a collaborator row. A co-editor's or a
     collaborator's row has `needs_you` always false and `runs_week` counting only their own
     runs (a collaborator's tests); a "use" row holds only `id`, `title`, `status`, `ownerEmail`,
-    `isEmployee`, `access` and the person's own finished jobs this week (`runs_week`). An
+    `isEmployee`, `access`, the person's own finished jobs this week (`runs_week`) and, for a
+    chat or io agent, `tryPage` (`preview.try_page`: its template and memory, or null). An
     agent whose owner is disabled is left out (`sharing.access`)."""
     db = scope.db
     collaborating = set(
@@ -341,15 +342,20 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
             )
         else:
             # A person using it sees what it is and their own runs, none of the owner's
-            # builder, plan, version, test or deployment figures.
-            out.append(
-                {
-                    **{k: r[k] for k in ("id", "title", "status")},
-                    "runs_week": own.get(r["id"], 0),
-                    **shared,
-                    "access": "use",
-                }
-            )
+            # builder, plan, version, test or deployment figures; a chat or io agent also
+            # what its Try page needs (`tryPage`, null when they can't try it yet).
+            from zerolag.runtime.preview import try_page
+
+            row = {
+                **{k: r[k] for k in ("id", "title", "status")},
+                "runs_week": own.get(r["id"], 0),
+                **shared,
+                "access": "use",
+            }
+            if not shared["isEmployee"]:
+                project = next(p for p, _ in found if p.id == r["id"])
+                row["tryPage"] = await try_page(db, project)
+            out.append(row)
     return out
 
 

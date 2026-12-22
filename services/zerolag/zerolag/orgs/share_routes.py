@@ -1,4 +1,6 @@
-"""Sharing an AI employee with your organisation or one of its departments (Level 10, 2a).
+"""Sharing an AI employee with your organisation or one of its departments (Level 10, 2a),
+or a built chat or io agent (2c: people try it on its Try page, each in their own test session;
+task agents not yet).
 
 GET and PUT `/api/agents/{project_id}/shares` are the owner's: who it can reach, the one
 audience it is shared with now (for use), and the knowledge people it reaches will search
@@ -34,6 +36,7 @@ from zerolag.orgs import service, shares
 from zerolag.orgs.access import can, same_organisation
 from zerolag.orgs.models import Department, Organisation, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
+from zerolag.runtime import agents, preview
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.skills.models import Skill
 from zerolag_knowledge.models import Document, KnowledgeBase
@@ -45,7 +48,8 @@ Person = Annotated[User, Depends(current_user)]
 # The audiences this route chooses between; co-editors (person shares) are kept apart.
 AUDIENCES = ("organisation", "department")
 USE_ONLY = "For now you can share an AI employee for use only."
-EMPLOYEES_ONLY = "Only AI employees can be shared with your organisation for now."
+TASK_AGENTS = "Task agents can't be shared for use yet."
+NOT_BUILT = "Build the agent before you share it."
 SKILL_LEVELS = "A skill can be shared for use or for edit."
 
 
@@ -174,6 +178,21 @@ async def get_shares(project_id: str, db: Db, user: Person) -> dict:
     return out
 
 
+async def _not_shareable(db: AsyncSession, project: Project) -> str | None:
+    """Why the agent can't be shared for use (None: it can): an AI employee always can; a chat
+    or io agent once it has a built version (people try it on its Try page, 2c); a task agent
+    not yet."""
+    if await db.scalar(select(Employee.id).where(Employee.project_id == project.id)) is not None:
+        return None
+    build = await agents.current_build(db, project.id)
+    template = (await agents.plan_of(db, build)).get("template") if build is not None else None
+    if template == "task":
+        return TASK_AGENTS
+    if project.status != "ready" or template not in preview.USE_TEMPLATES:
+        return NOT_BUILT
+    return None
+
+
 @router.put("/api/agents/{project_id}/shares", dependencies=[Json])
 async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) -> dict:
     """Share it with one audience for use, replacing any earlier one; `only_me` withdraws
@@ -182,8 +201,8 @@ async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) ->
     project = await _owned(db, user, project_id)
     if body.level != "use":
         raise HTTPException(status_code=400, detail=USE_ONLY)
-    if await db.scalar(select(Employee.id).where(Employee.project_id == project.id)) is None:
-        raise HTTPException(status_code=409, detail=EMPLOYEES_ONLY)
+    if body.audience != "only_me" and (refused := await _not_shareable(db, project)):
+        raise HTTPException(status_code=409, detail=refused)
     # One writer at a time per agent, so two changes leave one audience.
     await db.refresh(project, with_for_update=True)
     try:

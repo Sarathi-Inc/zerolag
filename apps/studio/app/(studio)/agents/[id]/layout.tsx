@@ -3,7 +3,17 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { notFound, useParams, usePathname, useRouter } from "next/navigation";
 import { CloudOff } from "lucide-react";
-import { agentFromProject, getAgent, getProjectAgent, isCollaborator, isProjectId, type Agent, type ProjectAgent } from "@/lib/data";
+import {
+  agentFromProject,
+  getAgent,
+  getProjectAgent,
+  isCollaborator,
+  isProjectId,
+  loadSharedAgent,
+  type Agent,
+  type ProjectAgent,
+  type SharedProject,
+} from "@/lib/data";
 import { useStoreHydrated, useStudio } from "@/lib/store";
 import { AgentProvider } from "@/components/studio/agent-context";
 import { AgentHeader, ProjectAgentHeader } from "@/components/studio/agent-header";
@@ -13,6 +23,7 @@ import { AgentTabs, landingTab, redirectFor, tabFromPath, tabPath, tabsFor } fro
 import { EmployeeHeader } from "@/components/studio/employee/employee-header";
 import { loadEmployee, loadSharedUse, markOpened, type EmployeeSummary, type SharedUse } from "@/lib/employees";
 import { SharedEmployee } from "@/components/studio/employee/shared-employee";
+import { SharedAgentTry } from "@/components/studio/shared-agent-try";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AgentLayout({ children }: { children: ReactNode }) {
@@ -26,6 +37,8 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   const [employee, setEmployee] = useState<EmployeeSummary | null>(null);
   // an AI employee shared with the person for use only: its own page, no agent workspace
   const [shared, setShared] = useState<SharedUse | null>(null);
+  // a chat or io agent shared with the person for use only: its Try page, nothing else
+  const [sharedAgent, setSharedAgent] = useState<SharedProject | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [redirecting, setRedirecting] = useState<string | null>(null);
@@ -39,13 +52,16 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     let live = true;
     // A real project (prj_…) comes from the API; other ids are the sample agents.
     type Found = { agent: Agent; project: ProjectAgent | null; employee: EmployeeSummary | null };
-    type Loaded = Found | { shared: SharedUse } | null;
+    type Loaded = Found | { shared: SharedUse } | { sharedAgent: SharedProject } | null;
     const load: Promise<Loaded> = isProjectId(id)
       ? loadProject(id).then(async ([p, e]) => {
           if (p) return { agent: agentFromProject(p), project: p, employee: e };
-          // not the person's to open: an AI employee shared with them for use, or nothing
+          // not the person's to open: an AI employee or a chat or io agent shared with them
+          // for use, or nothing
           const use = await loadSharedUse(id);
-          return use ? { shared: use } : null;
+          if (use) return { shared: use };
+          const row = await loadSharedAgent(id);
+          return row ? { sharedAgent: row } : null;
         })
       : getAgent(id).then((a) => (a ? { agent: a, project: null, employee: null } : null));
     load.then(
@@ -55,7 +71,12 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
           setShared(loaded.shared);
           return;
         }
+        if (loaded && "sharedAgent" in loaded) {
+          setSharedAgent(loaded.sharedAgent);
+          return;
+        }
         setShared(null);
+        setSharedAgent(null);
         const found = loaded;
         const p = found?.project;
         const e = found?.employee ?? null;
@@ -123,12 +144,14 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     return () => markOpened(id);
   }, [ready, id]);
 
-  if (agent === null && !shared) notFound();
+  if (agent === null && !shared && !sharedAgent) notFound();
 
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
       {shared ? (
         <SharedEmployee key={id} projectId={id} initial={shared.state === "use" ? shared.detail : null} />
+      ) : sharedAgent ? (
+        <SharedAgentTry key={id} project={sharedAgent} />
       ) : failed ? (
         <EmptyState
           icon={CloudOff}

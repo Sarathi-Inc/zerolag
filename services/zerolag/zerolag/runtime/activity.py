@@ -132,9 +132,10 @@ async def deployed_source(app: FastAPI, project_id: str) -> _Source | None:
     return _Source("deployed", name, key, secrets)
 
 
-async def _test_session(app: FastAPI, project_id: str) -> _Source | None:
-    session = preview._live(app, project_id, datetime.now(UTC))
-    key = app.state.preview_keys.get(project_id)
+async def _test_session(app: FastAPI, project_id: str, person_id: str) -> _Source | None:
+    """The person's own test session of the project (never anyone else's)."""
+    session = preview.live_session(app, (project_id, person_id), datetime.now(UTC))
+    key = app.state.preview_keys.get((project_id, person_id))
     if session is None or not key:
         return None
     try:
@@ -145,8 +146,11 @@ async def _test_session(app: FastAPI, project_id: str) -> _Source | None:
     return _Source("test", session.container, key, [key, session.model_token])
 
 
-async def _source(app: FastAPI, project_id: str) -> _Source | None:
-    return await deployed_source(app, project_id) or await _test_session(app, project_id)
+async def _source(app: FastAPI, project: Project) -> _Source | None:
+    """The deployed agent, else the owner's own test session (Activity is the owner's)."""
+    return await deployed_source(app, project.id) or await _test_session(
+        app, project.id, project.owner_id
+    )
 
 
 # --- reading and checking what the agent sends ----------------------------------------------
@@ -334,7 +338,7 @@ async def list_runs(
     limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = PAGE_DEFAULT,
     cursor: Annotated[str | None, Query(pattern=CURSOR_PATTERN)] = None,
 ) -> dict[str, Any]:
-    src = await _source(request.app, project.id)
+    src = await _source(request.app, project)
     if src is None:
         return _page(None, [], None)
     params = {"limit": str(limit), "allUsers": "true", **({"cursor": cursor} if cursor else {})}
@@ -356,7 +360,7 @@ async def list_runs(
 
 @router.get("/{project_id}/runs/{run_id}")
 async def get_run(run_id: RunId, request: Request, project: Owned) -> dict[str, Any]:
-    src = await _source(request.app, project.id)
+    src = await _source(request.app, project)
     if src is None:
         raise HTTPException(status_code=409, detail=NO_SOURCE_MESSAGE)
     try:
@@ -382,20 +386,23 @@ class NoSource(Exception):
 
 
 async def read_run(
-    app: FastAPI, project_id: str, run_id: str, origin: str
+    app: FastAPI, project_id: str, run_id: str, origin: str, person_id: str
 ) -> tuple[dict[str, Any], list[dict[str, str]]] | None:
     """One run (any user) and the conversation before it, or None when the agent has no such
     run. `origin` "test" reads the test session; "activity" the deployed agent, else the test
-    session. Raises `NoSource` and `_Unreadable`.
+    session. The test session is `person_id`'s own (whoever rates the run). Raises `NoSource`
+    and `_Unreadable`.
 
     The history is the same conversation's earlier succeeded runs, oldest first, at most
     `HISTORY_TURNS` of them as user and assistant messages. The agent's run list has no
     conversation filter, so up to `HISTORY_PAGES` pages of 100 newest-first runs are read and
     filtered by conversation id and time; nothing about the run is trusted beyond `clean_run`."""
     if origin == "test":
-        src = await _test_session(app, project_id)
+        src = await _test_session(app, project_id, person_id)
     else:
-        src = await deployed_source(app, project_id) or await _test_session(app, project_id)
+        src = await deployed_source(app, project_id) or await _test_session(
+            app, project_id, person_id
+        )
     if src is None:
         raise NoSource
     status, data = await _read(app, src, f"/v1/runs/{run_id}", {"allUsers": "true"})
@@ -669,7 +676,7 @@ async def list_tasks(
     cursor: Annotated[str | None, Query(pattern=CURSOR_PATTERN)] = None,
     status: Annotated[str | None, Query(pattern=TASK_STATUS_PATTERN)] = None,
 ) -> dict[str, Any]:
-    src = await _source(request.app, project.id)
+    src = await _source(request.app, project)
     if src is None:
         return _tasks_page(None, [], None)
     params = {
@@ -695,7 +702,7 @@ async def list_tasks(
 async def get_task(task_id: TaskId, request: Request, project: Owned) -> dict[str, Any]:
     """The task, its first `ITEMS_MAX` items and up to `EVENTS_MAX` of its events."""
     app = request.app
-    src = await _source(app, project.id)
+    src = await _source(app, project)
     if src is None:
         raise HTTPException(status_code=409, detail=NO_TASK_SOURCE_MESSAGE)
     try:

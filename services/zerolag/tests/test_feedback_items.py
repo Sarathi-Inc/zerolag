@@ -40,7 +40,7 @@ def agent_runs(monkeypatch):
     runs = Runs()
     runs.seen = seen = []
 
-    async def session(app, project_id):
+    async def session(app, project_id, person_id):
         return activity._Source("test", "c", "k", [])
 
     async def read(app, src, path, params=None):
@@ -335,7 +335,7 @@ async def test_another_owner_is_404(app, agent_runs):
 async def test_no_session_is_409(app, monkeypatch):
     c, oid = await _login(app)
     pid = await _project(app, oid, status="ready")
-    monkeypatch.setattr(activity, "_test_session", lambda a, p: _none())
+    monkeypatch.setattr(activity, "_test_session", lambda a, p, who: _none())
     monkeypatch.setattr(activity, "deployed_source", lambda a, p: _none())
     r = await _rate(c, pid)
     assert (r.status_code, r.json()["detail"]) == (409, activity.NO_SOURCE_MESSAGE)

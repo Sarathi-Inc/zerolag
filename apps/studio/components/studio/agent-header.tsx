@@ -205,7 +205,13 @@ export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: 
           onConfirm={leave}
         />
       ) : (
-        <ShareDialog projectId={project.draft.id} title={agent.name} open={sharing} onOpenChange={setSharing} />
+        <ShareDialog
+          projectId={project.draft.id}
+          title={agent.name}
+          open={sharing}
+          onOpenChange={setSharing}
+          usable={canShareForUse(project)}
+        />
       )}
     </header>
   );
@@ -311,4 +317,11 @@ export function AgentHeader({ agent }: { agent: Agent }) {
       </Dialog>
     </>
   );
+}
+
+/** A built chat or io agent: its owner may share it with the organisation, for people to try
+ *  (each in their own test session). Task agents can't be shared for use yet. */
+export function canShareForUse(project: ProjectAgent): boolean {
+  const template = project.draft.prd?.template ?? "chat";
+  return project.draft.status === "ready" && project.build?.status === "ready" && (template === "chat" || template === "io");
 }
