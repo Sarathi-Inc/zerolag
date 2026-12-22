@@ -802,11 +802,18 @@ async def unshared_names(db: AsyncSession, project: Project) -> list[str]:
 
 
 async def list_skills(
-    data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
+    data: Any,
+    *,
+    db: AsyncSession,
+    project: Project,
+    collaborator: bool = False,
+    editor: User | None = None,
 ) -> Outcome:
     """The owner's skills, Zerolag's and those colleagues share with the owner (with the
     colleague's email and `ownerId`): name, description, source and latest version; never
-    the skill text. A collaborator sees only the skills the latest plan already attaches."""
+    the skill text. A collaborator sees only the skills the latest plan already attaches; an
+    outside collaborator (helper mode: a collaborator who isn't a co-editor, `editor`) is
+    never told the colleague's email."""
     if data not in (None, {}):
         return Outcome("list_skills takes no input.", is_error=True)
     only = None
@@ -827,7 +834,8 @@ async def list_skills(
                 "version": doc.version,
             }
             if by is not None:
-                row |= {"sharedBy": entry.shared_by, "ownerId": by}
+                outside = collaborator and editor is None
+                row |= {"ownerId": by} if outside else {"sharedBy": entry.shared_by, "ownerId": by}
             listed.append(row)
     return Outcome(json.dumps(listed, ensure_ascii=False))
 
@@ -931,7 +939,9 @@ async def dispatch(
     if name == "list_knowledge":
         return await list_knowledge(data, db=db, project=project, collaborator=collaborator)
     if name == "list_skills":
-        return await list_skills(data, db=db, project=project, collaborator=collaborator)
+        return await list_skills(
+            data, db=db, project=project, collaborator=collaborator, editor=editor
+        )
     if name == "list_connections":
         return await list_connections(data, db=db, project=project, collaborator=collaborator)
     if name == "list_agents":

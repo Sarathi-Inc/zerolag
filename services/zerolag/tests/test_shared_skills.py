@@ -7,6 +7,7 @@ withdrawn share stops at once: agents pinning the skill skip it from their next 
 agent of Priya's never lets Rahul read a skill it pins that isn't shared with him.
 """
 
+import json
 from datetime import UTC, datetime
 
 import httpx
@@ -19,9 +20,11 @@ from test_shared_team_and_skills import _delegate_ctx, _job_ctx
 
 from zerolag.accounts.models import User
 from zerolag.builder.models import PrdVersion, Project
+from zerolag.builder.tools import dispatch
 from zerolag.employees import spec as employee_spec
 from zerolag.employees.identity import activate
 from zerolag.orgs import service as orgs
+from zerolag.orgs import shares
 from zerolag.skills import library
 from zerolag.skills import tools as skill_tools
 from zerolag.skills.format import ParsedSkill
@@ -504,3 +507,66 @@ def test_switching_a_pins_owner_is_a_risky_change():
     assert _adds_owner_things(cora, plan({"name": "brief", "version": 1}))  # to the owner's own
     assert _adds_owner_things(own, plan({"name": "brief", "ownerId": "usr_cora"}))
     assert not _adds_owner_things(own, plan({"name": "brief", "version": 1}))
+
+
+async def test_used_by_lists_only_the_viewers_own_agents(app):
+    """A colleague viewing a shared skill sees only their own agents using it (Studio and
+    /v1), never the skill owner's; and they can't move the owner's agents to a new version."""
+    (priya, pid), (rahul, rid), (sam, _sid) = await _people(app)
+    await _skill(app, pid, "brief", "Priya's brief")
+    await _share_org(priya, "brief")
+    hers = await _employee(app, pid, [{"name": "brief", "version": 1}])
+    his = await _employee(app, rid, [{"name": "brief", "version": 1, "ownerId": pid}])
+    r = await priya.put("/api/skills/brief", json=EDIT)  # v2: both agents are behind
+    assert r.status_code == 200, r.text
+
+    one = (await rahul.get("/api/skills/brief")).json()
+    assert [u["agent_id"] for u in one["used_by"]] == [his]
+    [row] = [s for s in (await rahul.get("/api/skills")).json() if s["name"] == "brief"]
+    assert row["used_by"] == 1
+    mine = (await priya.get("/api/skills/brief")).json()
+    assert [u["agent_id"] for u in mine["used_by"]] == [hers]
+    [row] = [s for s in (await priya.get("/api/skills")).json() if s["name"] == "brief"]
+    assert row["used_by"] == 1
+
+    # /v1 lists no agents at all
+    _r, reader = await _make(app, rid, permissions=["read"])
+    v1 = await rahul.get("/v1/skills/brief", headers={"Authorization": f"Bearer {reader}"})
+    assert v1.status_code == 200 and "used_by" not in v1.json()
+    assert hers not in v1.text
+
+    # "Update all agents" moves agents through the owner-only skills call: Priya's is refused
+    r = await rahul.put(f"/api/agents/{hers}/skills", json=[{"name": "brief", "version": 2}])
+    assert r.status_code == 404, r.text
+    assert await _latest_skills(app, hers) == [{"name": "brief", "version": 1}]
+    await _close(priya, rahul, sam)
+
+
+async def test_builder_list_skills_names_no_colleague_to_an_outside_collaborator(app):
+    """Helper mode: an outside collaborator's builder turn sees the colleague's skill the plan
+    attaches, but not whose it is (an email of the owner's organisation). The owner and a
+    co-editor (both of the organisation) still see it."""
+    (priya, pid), (rahul, rid), (sam, _sid) = await _people(app)
+    _amit, aid = await _colleague(app, pid, "amit@x.io")
+    await _skill(app, aid, "brief", "Amit's brief")
+    async with app.state.sessionmaker() as db:
+        amit = await db.get(User, aid)
+        entry = await library.get(db, aid, "brief")
+        org_id = (await orgs.membership(db, aid)).org_id
+        await shares.share(db, amit, "skill", entry.id, "organisation", org_id)
+        await db.commit()
+    agent = await _employee(app, pid, [{"name": "brief", "version": 1, "ownerId": aid}])
+
+    async def listed(**kw) -> dict:
+        async with app.state.sessionmaker() as db:
+            project = await db.get(Project, agent)
+            out = await dispatch("list_skills", {}, db=db, project=project, app=app, **kw)
+        return next(r for r in json.loads(out.result) if r["name"] == "brief")
+
+    assert (await listed())["sharedBy"] == "amit@x.io"
+    async with app.state.sessionmaker() as db:
+        rahul_user = await db.get(User, rid)
+    assert (await listed(collaborator=True, editor=rahul_user))["sharedBy"] == "amit@x.io"
+    outside = await listed(collaborator=True)
+    assert "sharedBy" not in outside and "amit@x.io" not in json.dumps(outside)
+    await _close(priya, rahul, sam, _amit)
