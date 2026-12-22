@@ -106,6 +106,7 @@ def test_builder_prompt_has_the_knowledge_rules(app):
 def test_list_knowledge_is_a_builder_tool():
     [t] = [t for t in TOOLS if t["name"] == "list_knowledge"]
     assert "never document text" in t["description"]
+    assert "level" in t["description"]
     assert t["input_schema"]["properties"] == {}
 
 
@@ -302,6 +303,36 @@ async def test_list_knowledge_is_owner_scoped_names_and_counts(kdb):
         project = await db.get(Project, "a1")
         bad = await dispatch("list_knowledge", {"x": 1}, db=db, project=project, app=None)
     assert bad.is_error
+
+
+async def test_list_knowledge_names_the_level_of_company_and_department_collections(app, kdb):
+    from zerolag.knowledge.models import KbGroup
+    from zerolag.orgs import service
+
+    async with app.state.sessionmaker() as db:
+        priya = User(email="priya@x.io", password_hash="x")
+        rahul = User(email="rahul@x.io", password_hash="x")
+        db.add_all([priya, rahul])
+        await db.flush()
+        await service.create_personal_org(db, priya)
+        await service.create_personal_org(db, rahul)
+        inv = await service.invite(db, priya, "rahul@x.io", "member")
+        await service.accept(db, rahul, inv.id)
+        org_id = (await service.membership(db, priya.id)).org_id
+        kb = KnowledgeBase(id="kbc", account_id=priya.id, name="Handbook", level="company")
+        mine = KnowledgeBase(id="kbm", account_id=rahul.id, name="Mine", level="company")
+        db.add_all([kb, mine])
+        await db.flush()
+        db.add(KbGroup(kb_id=kb.id, org_id=org_id, department_id=None, created_by=priya.id))
+        db.add(Project(id="ap", owner_id=rahul.id, title="Bot", prompt="p"))
+        await db.flush()
+        db.add(_doc("dc", "kbc"))
+        await db.commit()
+        project = await db.get(Project, "ap")
+        out = await dispatch("list_knowledge", {}, db=db, project=project, app=None)
+    listed = json.loads(out.result)["company_knowledge"]
+    assert {"name": "Handbook", "ready_documents": 1, "level": "company"} in listed
+    assert {"name": "Mine", "ready_documents": 0, "level": "yours"} in listed
 
 
 async def test_connect_plan_connects_existing_names_and_reports_missing(kdb):

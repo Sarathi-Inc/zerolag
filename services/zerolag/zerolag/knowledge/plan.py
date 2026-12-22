@@ -17,8 +17,9 @@ from zerolag.orgs.models import Department
 from zerolag_knowledge.models import Document, KnowledgeBase
 
 NOTE = (
-    "Names and ready-document counts only. To add documents, the person uses the Knowledge "
-    "page (company knowledge) or the agent's Setup tab (its own documents)."
+    "Names, levels and ready-document counts only. To add documents, the person uses the "
+    "Knowledge page (yours, department and company collections) or the agent's Setup tab "
+    "(its own documents)."
 )
 
 

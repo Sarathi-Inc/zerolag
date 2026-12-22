@@ -44,7 +44,7 @@ only the rules and the map.
   as themselves (their apps, approvals, memory, cost; routines off until they turn them on). Plan 2b built
   2026-12-22, not merged: co-editors (named colleagues with edit access, paying for their own work; outside
   collaborators keep helper mode; no new invite links) and personal tokens reaching shared agents at the
-  person's level. Copies, sharing skills, and shared chat/io agents on the Try page (2c), budget and the rest follow.
+  person's level. Plan 3 built 2026-12-22, not merged: collections at three levels (yours, a department's, the company's) with named editors, and every search reading only what the person may see. Copies, sharing skills, and shared chat/io agents on the Try page (2c), budget and the rest follow.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

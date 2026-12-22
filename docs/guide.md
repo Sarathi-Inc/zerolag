@@ -421,6 +421,26 @@ check access through `can` in `orgs/access.py`; the other owner checks still use
 move to `can` in plan 2. Tests sweep the routes to prove a colleague without a share reaches
 nothing, and a colleague with a share reaches only what is theirs (below).
 
+### Collections at three levels (Level 10, plan 3)
+
+A knowledge collection is **yours**, a **department's** or **the company's**. The Knowledge page
+shows the three groups. A department's or the company's collection belongs to the group, not to the
+person who made it, so it stays when they leave.
+
+**Who can do what.** Use means reading and searching it and connecting it to your own agents. Edit
+means uploading and deleting documents, renaming it and switching its graph. Manage means naming
+editors (up to 10), sharing a personal collection and deleting it. Editors who are still in the
+group, and organisation admins, manage a group collection. An admin outside the department sees its
+name and document count, never its documents. You can share a personal collection for reading with
+your organisation or one department.
+
+**Who searches what.** An agent searches its own documents and the collections connected to it that
+its owner can read now. People an agent is shared with search those collections through the agent
+but can't browse them. Delegate searches everything you can read. A search over documents from more
+than one account uses text retrieval, since graph mode reads one account. Whoever uploads a
+document pays for its graph extraction. If a department is deleted, its collections become personal
+collections of the person who made them.
+
 ### Sharing an AI employee (Level 10, plan 2a)
 
 You can let people in your organisation use one of your AI employees. Open it, click **Share**

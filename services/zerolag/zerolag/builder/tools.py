@@ -199,9 +199,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_knowledge",
         "description": (
-            "List the person's company knowledge bases and this agent's own documents: names "
-            "and ready-document counts only, never document text. Call it before planning an "
-            "agent that answers from documents, to name bases that exist."
+            "List the person's collections they can attach, each with its level (yours, "
+            "company, department or shared), and this agent's own documents: names and "
+            "ready-document counts only, never document text. Call it before planning an "
+            "agent that answers from documents, to name collections that exist."
         ),
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },

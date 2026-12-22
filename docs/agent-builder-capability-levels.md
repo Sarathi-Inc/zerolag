@@ -396,6 +396,19 @@ owner's organisation became co-editors; those outside it keep helper mode; no ne
 Personal tokens reach agents shared with their person at that person's level (an explicit list
 reaches only what it names; outside addresses stay the owner's). Plan 2c is next: copies, sharing
 skills from the library, and shared chat and io agents on the Try page. Budget and platform admin come in a later plan.
+Plan 3 (collections at three levels) built 2026-12-22, not merged: a knowledge collection is yours, a
+department's or the company's. Group collections are stored under their creator's account but readable
+by group members, and they stay when the creator leaves. Up to 10 named editors per collection; a
+personal collection can also be shared for reading with the organisation or a department. Levels are
+use (read, search, connect to own agents), edit (upload, delete documents, rename) and manage (editors,
+sharing, delete). Editors still in the group and organisation admins manage a group collection; admins
+outside the department see its name and count, never its documents. Agents search their own documents
+plus the connected collections their owner can read now; people an agent is shared with search those
+through the agent. Delegate searches everything the person can read. The uploader pays for an upload's
+graph extraction. Owner decisions 2026-12-22: a search spanning documents from more than one account
+uses text retrieval (graph mode reads one account); any editor of a group collection, or an
+organisation admin, can delete it. Deleting a department turns its collections into personal
+collections of their creator. Copies carrying collection links wait for plan 2c.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default
