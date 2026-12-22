@@ -136,9 +136,10 @@ async def rate_run(
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # one writer at a time: the cap holds
     # A collaborator's rating is theirs: it never counts as the owner's own. A co-editor's
-    # ("editor") is trusted like the owner's, and kept as theirs (`rater_id`).
+    # ("editor") is trusted like the owner's, and kept as theirs (`rater_id`), also when their
+    # personal token gave it ("token"): their own run stays readable by them.
     source = actor_of(access)
-    rater_id = access.user.id if source == "editor" else None
+    rater_id = access.user.id if access.role == "editor" else None
     item = await store.owner_item(db, pid, body.run_id, source, rater_id=rater_id)
     resort = False
     if item is None:

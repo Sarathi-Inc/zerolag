@@ -647,3 +647,46 @@ async def test_collaborator_made_coeditor_then_removed_has_no_access(app, kdb, _
     assert r.status_code == 204, r.text
     r = await helper.get(f"/api/projects/{pid}")
     assert (r.status_code, r.json()) == (404, NOT_FOUND)
+
+
+async def test_editors_token_rating_is_theirs(app, kdb, _key, monkeypatch):
+    """A rating a co-editor's personal token gives is recorded as the token's, yet keyed to
+    the co-editor: their own run stays readable whole by them, and a second rating replaces
+    theirs, never the owner's."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from test_employees import _employee
+
+    from zerolag.feedback import routes as feedback_routes
+
+    owner, oid = await _login(app)
+    pid = (await _employee(app, oid)).project_id
+    editor, eid = await _coedit(app, owner, pid)
+    step = {"tool": "app_run", "app": "gmail", "action": "send", "status": "failed", "error": "x"}
+
+    async def read_job(app_, project_id, person_id, job_id):
+        return {"input": "My salary", "history": [], "output": "Sent", "routine": None}
+
+    async def failing_step(app_, project_id, person_id, job_id):
+        return {"step": step}
+
+    monkeypatch.setattr(feedback_routes.employee_feedback, "read_job", read_job)
+    monkeypatch.setattr(feedback_routes.employee_feedback, "failing_step", failing_step)
+    body = feedback_routes.FeedbackBody.model_validate(
+        {"runId": "job_1", "rating": "down", "correction": "Never send", "from": "chat"}
+    )
+    async with app.state.sessionmaker() as s:
+        user = await s.get(User, eid)
+        access = replace(await agent_access(pid, s, user), personal_token_id="pt_1")
+        out = await feedback_routes.rate_run(user, None, access, body, SimpleNamespace(app=app))
+    async with app.state.sessionmaker() as s:
+        item = await s.get(FeedbackItem, out["id"])
+    assert (item.source, item.rater_id) == ("token", eid)
+    assert item.rater_ciphertext is not None
+    mine = {i["id"]: i for i in (await editor.get(f"/api/projects/{pid}/feedback")).json()["items"]}
+    assert mine[item.id]["input"] == "My salary"
+    theirs = {
+        i["id"]: i for i in (await owner.get(f"/api/projects/{pid}/feedback")).json()["items"]
+    }
+    assert theirs[item.id]["input"] is None
