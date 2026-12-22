@@ -217,7 +217,12 @@ async def test_editor_who_left_department_is_none(db):
     await service.set_department_members(db, priya, sales.id, [rahul.id])
     kb = await _group(db, rahul, sales.id)
     await service.set_department_members(db, priya, sales.id, [])
-    assert await db.get(KbEditor, (kb.id, rahul.id)) is not None
+    # Taken out of the department, they stop being its collections' editor (the row goes) ...
+    assert await db.get(KbEditor, (kb.id, rahul.id)) is None
+    assert await wiki_level(db, rahul, kb) is None
+    # ... and a row left over from before still gives nothing: membership decides.
+    db.add(KbEditor(kb_id=kb.id, user_id=rahul.id, added_by=rahul.id))
+    await db.flush()
     assert await wiki_level(db, rahul, kb) is None
     assert not await can_read_wiki(db, rahul, kb)
 

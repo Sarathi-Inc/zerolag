@@ -121,7 +121,7 @@ async def test_members_must_be_in_org(sm):
         assert (e.value.status, e.value.detail) == (422, NOT_IN_ORG)
 
 
-async def test_set_members_replaces(sm):
+async def test_set_members_replaces(kdb, sm):
     admin = await _user(sm, "s1@example.com")
     p = await _user(sm, "s2@example.com")
     await _join(sm, admin, p)

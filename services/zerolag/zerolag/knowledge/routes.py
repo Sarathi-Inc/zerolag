@@ -165,7 +165,12 @@ async def _document(
         if kb.account_id != user.id:
             raise _404(DOC_NOT_FOUND)
     else:
-        await wiki(db, user, kb.id, "edit")
+        try:
+            await wiki(db, user, kb.id, "edit")
+        except HTTPException as e:
+            if e.status_code == 404:  # answered as an id that doesn't exist
+                raise _404(DOC_NOT_FOUND) from None
+            raise
     return doc, kb
 
 

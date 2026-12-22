@@ -10,6 +10,7 @@ for documents) or a 403 with a plain sentence (readable, but not at the level as
   (a personal collection's owner; a group collection's editor still in the group, or an admin
   of its organisation). An editor must be in the group (group collection) or in the owner's
   organisation (personal collection); at most 10; a group collection keeps at least one.
+  Only editors still in the group (or organisation) count toward either rule.
 - `GET|PUT /api/knowledge/bases/{kb_id}/shares`, `DELETE …/shares/{share_id}`: a personal
   collection's owner shares it for use with their organisation or one department (one at a
   time), through `orgs.shares`. A group collection isn't shared this way (not found).
@@ -243,6 +244,32 @@ async def _in_group(db: AsyncSession, kb: KnowledgeBase, person: User | None) ->
     return ok, name or ""
 
 
+async def _live_editors(db: AsyncSession, kb: KnowledgeBase) -> set[str]:
+    """The editors who count: still in the group (group collection) or in the owner's
+    organisation (personal collection). A row of someone who left counts for nothing."""
+    group = await db.get(KbGroup, kb.id)
+    if group is None:
+        org_id = await db.scalar(select(OrgMember.org_id).where(OrgMember.user_id == kb.account_id))
+        stmt = (
+            select(KbEditor.user_id)
+            .join(OrgMember, OrgMember.user_id == KbEditor.user_id)
+            .where(KbEditor.kb_id == kb.id, OrgMember.org_id == org_id)
+        )
+    else:
+        stmt = (
+            select(KbEditor.user_id)
+            .join(OrgMember, OrgMember.user_id == KbEditor.user_id)
+            .where(KbEditor.kb_id == kb.id, OrgMember.org_id == group.org_id)
+        )
+        if group.department_id is not None:
+            stmt = stmt.join(
+                DepartmentMember,
+                (DepartmentMember.user_id == KbEditor.user_id)
+                & (DepartmentMember.department_id == group.department_id),
+            )
+    return set(await db.scalars(stmt))
+
+
 @router.get("/bases/{kb_id}/editors")
 async def get_editors(kb_id: str, db: Db, user: Person) -> dict:
     kb, _ = await wiki(db, user, kb_id, "manage")
@@ -266,10 +293,7 @@ async def add_editor(kb_id: str, body: EditorIn, db: Db, user: Person) -> dict:
             status_code=400, detail=NOT_IN_GROUP.format(email=email, group=group_name)
         )
     if await db.get(KbEditor, (kb.id, person.id)) is None:
-        count = await db.scalar(
-            select(func.count()).select_from(KbEditor).where(KbEditor.kb_id == kb.id)
-        )
-        if (count or 0) >= MAX_EDITORS:
+        if len(await _live_editors(db, kb)) >= MAX_EDITORS:
             raise HTTPException(status_code=400, detail=TOO_MANY_EDITORS)
         db.add(KbEditor(kb_id=kb.id, user_id=person.id, added_by=user.id))
         await db.flush()
@@ -286,10 +310,8 @@ async def remove_editor(kb_id: str, user_id: str, db: Db, user: Person) -> Respo
     if row is None:
         raise HTTPException(status_code=404, detail=NOT_AN_EDITOR)
     if await db.get(KbGroup, kb.id) is not None:
-        count = await db.scalar(
-            select(func.count()).select_from(KbEditor).where(KbEditor.kb_id == kb.id)
-        )
-        if (count or 0) <= 1:
+        live = await _live_editors(db, kb)
+        if user_id in live and len(live) <= 1:  # a row of someone who left can always go
             raise HTTPException(status_code=400, detail=LAST_EDITOR)
     await db.delete(row)
     await db.commit()

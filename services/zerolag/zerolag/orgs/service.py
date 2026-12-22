@@ -8,7 +8,7 @@ flush but never commit; the request commits."""
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
@@ -381,18 +381,28 @@ async def rename_department(
 
 
 async def delete_department(db: AsyncSession, by: User, department_id: str) -> None:
-    """Remove a department. Its collections become the company's (`department_id` null), so
-    no document is lost: everyone in the organisation reads them from now on, and their
-    editors keep them."""
+    """Remove a department. Its collections become their creator's personal collections (the
+    `kb_groups` rows go), so no document is lost and nobody who couldn't read them starts to:
+    from now on only the creator reads them, with named editors only while they are in the
+    creator's organisation (decided at read time)."""
     m = await _admin(db, by)
     d = await _department(db, m.org_id, department_id)
     if d.is_default:
         raise OrgError(409, EVERYONE_FIXED)
     were = await _department_members(db, d.id)
+    grouped = select(KbGroup.kb_id).where(KbGroup.department_id == d.id, KbGroup.org_id == m.org_id)
+    # The creator owns it now: their own editor row has nothing left to say.
     await db.execute(
-        update(KbGroup)
-        .where(KbGroup.department_id == d.id, KbGroup.org_id == m.org_id)
-        .values(department_id=None)
+        delete(KbEditor).where(
+            KbEditor.kb_id.in_(grouped),
+            KbEditor.user_id
+            == select(KnowledgeBase.account_id)
+            .where(KnowledgeBase.id == KbEditor.kb_id)
+            .scalar_subquery(),
+        )
+    )
+    await db.execute(
+        delete(KbGroup).where(KbGroup.department_id == d.id, KbGroup.org_id == m.org_id)
     )
     await db.delete(d)
     await db.flush()
@@ -420,8 +430,16 @@ async def set_department_members(
     await db.execute(delete(DepartmentMember).where(DepartmentMember.department_id == d.id))
     for uid in wanted:
         db.add(DepartmentMember(department_id=d.id, user_id=uid))
+    gone = [u for u in were if u not in wanted]
+    if gone:  # they stop editing its collections now; rejoining doesn't make them editors
+        await db.execute(
+            delete(KbEditor).where(
+                KbEditor.user_id.in_(gone),
+                KbEditor.kb_id.in_(select(KbGroup.kb_id).where(KbGroup.department_id == d.id)),
+            )
+        )
     await db.flush()
-    await _stop_out_of_reach(db, [u for u in were if u not in wanted])
+    await _stop_out_of_reach(db, gone)
     return wanted
 
 

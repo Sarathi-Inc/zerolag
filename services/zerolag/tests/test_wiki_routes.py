@@ -332,7 +332,13 @@ async def test_other_org_gets_404(company, kapp):  # noqa: F811
         assert (r.status_code, r.json()["detail"]) == (404, GONE)
     for doc_id in doc_ids:
         r = await stranger.c.delete(f"{BASE}/documents/{doc_id}")
-        assert r.status_code == 404
+        # As for an id that doesn't exist: nothing tells the collection is there.
+        assert (r.status_code, r.json()["detail"]) == (
+            404,
+            "That document isn't in your knowledge.",
+        )
+    r = await stranger.c.delete(f"{BASE}/documents/doc_missing")
+    assert (r.status_code, r.json()["detail"]) == (404, "That document isn't in your knowledge.")
     agent = (await stranger.c.post("/api/projects", json={})).json()["id"]
     r = await stranger.c.put(f"{BASE}/agents/{agent}/connections/{group}", json={"enabled": True})
     assert (r.status_code, r.json()["detail"]) == (404, GONE)
@@ -459,21 +465,160 @@ async def test_upload_bills_uploader(company, kapp, monkeypatch):  # noqa: F811
         assert owners == [rahul.id]
 
 
-async def test_department_deleted_collections_become_company(company, kapp):  # noqa: F811
-    priya, rahul = company["priya"], company["rahul"]
+async def test_department_deleted_collections_become_creators_personal(company, kapp):  # noqa: F811
+    """A deleted department's collections become their creator's personal ones: nobody
+    outside the department starts reading them."""
+    priya, rahul, sam = company["priya"], company["rahul"], company["sam"]
     pitches = (await _create(rahul, "Pitches", {"kind": "department", "id": company["sales"]}))[
         "id"
     ]
     r = await priya.c.delete(f"/api/organisation/departments/{company['sales']}")
     assert r.status_code == 204, r.text
     async with kapp.state.sessionmaker() as db:
-        group = await db.get(KbGroup, pitches)
-        assert group is not None and group.department_id is None
-    for p in (rahul, company["sam"]):
-        got = [(k["id"], k["group"]) for k in await _listed(p)]
-        assert got == [(pitches, "company")]
-    (entry,) = await _listed(rahul)
-    assert entry["access"] == "manage"  # its editors keep it
+        assert await db.get(KbGroup, pitches) is None
+    got = [(k["id"], k["group"], k["access"]) for k in await _listed(rahul)]
+    assert got == [(pitches, "personal", "manage")]
+    for p in (sam, priya):
+        assert await _listed(p) == []
+        assert (await p.c.get(f"{BASE}/bases/{pitches}/documents")).status_code == 404
+
+
+async def test_leaving_a_department_drops_editor_rows(company, kapp):  # noqa: F811
+    """Taken out of a department, an editor stops being one of its collections' editors at
+    once: they don't count toward the last editor, and rejoining doesn't make them one."""
+    priya, rahul = company["priya"], company["rahul"]
+    pitches = (await _create(priya, "Pitches", {"kind": "department", "id": company["sales"]}))[
+        "id"
+    ]
+    assert (await _add_editor(priya, pitches, "rahul@x.io")).status_code == 200
+    r = await priya.c.put(
+        f"/api/organisation/departments/{company['sales']}/members", json={"user_ids": [priya.id]}
+    )
+    assert r.status_code == 200, r.text
+    r = await priya.c.delete(f"{BASE}/bases/{pitches}/editors/{priya.id}")
+    assert (r.status_code, r.json()["detail"]) == (400, "A collection needs at least one editor.")
+    r = await priya.c.put(
+        f"/api/organisation/departments/{company['sales']}/members",
+        json={"user_ids": [priya.id, rahul.id]},
+    )
+    assert r.status_code == 200, r.text
+    (entry,) = [k for k in await _listed(rahul) if k["id"] == pitches]
+    assert entry["access"] == "use"
+    r = await rahul.c.patch(f"{BASE}/bases/{pitches}", json={"name": "x"})
+    assert (r.status_code, r.json()["detail"]) == (403, EDITORS_ONLY)
+
+
+async def test_stale_editor_rows_do_not_count(company, kapp):  # noqa: F811
+    """An editor row of someone no longer in the group (left before rows were dropped) counts
+    neither toward the cap nor as the collection's remaining editor."""
+    priya, sam = company["priya"], company["sam"]
+    pitches = (await _create(priya, "Pitches", {"kind": "department", "id": company["sales"]}))[
+        "id"
+    ]
+    async with kapp.state.sessionmaker() as db:
+        db.add(KbEditor(kb_id=pitches, user_id=sam.id, added_by=priya.id))  # Sam isn't in Sales
+        await db.commit()
+    r = await priya.c.delete(f"{BASE}/bases/{pitches}/editors/{priya.id}")
+    assert (r.status_code, r.json()["detail"]) == (400, "A collection needs at least one editor.")
+    assert (await priya.c.delete(f"{BASE}/bases/{pitches}/editors/{sam.id}")).status_code == 204
+
+
+async def test_ontology_draft_and_relabel_skip_collections_out_of_reach(company, kapp):  # noqa: F811
+    """A group collection stays under its creator's account; once they leave its department
+    they can't draft an ontology from it, and a relabel doesn't re-read its documents."""
+    from types import SimpleNamespace
+
+    from zerolag.knowledge import ontology_routes
+    from zerolag.knowledge.models import KbSetting
+    from zerolag.scoped import OwnerScope
+
+    priya, rahul = company["priya"], company["rahul"]
+    pitches = (await _create(rahul, "Pitches", {"kind": "department", "id": company["sales"]}))[
+        "id"
+    ]
+    mine = (await _create(rahul, "Mine"))["id"]
+    for kb in (pitches, mine):
+        r = await _upload(rahul.c, f"{BASE}/bases/{kb}/documents", f"{kb}.txt", ALPHA)
+        assert r.status_code == 202
+    await _wait_jobs(kapp)
+    async with kapp.state.sessionmaker() as db:
+        for kb in (pitches, mine):
+            db.add(KbSetting(kb_id=kb, graph_enabled=True))
+        await db.commit()
+    r = await priya.c.put(
+        f"/api/organisation/departments/{company['sales']}/members", json={"user_ids": [priya.id]}
+    )
+    assert r.status_code == 200, r.text
+    r = await rahul.c.post("/api/knowledge/ontology/draft", json={"kb_id": pitches})
+    assert (r.status_code, r.json()["detail"]) == (404, GONE)
+    async with kapp.state.sessionmaker() as db:
+        queued, skipped = await ontology_routes._requeue(
+            OwnerScope(db, rahul.id), SimpleNamespace(app=kapp), "Alpha"
+        )
+        touched = {q["document_id"] for q in queued + skipped}
+        kbs = set(await db.scalars(select(Document.kb_id).where(Document.id.in_(touched))))
+        await db.rollback()
+    assert kbs == {mine}
+
+
+async def _planned_employee(app, owner: Person, bases: list[str]) -> str:
+    from test_employees import _plan
+
+    from zerolag.builder.models import PrdVersion, Project
+    from zerolag.employees.identity import activate
+
+    async with app.state.sessionmaker() as db:
+        project = Project(owner_id=owner.id, title="Notes helper", prompt="", status="ready")
+        db.add(project)
+        await db.flush()
+        db.add(
+            PrdVersion(
+                project_id=project.id,
+                owner_id=owner.id,
+                version=1,
+                data={"template": "employee", "employee": _plan(knowledgeBases=bases)},
+            )
+        )
+        await db.flush()
+        await activate(db, project, 1)
+        await db.commit()
+        return project.id
+
+
+async def test_employee_writes_only_where_its_owner_edits(company, kapp):  # noqa: F811
+    from zerolag.employees import tools as et
+
+    priya, rahul = company["priya"], company["rahul"]
+    sales = {"kind": "department", "id": company["sales"]}
+    pitches = (await _create(priya, "Pitches", sales))["id"]
+    briefs = (await _create(priya, "Briefs", sales))["id"]
+    leads = (await _create(rahul, "Leads", sales))["id"]
+    pid = await _planned_employee(kapp, rahul, ["Pitches", "Briefs", "Leads"])
+
+    async def write(base: str) -> tuple[str, str, str | None]:
+        out = await et.write_document(
+            kapp, owner_id=rahul.id, agent_id=pid, base=base, title="T", text="Some text."
+        )
+        assert out["ok"], out
+        async with kapp.state.sessionmaker() as db:
+            job = await db.scalar(select(IngestJob).order_by(IngestJob.created_at.desc()))
+            return job.kb_id, job.account_id, job.payer_id
+
+    # Named an editor of Priya's, he writes into it: stored under her account, paid by him.
+    assert (await _add_editor(priya, pitches, "rahul@x.io")).status_code == 200
+    assert await write("pitches") == (pitches, priya.id, rahul.id)
+    assert (await write("Leads"))[0] == leads
+    # He only reads Briefs: the write goes to a personal collection of his own.
+    kb_id, account, _ = await write("Briefs")
+    assert kb_id != briefs and account == rahul.id
+    # Out of Sales, he writes into none of them, even the one he created.
+    r = await priya.c.put(
+        f"/api/organisation/departments/{company['sales']}/members", json={"user_ids": [priya.id]}
+    )
+    assert r.status_code == 200, r.text
+    for base, kb in (("Pitches", pitches), ("Leads", leads)):
+        kb_id, account, _ = await write(base)
+        assert kb_id != kb and account == rahul.id
 
 
 async def test_removed_member_loses_editor_rows(company, kapp):  # noqa: F811

@@ -604,6 +604,27 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     )
 
 
+async def _write_target(db: Any, owner_id: str, base: str) -> Any:
+    """The collection of this name (folded) the owner may change now, first in the order a
+    name is matched (`attachable_bases`): their own personal ones, then group ones they edit,
+    then colleagues' personal ones they are an editor of. Never one only because it is stored
+    under their account (a group collection stays there after they leave its group). None:
+    there is none, and the caller makes a personal one."""
+    from zerolag.accounts.models import User
+    from zerolag.knowledge.plan import attachable_bases
+    from zerolag.orgs.access import wiki_level
+
+    user = await db.get(User, owner_id)
+    if user is None:
+        return None
+    for kb, origin in await attachable_bases(db, owner_id):
+        if _fold(kb.name) != _fold(base):
+            continue
+        if origin == "yours" or await wiki_level(db, user, kb) in ("manage", "edit"):
+            return kb
+    return None
+
+
 async def write_document(
     app: Any, *, owner_id: str, agent_id: str, base: str, title: str, text: str
 ) -> dict:
@@ -630,29 +651,12 @@ async def write_document(
             # turned off stays off: then nothing is written.
             key = f"company_kb:{owner_id}"
             await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-            bases = (
-                await db.scalars(
-                    select(KnowledgeBase)
-                    .where(
-                        KnowledgeBase.account_id == owner_id,
-                        KnowledgeBase.level == "company",
-                    )
-                    .order_by(KnowledgeBase.id)
-                )
-            ).all()
-            kb = next(
-                (
-                    b
-                    for b in bases
-                    if " ".join(b.name.split()).casefold() == " ".join(base.split()).casefold()
-                ),
-                None,
-            )
+            kb = await _write_target(db, owner_id, base)
             if kb is None:
                 kb = KnowledgeBase(id=new_id("kb"), account_id=owner_id, name=base, level="company")
                 db.add(kb)
                 await db.flush()
-            kb_id, kb_name = kb.id, kb.name
+            kb_id, kb_name, stored_under = kb.id, kb.name, kb.account_id
             await db.execute(
                 insert(AgentConnection)
                 .values(agent_id=agent_id, kb_id=kb_id, enabled=True)
@@ -689,13 +693,21 @@ async def write_document(
             if not replaced and len(known) >= MAX_KB_DOCUMENTS:
                 await db.rollback()
                 return {"ok": False, "error": KB_FULL}
+            # Stored under the collection's own account; the owner pays for it.
             job = await ingest.enqueue(
-                db, owner_id, kb_id, source, filename, settings=settings, commit=False
+                db,
+                stored_under,
+                kb_id,
+                source,
+                filename,
+                settings=settings,
+                commit=False,
+                payer_id=owner_id,
             )
             try:
                 await db.commit()
             except BaseException:
-                ingest.remove_job_dirs(settings, owner_id, kb_id, [job.id])
+                ingest.remove_job_dirs(settings, stored_under, kb_id, [job.id])
                 raise
     ingest.kick(app)
     return {"ok": True, "base": kb_name, "title": title, "replaced": replaced, "status": "queued"}
