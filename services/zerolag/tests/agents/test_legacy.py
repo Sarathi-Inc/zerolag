@@ -109,7 +109,9 @@ def runs_db() -> bytes:
         return path.read_bytes()
 
 
-async def legacy_agent(app, fake_target: FakeTarget, db: bytes | None) -> dict:
+async def legacy_agent(
+    app, fake_target: FakeTarget, db: bytes | None, token_tools: list[str] | None = None
+) -> dict:
     """A chat agent deployed as a container before agents moved inside Zerolag: its record
     names the container, which holds its key and token in its environment and its history
     in `runs.db` (`db`; None: no file)."""
@@ -120,7 +122,9 @@ async def legacy_agent(app, fake_target: FakeTarget, db: bytes | None) -> dict:
         rt = AgentRuntime(project_id=pid, owner_id=owner, slug="refund-helper")
         s.add(rt)
         await s.flush()
-        token, row = await issue_token(s, owner, "agent", "Deployed agent", agent_id=rt.id)
+        token, row = await issue_token(
+            s, owner, "agent", "Deployed agent", agent_id=rt.id, tools=token_tools
+        )
         rt.deployed_build_id = build_id
         rt.deployed_container = NAME
         rt.deployed_status = "running"
@@ -136,7 +140,31 @@ async def legacy_agent(app, fake_target: FakeTarget, db: bytes | None) -> dict:
     )  # fmt: skip
     if db is not None:
         fake_target.files[NAME] = {DB_PATH: db}
+        fake_target.volume_files[VOLUME] = {DB_PATH: db}  # the file lives on the volume
     return {"c": c, "owner": owner, "pid": pid, "build_id": build_id, "key": key, "token": token}
+
+
+def image_of(a: dict) -> str:
+    return f"zerolag-agent/refund-helper:{a['build_id']}"
+
+
+def changed(db: bytes, sql: str, *params) -> bytes:
+    """`db` after one statement."""
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "runs.db"
+        path.write_bytes(db)
+        conn = sqlite3.connect(path)
+        conn.execute(sql, params)
+        conn.commit()
+        conn.close()
+        return path.read_bytes()
+
+
+async def native_memory(app, pid: str, memory_id: str) -> NativeMemory:
+    async with app.state.sessionmaker() as s:
+        return await s.scalar(
+            select(NativeMemory).where(NativeMemory.project_id == pid, NativeMemory.id == memory_id)
+        )
 
 
 async def counts(app, pid: str) -> dict[str, int]:
@@ -235,8 +263,9 @@ async def test_legacy_copy_idempotent(app, fake_target):
 
 
 async def test_legacy_missing_container_fails_safely(app, fake_target):
-    """Review Focus 1: the container is gone, its volume left. Its history is never silently
-    dropped: the deploy is refused and the agent stays exactly as it was."""
+    """Review Focus 1: the container is gone, its volume left, and no image of the agent's is
+    left to read the volume through. Its history is never silently dropped: the deploy is
+    refused and the agent stays exactly as it was."""
     a = await legacy_agent(app, fake_target, runs_db())
     c, pid = a["c"], a["pid"]
     del fake_target.containers[NAME]
@@ -344,10 +373,10 @@ async def test_runs_served_before_the_switch_are_copied_too(
     real = legacy.copy_from_container
     copies = 0
 
-    async def copy_then_serve(app_, project_id, container, build_id=None):
+    async def copy_then_serve(app_, project_id, container, build_id=None, **kw):
         nonlocal copies
         copies += 1
-        report = await real(app_, project_id, container, build_id)
+        report = await real(app_, project_id, container, build_id, **kw)
         if copies == 1:  # a run the container answers after the first copy
             with tempfile.TemporaryDirectory() as d:
                 path = Path(d) / "runs.db"
@@ -371,3 +400,320 @@ async def test_runs_served_before_the_switch_are_copied_too(
     assert NAME not in fake_target.containers
     assert (await counts(app, pid))["runs"] == 4
     await c.aclose()
+
+
+# --- fix round 1: the volume, rows changed in place, a move finished at startup -------------
+
+
+async def test_container_gone_history_moves_from_the_volume(app, upstream_mock, fake_target):
+    """The container is gone but its volume and an image of the agent's are there: the
+    history is read from the volume (through a container that is never started)."""
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    c, pid = a["c"], a["pid"]
+    del fake_target.containers[NAME]
+    fake_target.images[image_of(a)] = {}
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["apiKey"] != a["key"]  # its key went with the container
+    await deploy.settle(app, pid)
+    rt = await runtime(app, pid)
+    assert (
+        rt.deployed_status == "running"
+        and rt.deployed_container == AgentScope(pid, "deployed").name()
+    )
+    assert rt.legacy_copied_at is not None
+    assert await counts(app, pid) == {"runs": 3, "conversations": 1, "memories": 3, "feedback": 1}
+    assert fake_target.containers == {} and VOLUME in fake_target.volumes
+    await c.aclose()
+
+
+async def test_undeployed_container_agent_moves_from_its_volume(app, upstream_mock, fake_target):
+    """Undeployed as a container (its container removed), deployed again inside Zerolag:
+    the history on its volume comes along."""
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    c, pid = a["c"], a["pid"]
+    assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
+    assert NAME not in fake_target.containers
+    fake_target.images[image_of(a)] = {}
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200, r.text
+    await deploy.settle(app, pid)
+    assert (await runtime(app, pid)).legacy_copied_at is not None
+    assert await counts(app, pid) == {"runs": 3, "conversations": 1, "memories": 3, "feedback": 1}
+    async with public_client(app) as pub:
+        listed = await pub.get(
+            "/agents/refund-helper/v1/runs?allUsers=true", headers=bearer(r.json()["apiKey"])
+        )
+    assert [x["id"] for x in listed.json()["runs"]] == ["run_b1", "run_a2", "run_a1"]
+    await c.aclose()
+
+
+async def test_an_agent_without_a_volume_deploys_and_is_marked_moved(
+    app, upstream_mock, fake_target
+):
+    """Undeployed before it ever kept history on a volume: nothing to move, nothing to refuse."""
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, None)
+    c, pid = a["c"], a["pid"]
+    assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
+    del fake_target.volumes[VOLUME]
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200, r.text
+    await deploy.settle(app, pid)
+    rt = await runtime(app, pid)
+    assert rt.deployed_status == "running" and rt.legacy_copied_at is not None
+    await c.aclose()
+
+
+async def test_a_native_agent_is_marked_moved_on_its_first_deploy(app, upstream_mock, fake_target):
+    from test_runtime_deploy import deploy_now
+
+    Upstream(upstream_mock)
+    c, owner = await login(app)
+    pid, _ = await ready_project(app, owner)
+    await deploy_now(app, c, pid)
+    assert (await runtime(app, pid)).legacy_copied_at is not None
+    await c.aclose()
+
+
+async def test_rows_changed_in_the_container_update_their_copies(app, fake_target):
+    """Before the switch the container is the source of truth: a fact it closed, feedback it
+    answered, reach the copies on the next copy. Runs stay as first copied."""
+    a = await legacy_agent(app, fake_target, runs_db())
+    pid = a["pid"]
+    await legacy.copy_from_container(app, pid, NAME)
+    db = changed(
+        fake_target.files[NAME][DB_PATH],
+        "UPDATE memories SET status='closed', closed_at=?, updated_at=? WHERE id='mem_a'",
+        T3,
+        T3,
+    )
+    db = changed(db, "UPDATE feedback SET status='applied', status_note='done' WHERE id='fb_1'")
+    db = changed(db, "UPDATE runs SET output='rewritten' WHERE id='run_a1'")
+    fake_target.files[NAME][DB_PATH] = db
+    again = await legacy.copy_from_container(app, pid, NAME)
+    assert again == legacy.CopyReport(runs=0, conversations=0, memories=1, feedback=1)
+    mem = await native_memory(app, pid, "mem_a")
+    assert mem.status == "closed" and mem.closed_at == datetime(2026, 11, 3, 18, tzinfo=UTC)
+    async with app.state.sessionmaker() as s:
+        fb = await s.scalar(select(NativeFeedback).where(NativeFeedback.project_id == pid))
+        run = await s.scalar(
+            select(NativeRun).where(NativeRun.project_id == pid, NativeRun.id == "run_a1")
+        )
+    assert (fb.status, fb.status_note) == ("applied", "done")
+    assert run.output == "Sure, what's your order number?"  # append-only
+    await a["c"].aclose()
+
+
+async def test_after_the_switch_a_copy_only_adds(app, fake_target):
+    """After the switch the native rows are the truth: a later copy never overwrites them."""
+    a = await legacy_agent(app, fake_target, runs_db())
+    pid = a["pid"]
+    await legacy.copy_from_container(app, pid, NAME)
+    fake_target.files[NAME][DB_PATH] = changed(
+        fake_target.files[NAME][DB_PATH], "UPDATE memories SET status='closed' WHERE id='mem_a'"
+    )
+    again = await legacy.copy_from_container(app, pid, NAME, update=False)
+    assert again == legacy.NOTHING
+    assert (await native_memory(app, pid, "mem_a")).status == "active"
+    await a["c"].aclose()
+
+
+async def test_a_malformed_history_file_gives_the_move_sentence(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    db = changed(fake_target.files[NAME][DB_PATH], "ALTER TABLE memories DROP COLUMN text")
+    fake_target.files[NAME][DB_PATH] = db
+    with pytest.raises(legacy.LegacyUnreadable) as e:
+        await legacy.copy_from_container(app, a["pid"], NAME)
+    assert str(e.value) == MOVE_FAILED
+    await a["c"].aclose()
+
+
+async def test_the_old_token_is_revoked_only_once_the_container_stopped(
+    app, upstream_mock, fake_target, monkeypatch
+):
+    """The build's tools changed, so the agent gets a new token; the container's requests in
+    flight keep the old one until it has stopped."""
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db(), token_tools=["calculator"])
+    c, pid = a["c"], a["pid"]
+    [old] = await agent_tokens(app, a["owner"])
+    seen: list[object] = []
+    real_stop = fake_target.stop
+
+    async def stop(name):
+        async with app.state.sessionmaker() as s:
+            seen.append((await s.get(type(old), old.id)).revoked_at)
+        await real_stop(name)
+
+    monkeypatch.setattr(fake_target, "stop", stop)
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200, r.text
+    await deploy.settle(app, pid)
+    assert seen == [None]  # still valid while the container was stopping
+    tokens = {t.id: t for t in await agent_tokens(app, a["owner"])}
+    assert tokens[old.id].revoked_at is not None
+    assert (await runtime(app, pid)).agent_token_id != old.id
+    await c.aclose()
+
+
+async def _switch_with_a_failed_last_copy(app, upstream_mock, fake_target, monkeypatch) -> dict:
+    """A move whose copy after the switch fails: the agent serves inside Zerolag, its old
+    container is left stopped and `legacy_copied_at` stays empty. Runs it answered in the
+    window (`run_late`) are only in its file."""
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    real = legacy.copy_from_container
+
+    async def first_only(app_, project_id, container, build_id=None, **kw):
+        if kw.get("update") is False:
+            raise legacy.LegacyUnreadable
+        report = await real(app_, project_id, container, build_id, **kw)
+        fake_target.files[NAME][DB_PATH] = changed(
+            fake_target.files[NAME][DB_PATH],
+            "INSERT INTO runs VALUES (4,'run_late',?,'succeeded','\"late\"','ok','m',"
+            "1,1,1,NULL,NULL,'carol','[]')",
+            T3,
+        )
+        return report
+
+    monkeypatch.setattr(legacy, "copy_from_container", first_only)
+    r = await a["c"].post(f"/api/projects/{a['pid']}/deploy", json={})
+    assert r.status_code == 200, r.text
+    await deploy.settle(app, a["pid"])
+    monkeypatch.setattr(legacy, "copy_from_container", real)
+    rt = await runtime(app, a["pid"])
+    assert rt.deployed_container == AgentScope(a["pid"], "deployed").name()
+    assert rt.legacy_copied_at is None
+    assert NAME in fake_target.containers and fake_target.containers[NAME].status == "exited"
+    assert (await counts(app, a["pid"]))["runs"] == 3
+    return a
+
+
+async def test_startup_finishes_a_move_whose_last_copy_failed(
+    app, upstream_mock, fake_target, monkeypatch
+):
+    a = await _switch_with_a_failed_last_copy(app, upstream_mock, fake_target, monkeypatch)
+    await deploy.startup(app)
+    rt = await runtime(app, a["pid"])
+    assert rt.legacy_copied_at is not None
+    assert (await counts(app, a["pid"]))["runs"] == 4  # the window's run arrived
+    async with app.state.sessionmaker() as s:
+        late = await s.scalar(
+            select(NativeRun).where(NativeRun.project_id == a["pid"], NativeRun.id == "run_late")
+        )
+    assert late.runtime_version == "container" and late.build_id is None  # its build unknown
+    assert NAME not in fake_target.containers  # swept once copied; the volume stays
+    assert VOLUME in fake_target.volumes
+    await a["c"].aclose()
+
+
+async def test_startup_keeps_the_container_while_the_move_cant_finish(
+    app, upstream_mock, fake_target, monkeypatch
+):
+    a = await _switch_with_a_failed_last_copy(app, upstream_mock, fake_target, monkeypatch)
+    fake_target.files[NAME][DB_PATH] = b"not sqlite"
+    await deploy.startup(app)
+    assert (await runtime(app, a["pid"])).legacy_copied_at is None
+    assert NAME in fake_target.containers  # never swept while its history is owed
+    await a["c"].aclose()
+
+
+async def test_startup_finishes_a_move_from_the_volume_once_the_container_is_gone(
+    app, upstream_mock, fake_target, monkeypatch
+):
+    a = await _switch_with_a_failed_last_copy(app, upstream_mock, fake_target, monkeypatch)
+    fake_target.volume_files[VOLUME] = {DB_PATH: fake_target.files[NAME][DB_PATH]}
+    del fake_target.containers[NAME]
+    fake_target.images[image_of(a)] = {}
+    await deploy.startup(app)
+    assert (await runtime(app, a["pid"])).legacy_copied_at is not None
+    assert (await counts(app, a["pid"]))["runs"] == 4
+    await a["c"].aclose()
+
+
+async def test_fake_target_reads_only_deployed_volumes(fake_target: FakeTarget):
+    from zerolag.runtime.target import ImageMissing, VolumeFileMissing
+
+    labels = {"zerolag.owner": "u", "zerolag.project": "p"}
+    await fake_target.run(
+        "zl-deployed-x", "img", {}, labels, "deployed", {"zl-data-x": "/agent/data"}
+    )
+    fake_target.images["zerolag-agent/x:b"] = {}
+    fake_target.volume_files["zl-data-x"] = {DB_PATH: b"data"}
+    assert await fake_target.read_volume_file("zl-data-x", DB_PATH, "zerolag-agent/x:b") == b"data"
+    assert await fake_target.read_volume_file("zl-data-y", DB_PATH, "zerolag-agent/x:b") is None
+    with pytest.raises(ImageMissing):
+        await fake_target.read_volume_file("zl-data-x", DB_PATH, "zerolag-agent/x:gone")
+    with pytest.raises(VolumeFileMissing):
+        await fake_target.read_volume_file("zl-data-x", "/agent/data/none", "zerolag-agent/x:b")
+    with pytest.raises(ValueError):
+        await fake_target.read_volume_file("zl-pdata-x", DB_PATH, "zerolag-agent/x:b")
+
+
+async def test_local_docker_reads_a_volume_through_a_container_it_never_starts():
+    import io
+    import tarfile
+
+    import docker.errors
+    from test_runtime_target import StubClient, StubContainer, StubVolume, local
+
+    from zerolag.runtime.target import ImageMissing, VolumeFileMissing
+
+    def archive(content: bytes) -> list[bytes]:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            info = tarfile.TarInfo("runs.db")
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+        return [buf.getvalue()]
+
+    client = StubClient()
+    ours = {"zerolag.managed": "true", "zerolag.owner": "u", "zerolag.project": "p"}
+    client.volumes.items["zl-data-a"] = StubVolume(
+        "zl-data-a", {**ours, "zerolag.role": "deployed"}
+    )
+    client.volumes.items["zl-data-b"] = StubVolume("zl-data-b", {"other": "x"})  # not ours
+    made: list[tuple[str, dict]] = []
+    started: list[str] = []
+
+    def create(image, **kw):
+        if image == "zerolag-agent/a:gone":
+            raise docker.errors.ImageNotFound("no image")
+        made.append((image, kw))
+        c = StubContainer(kw["name"], kw["labels"], status="created")
+        files = {DB_PATH: b"history"} if kw["volumes"].get("zl-data-a") else {}
+        c.get_archive = lambda path: (
+            (archive(files[path]), {})
+            if path in files
+            else (_ for _ in ()).throw(docker.errors.NotFound("no file"))
+        )
+        c.start = lambda: started.append(kw["name"])
+        c.remove = lambda **_: (
+            client.containers.items.remove(c) if c in client.containers.items else None
+        )
+        client.containers.items.append(c)
+        return c
+
+    client.containers.create = create
+    target = local(client)
+    assert await target.read_volume_file("zl-data-a", DB_PATH, "zerolag-agent/a:b") == b"history"
+    [(image, kw)] = made
+    assert image == "zerolag-agent/a:b"
+    assert kw["volumes"] == {"zl-data-a": {"bind": "/agent/data", "mode": "ro"}}
+    assert kw["network_disabled"] is True
+    assert kw["labels"] == {**ours, "zerolag.role": "deployed"}
+    assert kw["name"].startswith("zl-move_zl-data-a_")
+    assert started == [] and client.containers.items == []  # never started, removed
+    assert await target.read_volume_file("zl-data-b", DB_PATH, "zerolag-agent/a:b") is None
+    assert await target.read_volume_file("zl-data-c", DB_PATH, "zerolag-agent/a:b") is None
+    assert len(made) == 1  # neither of those made a container
+    with pytest.raises(ImageMissing):
+        await target.read_volume_file("zl-data-a", DB_PATH, "zerolag-agent/a:gone")
+    with pytest.raises(VolumeFileMissing):
+        await target.read_volume_file("zl-data-a", "/agent/data/none", "zerolag-agent/a:b")
+    assert client.containers.items == []
+    with pytest.raises(ValueError):
+        await target.read_volume_file("zl-pdata-a", DB_PATH, "zerolag-agent/a:b")

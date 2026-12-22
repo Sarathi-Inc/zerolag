@@ -115,12 +115,17 @@ def upgrade() -> None:
     op.create_index("ix_native_feedback_project_id", "native_feedback", ["project_id"])
 
     op.add_column("agent_runtimes", sa.Column("agent_token_sealed", sa.Text(), nullable=True))
+    op.add_column(
+        "agent_runtimes",
+        sa.Column("legacy_copied_at", sa.DateTime(timezone=True), nullable=True),
+    )
     op.add_column("case_runs", sa.Column("runtime_version", sa.String(), nullable=True))
     op.execute("DELETE FROM build_files WHERE path LIKE '.standalone/%'")
 
 
 def downgrade() -> None:
     op.drop_column("case_runs", "runtime_version")
+    op.drop_column("agent_runtimes", "legacy_copied_at")
     op.drop_column("agent_runtimes", "agent_token_sealed")
     for table in ("native_feedback", "native_memories", "native_conversations", "native_runs"):
         op.drop_table(table)

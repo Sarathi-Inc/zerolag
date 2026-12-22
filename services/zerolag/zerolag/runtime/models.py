@@ -45,6 +45,9 @@ class AgentRuntime(Base):
     agent_key_sealed: Mapped[str | None] = mapped_column(String, default=None)
     # The agent's own token for the native runtime, sealed; None until it is deployed there.
     agent_token_sealed: Mapped[str | None] = mapped_column(Text, default=None)
+    # When the agent's history from its container days was fully copied inside Zerolag (or
+    # it never had a container); None while a move is still owed (deploy, startup retry).
+    legacy_copied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     agent_token_id: Mapped[str | None] = mapped_column(
         ForeignKey("model_tokens.id", ondelete="SET NULL"), default=None
     )

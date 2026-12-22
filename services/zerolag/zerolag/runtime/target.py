@@ -11,6 +11,7 @@ import io
 import itertools
 import os
 import re
+import secrets
 import tarfile
 import tempfile
 from collections.abc import Callable, Mapping
@@ -78,6 +79,9 @@ Volumes = Mapping[str, str]  # volume name -> absolute path in the container
 # `read_file` reads at most this much of one file (a container agent's run history).
 READ_FILE_MAX_BYTES = 512 * 1024 * 1024
 FILE_TOO_LARGE_MESSAGE = "That file in the agent's container is too large to read."
+# `read_volume_file` mounts the volume in a container it creates (never starts) and removes:
+# `zl-move_<volume>_<hex>`, a name no agent's container can have (slugs have no `_`).
+MOVE_PREFIX = "zl-move_"
 
 
 class RuntimeUnavailable(Exception):
@@ -98,6 +102,13 @@ class ImageMissing(RunFailed):
 
     def __init__(self, image: str) -> None:
         super().__init__(f"The agent image {image} is missing. Build the agent again.")
+
+
+class VolumeFileMissing(RunFailed):
+    """The volume exists, but the file isn't on it."""
+
+    def __init__(self, volume: str, path: str) -> None:
+        super().__init__(f"{path} isn't on the volume {volume}.")
 
 
 class NameConflict(RunFailed):
@@ -155,6 +166,11 @@ def _volumes(volumes: Volumes | None, role: str) -> dict[str, str]:
         if not path.startswith("/"):
             raise ValueError(f"volumes mount at absolute paths: {path!r}")
     return out
+
+
+def _check_deployed_volume(name: str) -> None:
+    if not name.startswith(VOLUME_PREFIX) or len(name) == len(VOLUME_PREFIX):
+        raise ValueError(f"only {VOLUME_PREFIX!r} volumes are read: {name!r}")
 
 
 def _check_preview_volume(name: str) -> None:
@@ -230,6 +246,14 @@ class DeployTarget(Protocol):
         None when the container or the file doesn't exist; `RunFailed` past 512 MB."""
         ...
 
+    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+        """One file from a deployed agent's data volume (`zl-data-*`, Zerolag's and labelled
+        `deployed`), read through a container made from `image` that is created with the
+        volume mounted read-only, never started, and removed. None when there is no such
+        volume; `ImageMissing` without the image, `VolumeFileMissing` without the file,
+        `RunFailed` past 512 MB."""
+        ...
+
     async def remove_image(self, tag: str) -> None:
         """Delete one of Zerolag's agent images (`zerolag-agent/<ref>:<build id>`, labelled
         as Zerolag's). Missing is fine; any other tag raises ValueError and nothing is
@@ -276,6 +300,9 @@ class Unavailable:
         raise RuntimeUnavailable
 
     async def read_file(self, name: str, path: str) -> bytes | None:
+        raise RuntimeUnavailable
+
+    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
         raise RuntimeUnavailable
 
     async def remove_image(self, tag: str) -> None:
@@ -451,27 +478,40 @@ class LocalDocker:
         c = self._get(client, name)
         if c is None:
             return None
+        return _archived_file(c, path)
+
+    def _read_volume_file(self, client: Any, volume: str, path: str, image: str) -> bytes | None:
+        _check_deployed_volume(volume)
         try:
-            stream, _stat = c.get_archive(path)
+            found = client.volumes.get(volume)
         except docker.errors.NotFound:
             return None
-        # The daemon answers with a tar of the one file: spooled to disk past 8 MB, capped.
-        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as buf:
-            total = 0
-            for chunk in stream:
-                total += len(chunk)
-                if total > READ_FILE_MAX_BYTES + 1024 * 1024:  # the tar headers' slack
-                    raise RunFailed(FILE_TOO_LARGE_MESSAGE)
-                buf.write(chunk)
-            buf.seek(0)
-            with tarfile.open(fileobj=buf, mode="r:") as tar:
-                member = next((m for m in tar if m.isfile()), None)
-                if member is None:
-                    return None
-                if member.size > READ_FILE_MAX_BYTES:
-                    raise RunFailed(FILE_TOO_LARGE_MESSAGE)
-                f = tar.extractfile(member)
-                return f.read() if f is not None else None
+        have = (found.attrs or {}).get("Labels") or {}
+        if (
+            have.get(MANAGED) != "true"
+            or have.get(ROLE, "deployed") != "deployed"
+            or any(not have.get(k) for k in REQUIRED_LABELS)
+        ):
+            return None  # never a volume Zerolag didn't make for a deployed agent
+        labels = {MANAGED: "true", **{k: have[k] for k in REQUIRED_LABELS}, ROLE: "deployed"}
+        name = f"{MOVE_PREFIX}{volume}_{secrets.token_hex(4)}"
+        try:
+            c = client.containers.create(
+                image,
+                name=name,
+                labels=labels,
+                network_disabled=True,
+                volumes={volume: {"bind": AGENT_DATA, "mode": "ro"}},
+            )
+        except docker.errors.ImageNotFound as e:
+            raise ImageMissing(image) from e
+        try:
+            data = _archived_file(c, path)
+        finally:
+            _ignore_missing(c.remove, force=True)
+        if data is None:
+            raise VolumeFileMissing(volume, path)
+        return data
 
     @staticmethod
     def _remove_volume(client: Any, name: str) -> None:
@@ -540,9 +580,38 @@ class LocalDocker:
     async def read_file(self, name: str, path: str) -> bytes | None:
         return await self._call(self._read_file, name, path)
 
+    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+        _check_deployed_volume(volume)  # before touching the daemon
+        return await self._call(self._read_volume_file, volume, path, image)
+
     async def remove_image(self, tag: str) -> None:
         _check_agent_image(tag)  # before touching the daemon
         await self._call(self._remove_image, tag)
+
+
+def _archived_file(c: Any, path: str) -> bytes | None:
+    """One file out of a container (running or not), through `get_archive`; None if it isn't
+    there. The daemon answers with a tar of the one file: spooled to disk past 8 MB, capped."""
+    try:
+        stream, _stat = c.get_archive(path)
+    except docker.errors.NotFound:
+        return None
+    with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as buf:
+        total = 0
+        for chunk in stream:
+            total += len(chunk)
+            if total > READ_FILE_MAX_BYTES + 1024 * 1024:  # the tar headers' slack
+                raise RunFailed(FILE_TOO_LARGE_MESSAGE)
+            buf.write(chunk)
+        buf.seek(0)
+        with tarfile.open(fileobj=buf, mode="r:") as tar:
+            member = next((m for m in tar if m.isfile()), None)
+            if member is None:
+                return None
+            if member.size > READ_FILE_MAX_BYTES:
+                raise RunFailed(FILE_TOO_LARGE_MESSAGE)
+            f = tar.extractfile(member)
+            return f.read() if f is not None else None
 
 
 def _ignore_missing(fn: Callable[..., Any], **kw: Any) -> None:
@@ -594,6 +663,8 @@ class FakeTarget:
     volumes_removed: list[str] = field(default_factory=list)
     # container name -> {absolute path: content}: what `read_file` finds in it
     files: dict[str, dict[str, bytes]] = field(default_factory=dict)
+    # volume name -> {absolute path in the container: content}: what `read_volume_file` finds
+    volume_files: dict[str, dict[str, bytes]] = field(default_factory=dict)
     _ids: Any = field(default_factory=lambda: itertools.count(1))
 
     async def build(self, tag: str, files: dict[str, str]) -> str:
@@ -659,6 +730,18 @@ class FakeTarget:
         if name not in self.containers:
             return None
         return self.files.get(name, {}).get(path)
+
+    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+        _check_deployed_volume(volume)
+        labels = self.volumes.get(volume)
+        if labels is None or labels.get(ROLE, "deployed") != "deployed":
+            return None
+        if image not in self.images:
+            raise ImageMissing(image)
+        data = self.volume_files.get(volume, {}).get(path)
+        if data is None:
+            raise VolumeFileMissing(volume, path)
+        return data
 
     async def remove_image(self, tag: str) -> None:
         _check_agent_image(tag)

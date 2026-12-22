@@ -1,14 +1,20 @@
 """Moving a container agent inside Zerolag: the run history, conversations, memories and
-feedback a chat or io agent kept in its container's SQLite file (`/agent/data/runs.db`, the
-skeleton's `runs`, `conversations`, `memories` and `feedback` tables) are copied into the
-project's deployed scope, ids and timestamps kept. Copied runs are marked `runtime_version`
-`"container"` and carry the build the container served.
+feedback a chat or io agent kept in its SQLite file (`/agent/data/runs.db` on its
+`zl-data-<slug>` volume, the skeleton's `runs`, `conversations`, `memories` and `feedback`
+tables) are copied into the project's deployed scope, ids and timestamps kept. Copied runs are
+marked `runtime_version` `"container"` and carry the build the container served.
 
-The copy is idempotent: a row already in the deployed scope is skipped, so a copy can be
-repeated (the deploy copies once more after the container stops, for runs made meanwhile).
-When the file can't be read (the container is gone, Docker isn't reachable, the file is
-missing, too large or not SQLite), `LegacyUnreadable` is raised and nothing is half-moved
-that a retry wouldn't finish.
+The file is read from the agent's container (`copy_from_container`, running or stopped) or,
+when the container is gone, straight from its volume (`copy_from_volume`, through a
+container that is created from one of the agent's images, never started, and removed).
+
+Every copy can be repeated. Runs are append-only: one already there is skipped. Before the
+switch the container is the source of truth, so conversations, memories and feedback it
+changed in place (a fact closed, feedback answered) overwrite the copies (`update=True`);
+after the switch the native rows are, and a copy only adds what is missing (`update=False`).
+When the history can't be read (the container and volume gone, Docker unreachable, the file
+too large or not the skeleton's), `LegacyUnreadable` is raised and nothing is half-moved that
+a retry wouldn't finish.
 """
 
 import asyncio
@@ -21,21 +27,34 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
 from zerolag.agents.models import NativeConversation, NativeFeedback, NativeMemory, NativeRun
+from zerolag.generate.models import Build
+from zerolag.runtime import images
 from zerolag.runtime.models import AgentRuntime
-from zerolag.runtime.target import RuntimeUnavailable
+from zerolag.runtime.target import (
+    AGENT_DATA,
+    ImageMissing,
+    RuntimeUnavailable,
+    VolumeFileMissing,
+    volume_name,
+)
 
 log = logging.getLogger(__name__)
 
-LEGACY_DB = "/agent/data/runs.db"
+LEGACY_DB = f"{AGENT_DATA}/runs.db"
 CONTAINER_VERSION = "container"
 MOVE_FAILED_MESSAGE = "This agent's history couldn't be moved yet. Try again later."
 BATCH = 500  # rows per INSERT (well under Postgres' parameter limit)
+IMAGE_TRIES = 20  # the agent's images tried, newest builds first, to read its volume
+# A `build_id` saying the container's build isn't known (a startup retry after the switch):
+# its runs are copied with no build, never the record's (by then the native one).
+UNKNOWN_BUILD = ""
 _RUN_STATUSES = ("succeeded", "failed")
+_SCOPE = ("project_id", "env", "session", "id")
 
 
 class LegacyUnreadable(RuntimeUnavailable):
@@ -47,7 +66,7 @@ class LegacyUnreadable(RuntimeUnavailable):
 
 @dataclass(frozen=True)
 class CopyReport:
-    """Rows copied (rows already there are not counted)."""
+    """Rows added, or (with `update`) changed; rows already the same are not counted."""
 
     runs: int
     conversations: int
@@ -55,11 +74,20 @@ class CopyReport:
     feedback: int
 
 
+NOTHING = CopyReport(0, 0, 0, 0)
+
+
 async def copy_from_container(
-    app: Any, project_id: str, container: str, build_id: str | None = None
+    app: Any,
+    project_id: str,
+    container: str,
+    build_id: str | None = None,
+    *,
+    update: bool = True,
 ) -> CopyReport:
     """Copy `container`'s history into `project_id`'s deployed scope. `build_id` is the build
-    the container served (default: the record's `deployed_build_id`)."""
+    the container served (default: the record's `deployed_build_id`); `update` (before the
+    switch) lets the container's changed rows overwrite their copies."""
     try:
         data = await app.state.target.read_file(container, LEGACY_DB)
     except Exception as e:  # Docker unreachable, the file too large, a daemon error
@@ -68,35 +96,99 @@ async def copy_from_container(
     if data is None:
         log.warning("%s or its history file is missing", container)
         raise LegacyUnreadable
+    return await _import(app, project_id, data, build_id, update, container)
+
+
+async def copy_from_volume(
+    app: Any, project_id: str, slug: str, build_id: str | None = None, *, update: bool = True
+) -> CopyReport | None:
+    """Copy the history on the agent's `zl-data-<slug>` volume (its container is gone). None
+    when there is no such volume of Zerolag's: there is nothing to move. A volume without the
+    file holds no history (`NOTHING`). The volume is read through one of the agent's own
+    images that is still there; with none, `LegacyUnreadable`."""
+    volume = volume_name(slug)
+    # The target looks for the volume before it needs the image: no volume is None, whichever
+    # image is tried.
+    for tag in await _image_tags(app, project_id, slug, build_id):
+        try:
+            data = await app.state.target.read_volume_file(volume, LEGACY_DB, tag)
+        except ImageMissing:
+            continue
+        except VolumeFileMissing:
+            return NOTHING
+        except Exception as e:  # Docker unreachable, the file too large, a daemon error
+            log.warning("could not read %s: %r", volume, e)
+            raise LegacyUnreadable from e
+        if data is None:
+            return None
+        return await _import(app, project_id, data, build_id, update, volume)
+    log.warning("no image of the agent's is left to read %s through", volume)
+    raise LegacyUnreadable
+
+
+async def has_deployed_rows(app: Any, project_id: str) -> bool:
+    """Whether the deployed scope holds any of the agent's data yet."""
+    async with app.state.sessionmaker() as s:
+        clauses = [
+            exists().where(m.project_id == project_id, m.env == "deployed", m.session == "")
+            for m in (NativeRun, NativeConversation, NativeMemory, NativeFeedback)
+        ]
+        return bool(await s.scalar(select(or_(*clauses))))
+
+
+async def _image_tags(app: Any, project_id: str, slug: str, build_id: str | None) -> list[str]:
+    """The agent's images to try: the given build's, then its newest ready builds'."""
+    async with app.state.sessionmaker() as s:
+        if build_id is None:
+            build_id = await s.scalar(
+                select(AgentRuntime.deployed_build_id).where(AgentRuntime.project_id == project_id)
+            )
+        recent = list(
+            await s.scalars(
+                select(Build.id)
+                .where(Build.project_id == project_id, Build.status == "ready")
+                .order_by(Build.created_at.desc())
+                .limit(IMAGE_TRIES)
+            )
+        )
+    ids = ([build_id] if build_id else []) + recent
+    return [images.image_tag(slug, b) for b in dict.fromkeys(ids)][:IMAGE_TRIES]
+
+
+async def _import(
+    app: Any, project_id: str, data: bytes, build_id: str | None, update: bool, source: str
+) -> CopyReport:
     try:
         tables = await asyncio.to_thread(_read_sqlite, data)
     except (sqlite3.Error, ValueError, TypeError) as e:
-        log.warning("%s's history file can't be read: %r", container, e)
+        log.warning("%s's history file can't be read: %r", source, e)
         raise LegacyUnreadable from e
     scope = {"project_id": project_id, "env": "deployed", "session": ""}
     try:
         async with app.state.sessionmaker() as s:
-            if build_id is None:
+            if build_id == UNKNOWN_BUILD:
+                build_id = None
+            elif build_id is None:
                 build_id = await s.scalar(
                     select(AgentRuntime.deployed_build_id).where(
                         AgentRuntime.project_id == project_id
                     )
                 )
             report = CopyReport(
-                runs=await _copy(s, NativeRun, scope, _runs(tables["runs"], scope, build_id)),
+                runs=await _copy(s, NativeRun, _runs(tables["runs"], scope, build_id), False),
                 conversations=await _copy(
-                    s, NativeConversation, scope, _conversations(tables["conversations"], scope)
+                    s, NativeConversation, _conversations(tables["conversations"], scope), update
                 ),
-                memories=await _copy(s, NativeMemory, scope, _memories(tables["memories"], scope)),
+                memories=await _copy(s, NativeMemory, _memories(tables["memories"], scope), update),
                 feedback=await _copy(
-                    s, NativeFeedback, scope, _feedback(tables["feedback"], scope)
+                    s, NativeFeedback, _feedback(tables["feedback"], scope), update
                 ),
             )
             await s.commit()
-    except (DBAPIError, ValueError, TypeError) as e:  # a row Postgres won't take
-        log.warning("could not copy %s's history: %r", container, e)
+    except (DBAPIError, KeyError, ValueError, TypeError) as e:  # not the skeleton's rows
+        log.warning("could not copy %s's history: %r", source, e)
         raise LegacyUnreadable from e
-    log.info("copied %s's history into %s: %s", container, project_id, report)
+    log.info("copied %s's history into %s: %s", source, project_id, report)
     return report
 
 
@@ -225,26 +317,27 @@ def _feedback(rows: list[dict], scope: dict) -> list[dict[str, Any]]:
 # --- writing into the deployed scope --------------------------------------------------------
 
 
-async def _copy(s: Any, model: Any, scope: dict, rows: list[dict[str, Any]]) -> int:
-    """Insert the rows whose id the scope doesn't hold yet, in order; any other clash (the
-    same user's feedback on a run made meanwhile) is skipped too. Returns the rows added."""
+async def _copy(s: Any, model: Any, rows: list[dict[str, Any]], update: bool) -> int:
+    """Insert the rows, in order. A row already there is skipped, or with `update` overwritten
+    where it differs (a run, append-only, never is); any other clash (the same user's
+    feedback on a run, made meanwhile) is skipped. Returns the rows added or changed."""
     if not rows:
         return 0
-    have = set(
-        await s.scalars(
-            select(model.id).where(
-                model.project_id == scope["project_id"],
-                model.env == scope["env"],
-                model.session == scope["session"],
+    touched = 0
+    for start in range(0, len(rows), BATCH):
+        batch = rows[start : start + BATCH]
+        stmt = insert(model).values(batch)
+        if update:
+            changing = [c for c in batch[0] if c not in _SCOPE]
+            stmt = stmt.on_conflict_do_update(
+                index_elements=list(_SCOPE),
+                set_={c: stmt.excluded[c] for c in changing},
+                where=or_(
+                    *(getattr(model, c).is_distinct_from(stmt.excluded[c]) for c in changing)
+                ),
             )
-        )
-    )
-    fresh = [r for r in rows if r["id"] not in have]
-    added = 0
-    for start in range(0, len(fresh), BATCH):
-        batch = fresh[start : start + BATCH]
-        result = await s.execute(
-            insert(model).values(batch).on_conflict_do_nothing().returning(model.id)
-        )
-        added += len(result.all())
-    return added
+        else:
+            stmt = stmt.on_conflict_do_nothing()
+        result = await s.execute(stmt.returning(model.id))
+        touched += len(result.all())
+    return touched

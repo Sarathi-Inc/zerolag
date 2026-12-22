@@ -111,6 +111,9 @@ class NativeAwareTarget:
             return None  # no container, no files: its data is in Postgres
         return await self.inner.read_file(name, path)
 
+    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+        return await self.inner.read_volume_file(volume, path, image)
+
     async def remove_image(self, tag: str) -> None:
         if not is_native(tag):
             await self.inner.remove_image(tag)

@@ -293,6 +293,10 @@ class _Plan:
     # when it was a chat or io agent, the build it served (its history is copied first).
     old_container: str | None = None
     legacy_build_id: str | None = None
+    # Its history is fully inside Zerolag once this deploy is live (copied from the volume
+    # already, or there was none to move): `legacy_copied_at` is set with the switch.
+    # False while a container copy is still owed (`_retire` sets it).
+    moved: bool = True
 
 
 def _sealed(key: str, settings: Any) -> str | None:
@@ -381,6 +385,8 @@ async def _prepare(
             else None
         )
         moves_history = previous_build is not None and await _native(s, previous_build)
+        copied = current is not None and current.legacy_copied_at is not None
+        known_slug = current.slug if current else None
         s.expunge(project)
     old_container = legacy_build_id = None
     if native:
@@ -388,11 +394,13 @@ async def _prepare(
         name = AgentScope(project_id, "deployed").name()
         if previous and not is_native(previous):
             old_container = previous
-            legacy_build_id = previous_build.id if moves_history and previous_build else None
         # The keys are read back from the agent running now (sealed, or a container's env).
         found = await target.env(old_container or name)  # no Docker: refused here
-        if legacy_build_id is not None and found is None:
-            raise legacy.LegacyUnreadable  # its history would be left behind
+        if moves_history and not copied and known_slug and previous_build is not None:
+            if old_container and found is not None:
+                legacy_build_id = previous_build.id  # copied from the container, live
+            else:
+                await _move_from_volume(app, project_id, known_slug, previous_build.id, previous)
         old = found or {}
         slug = await _assign_slug(app, project)
     else:
@@ -440,6 +448,7 @@ async def _prepare(
             native=native,
             old_container=old_container,
             legacy_build_id=legacy_build_id,
+            moved=legacy_build_id is None,
         )
         runtime.deployed_status = "deploying"
         # Stored now: the key is shown in this answer, before the agent has started. Sealed
@@ -449,6 +458,17 @@ async def _prepare(
         runtime.last_error = None
         await s.commit()
     return plan
+
+
+async def _move_from_volume(
+    app: FastAPI, project_id: str, slug: str, build_id: str, previous: str | None
+) -> None:
+    """The agent's container is gone (undeployed, or lost) but its history may still be on
+    its volume: copy it now, before anything changes (a failure refuses the deploy). Before
+    the agent was ever served inside Zerolag the volume is the source of truth; after (its
+    native rows exist), only what is missing is added."""
+    before_switch = not is_native(previous) and not await legacy.has_deployed_rows(app, project_id)
+    await legacy.copy_from_volume(app, project_id, slug, build_id, update=before_switch)
 
 
 async def _native(s: Any, build: Build) -> bool:
@@ -552,14 +572,18 @@ async def _finish_native(app: FastAPI, plan: _Plan) -> None:
             await legacy.copy_from_container(
                 app, plan.project_id, plan.old_container, plan.legacy_build_id
             )
+        retired_token: str | None = None
         async with app.state.sessionmaker() as s:
             plaintext, token, _issued = await _agent_token(s, plan)
             runtime = await s.get(AgentRuntime, plan.runtime_id)
             assert runtime is not None
             if plan.token_id and plan.token_id != token.id:  # replaced: the old one is dead
-                old_token = await s.get(ModelToken, plan.token_id)
-                if old_token is not None and old_token.revoked_at is None:
-                    old_token.revoked_at = _now()
+                if plan.old_container:
+                    retired_token = plan.token_id  # once its container has stopped
+                else:
+                    await _revoke(s, plan.token_id)
+            if plan.moved and runtime.legacy_copied_at is None:
+                runtime.legacy_copied_at = _now()
             runtime.deployed_build_id = plan.build_id
             runtime.deployed_container = plan.name
             runtime.deployed_status = "running"
@@ -576,22 +600,58 @@ async def _finish_native(app: FastAPI, plan: _Plan) -> None:
         await _shielded(_failed(app, plan, None, e))
         raise
     if plan.old_container:
-        await _retire(app, plan)
+        await _retire(app, plan, retired_token)
 
 
-async def _retire(app: FastAPI, plan: _Plan) -> None:
-    """Stop the container a native deploy replaced, copy once more (the runs it served
-    between the first copy and the switch), then remove it; its volume stays. If any of that
-    fails the container is left (stopped) and the next startup removes it."""
+async def _revoke(s: Any, token_id: str) -> None:
+    token = await s.get(ModelToken, token_id)
+    if token is not None and token.revoked_at is None:
+        token.revoked_at = _now()
+
+
+async def _retire(app: FastAPI, plan: _Plan, retired_token: str | None) -> None:
+    """Stop the container a native deploy replaced, then revoke the token it alone used (its
+    requests in flight keep their model access until it stops), copy once more (the runs it
+    served between the first copy and the switch; only what is missing), mark the history
+    moved and remove the container; its volume stays. If the stop or the copy fails, the
+    container is left and `legacy_copied_at` stays empty: the next startup copies again
+    before any orphan sweep."""
     old = plan.old_container
     assert old is not None
+    stopped = True
     try:
         await app.state.target.stop(old)
-        if plan.legacy_build_id:
-            await legacy.copy_from_container(app, plan.project_id, old, plan.legacy_build_id)
-        await app.state.target.remove(old)
     except Exception as e:  # noqa: BLE001 - the deploy is live; only the clean-up waits
+        stopped = False
+        log.warning("could not stop %s after moving it inside Zerolag: %r", old, e)
+    if retired_token is not None:
+        with contextlib.suppress(Exception):
+            async with app.state.sessionmaker() as s:
+                await _revoke(s, retired_token)
+                await s.commit()
+    if not stopped:
+        return
+    if plan.legacy_build_id:
+        try:
+            await legacy.copy_from_container(
+                app, plan.project_id, old, plan.legacy_build_id, update=False
+            )
+            await _mark_moved(app, plan.project_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not copy %s's last runs; startup tries again: %r", old, e)
+            return
+    try:
+        await app.state.target.remove(old)
+    except Exception as e:  # noqa: BLE001
         log.warning("could not remove %s after moving it inside Zerolag: %r", old, e)
+
+
+async def _mark_moved(app: FastAPI, project_id: str) -> None:
+    async with app.state.sessionmaker() as s:
+        runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
+        if runtime is not None and runtime.legacy_copied_at is None:
+            runtime.legacy_copied_at = _now()
+        await s.commit()
 
 
 async def _record_live(s: Any, plan: _Plan) -> None:
@@ -799,18 +859,48 @@ async def settle(app: FastAPI, project_id: str) -> None:
             await asyncio.shield(task)
 
 
+async def _resume_move(app: FastAPI, project_id: str, slug: str) -> bool:
+    """Copy what a native agent's old container (or, once it is gone, its volume) still holds
+    that isn't inside Zerolag yet; only missing rows are added (the switch is behind us).
+    Whether the history is now fully moved."""
+    old = container_name("deployed", slug)
+    try:
+        if await app.state.target.status(old) != "missing":
+            await app.state.target.stop(old)
+            await legacy.copy_from_container(
+                app, project_id, old, legacy.UNKNOWN_BUILD, update=False
+            )
+        else:
+            await legacy.copy_from_volume(app, project_id, slug, legacy.UNKNOWN_BUILD, update=False)
+    except Exception as e:  # noqa: BLE001 - retried at the next startup
+        log.warning("could not finish moving %s inside Zerolag: %r", project_id, e)
+        return False
+    return True
+
+
 async def startup(app: FastAPI) -> None:
     """Deployed containers keep running across restarts (`unless-stopped`). A record that
     says running whose container is gone or exited becomes failed; a deploy cut short by the
     restart is settled by what its container is doing now. A native agent has no container:
     its record is never failed for that, and a redeploy cut short leaves it running as it
-    was. Then, and only once the records were read, deployed containers no record knows of
-    (left by a wiped database, or replaced by a native deploy) go."""
+    was. A native agent whose container days' history isn't fully copied yet (the deploy's
+    last copy failed) is copied again, and its old container is kept until that works. Then,
+    and only once the records were read, deployed containers no record knows of (left by a
+    wiped database, or replaced by a native deploy) go."""
     try:
         keep: set[str] = set()
         async with app.state.sessionmaker() as s:
             rows = list(await s.scalars(select(AgentRuntime)))
             for runtime in rows:
+                if (
+                    is_native(runtime.deployed_container)
+                    and runtime.slug
+                    and runtime.legacy_copied_at is None
+                ):
+                    if await _resume_move(app, runtime.project_id, runtime.slug):
+                        runtime.legacy_copied_at = _now()
+                    else:
+                        keep.add(container_name("deployed", runtime.slug))
                 name = runtime.deployed_container or (
                     container_name("deployed", runtime.slug) if runtime.slug else None
                 )

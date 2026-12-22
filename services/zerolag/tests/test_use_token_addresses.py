@@ -203,7 +203,12 @@ async def test_a_deployment_from_before_sealed_keys_asks_for_a_redeploy(
         await s.execute(
             update(AgentRuntime)
             .where(AgentRuntime.project_id == pid)
-            .values(agent_key_sealed=None, agent_token_sealed=None, deployed_container=name)
+            .values(
+                agent_key_sealed=None,
+                agent_token_sealed=None,
+                deployed_container=name,
+                legacy_copied_at=None,  # its history is still in the container
+            )
         )
         await s.commit()
     async with public_client(app) as pub:
