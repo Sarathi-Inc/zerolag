@@ -17,6 +17,7 @@ import {
   removeCoeditor,
   type Coeditors,
 } from "@/lib/data";
+import { chatKindFor, loadEmployee } from "@/lib/employees";
 import { SharePanel } from "@/components/studio/share-dialog";
 import { SharingActions } from "@/components/studio/agent-header";
 import { SharedRosterRow } from "@/components/studio/agent-row";
@@ -172,5 +173,20 @@ describe("headers and rows", () => {
     expect(row("edit")).toContain("Can edit");
     expect(row("use")).not.toContain("Can edit");
     expect(row("collaborator")).not.toContain("Can edit");
+  });
+});
+
+describe("an AI employee's chat by role", () => {
+  it("gives helper mode to collaborators only; a co-editor uses it as themselves", () => {
+    expect(chatKindFor("collaborator")).toBe("helper");
+    expect(chatKindFor("editor")).toBe("person");
+    expect(chatKindFor("use")).toBe("person");
+    expect(chatKindFor("owner")).toBe("owner");
+  });
+
+  it("reads the person view by project id for an editor, like a collaborator's detail route", async () => {
+    const f = mockFetch({ id: "emp_1", agent_id: "prj_1", name: "Helper", status: "active", chat_thread_id: "t", busy: false, access: "edit", routines: [], runs: [] });
+    expect((await loadEmployee("prj_1", true))?.name).toBe("Helper");
+    expect(call(f)[0]).toBe("/api/employees/prj_1");
   });
 });

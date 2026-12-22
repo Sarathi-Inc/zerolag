@@ -155,7 +155,7 @@ export function SharedRunsView({ projectId, runs }: { projectId: string; runs: R
   );
 }
 
-function SharedEmployeeLive({ projectId, initial }: { projectId: string; initial: EmployeeDetail }) {
+function SharedEmployeeLive({ projectId, initial, bare = false }: { projectId: string; initial: EmployeeDetail; bare?: boolean }) {
   const params = useSearchParams();
   const [detail, setDetail] = useState(initial);
   const [away, setAway] = useState(false);
@@ -239,18 +239,23 @@ function SharedEmployeeLive({ projectId, initial }: { projectId: string; initial
     </p>
   );
 
+  const side = (
+    <>
+      <SharedRoutinesView projectId={projectId} routines={detail.routines} pending={pending} onToggle={(r, on) => void toggle(r, on)} />
+      <SharedRunsView projectId={projectId} runs={detail.runs} />
+    </>
+  );
   return (
     <>
-      <SharedEmployeeFrame
-        detail={detail}
-        chat={chat}
-        side={
-          <>
-            <SharedRoutinesView projectId={projectId} routines={detail.routines} pending={pending} onToggle={(r, on) => void toggle(r, on)} />
-            <SharedRunsView projectId={projectId} runs={detail.runs} />
-          </>
-        }
-      />
+      {bare ? (
+        // inside a co-editor's workspace: its header and tabs are already around this
+        <div className="flex flex-col gap-6 lg:flex-row">
+          <div className="flex min-w-0 flex-1 flex-col gap-3">{chat}</div>
+          <aside className="flex w-full shrink-0 flex-col gap-6 lg:w-72">{side}</aside>
+        </div>
+      ) : (
+        <SharedEmployeeFrame detail={detail} chat={chat} side={side} />
+      )}
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}
@@ -279,6 +284,40 @@ export function SharedEmployee({ projectId, initial }: { projectId: string; init
   return (
     <Suspense>
       <SharedEmployeeLive projectId={projectId} initial={initial} />
+    </Suspense>
+  );
+}
+
+/** A co-editor's Work tab: their own conversation and routines as themselves (the person view of
+ *  the AI employee), inside the workspace they already have. */
+export function PersonChat({ projectId }: { projectId: string }) {
+  const [detail, setDetail] = useState<EmployeeDetail | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    getEmployee(projectId).then(
+      (d) => live && setDetail(d),
+      (e) => live && setFailed(errorMessage(e, "Your conversation couldn't load.")),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  if (failed)
+    return (
+      <p role="alert" className="text-[15px] text-danger">
+        {failed}
+      </p>
+    );
+  if (!detail)
+    return (
+      <p role="status" className="text-[15px] text-muted">
+        Loading your conversation…
+      </p>
+    );
+  return (
+    <Suspense>
+      <SharedEmployeeLive projectId={projectId} initial={detail} bare />
     </Suspense>
   );
 }

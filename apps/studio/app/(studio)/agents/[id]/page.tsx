@@ -2,17 +2,21 @@
 
 import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useAgent, useEmployee, useIsCollaborator, useProject } from "@/components/studio/agent-context";
+import { useAgent, useEmployee, useProject, useRole } from "@/components/studio/agent-context";
+import { PersonChat } from "@/components/studio/employee/shared-employee";
 import { EmployeeChat } from "@/components/studio/employee/employee-chat";
 import { landingTab, overviewView, tabPath } from "@/components/studio/agent-tabs";
+import { chatKindFor } from "@/lib/employees";
 import { useStudio } from "@/lib/store";
 
 /** An AI employee's default view is its chat (a run's link names the thread and time). */
 function EmployeeOverview() {
   const project = useProject()!;
   const employee = useEmployee()!;
-  const collaborator = useIsCollaborator();
+  const role = useRole();
   const params = useSearchParams();
+  // a co-editor uses it as themselves: their own conversation and routines, not helper mode
+  if (chatKindFor(role) === "person") return <PersonChat projectId={project.draft.id} />;
   return (
     <EmployeeChat
       projectId={project.draft.id}
@@ -22,7 +26,7 @@ function EmployeeOverview() {
       outside={params.get("outside") === "1"}
       handoff={params.get("handoff") === "1"}
       trace={params.get("trace")}
-      collaborator={collaborator}
+      collaborator={role === "collaborator"}
     />
   );
 }
