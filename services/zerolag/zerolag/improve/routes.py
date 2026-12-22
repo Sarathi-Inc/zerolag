@@ -166,7 +166,7 @@ async def _json(
     viewer: AgentAccess | None = None,
 ) -> dict[str, Any]:
     """The improvement for the Studio; `collaborator`: shown to a co-editor or one of the
-    agent's collaborators, who can't approve it (only the owner can). `helper`: a
+    agent's collaborators (limit text redacted; an outside collaborator can't approve it). `helper`: a
     collaborator on an AI employee: the owner's cases show only pass or fail, and the owner's
     feedback none. `viewer`: who it is shown to (a co-editor sees feedback on runs they didn't
     rate only as its correction and step)."""
@@ -226,6 +226,8 @@ async def _json(
             proposed = await store.next_version_number(db, row.project_id)
     blocked = await _approve_blocked(db, settings, row)
     card = _scorecard(settings, row)
+    # Only an outside collaborator can't approve: the owner and co-editors put it live.
+    outside = collaborator if viewer is None else viewer.role == "collaborator"
     return {
         "id": row.id,
         "status": row.status,
@@ -246,7 +248,7 @@ async def _json(
         "results": results,
         "feedback": feedback,
         "error": for_collaborator(error) if collaborator else error,  # the owner's refusal
-        "canApprove": row.status == "review" and blocked is None and not collaborator,
+        "canApprove": row.status == "review" and blocked is None and not outside,
         "approveBlocked": for_collaborator(blocked) if collaborator else blocked,
         "canRetry": _retryable(row, card) and row.attempt < MAX_ATTEMPTS,
         "trigger": row.trigger,

@@ -577,3 +577,18 @@ async def test_owner_sees_redacted_form_of_editors_own_employee_run(app, kdb, _k
             409,
             "This feedback has no conversation to test with.",
         )
+
+
+async def test_editor_sees_can_approve_collaborator_does_not(app, kdb, monkeypatch, _key):
+    """The server lets a co-editor approve, so their view says they can; an outside
+    collaborator's view still says no."""
+    from test_improve_api import _reviewed, _url
+
+    c, _oid, pid, _v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    editor, _eid = await _coedit(app, c, pid)
+    helper, _hid = await _join(app, c, pid)
+    assert (await c.get(_url(pid, f"/{iid}"))).json()["canApprove"] is True
+    assert (await editor.get(_url(pid, f"/{iid}"))).json()["canApprove"] is True
+    latest = (await editor.get(_url(pid, "/latest"))).json()["improvement"]
+    assert latest["canApprove"] is True
+    assert (await helper.get(_url(pid, f"/{iid}"))).json()["canApprove"] is False
