@@ -136,7 +136,7 @@ async def test_invite_accept_round_trip_over_http(pair):
         await d.aclose()
 
 
-async def test_members_roles_and_leave(pair):
+async def test_members_roles_and_leave(kdb, pair):
     a, b = pair
     await _join(a, b, "b@example.com")
     bid, aid = await _id(b), await _id(a)
@@ -158,7 +158,7 @@ async def test_members_roles_and_leave(pair):
     assert (await b.delete(f"/api/organisation/members/{aid}")).status_code == 404
 
 
-async def test_remove_member(pair):
+async def test_remove_member(kdb, pair):
     a, b = pair
     await _join(a, b, "b@example.com")
     assert (await a.delete(f"/api/organisation/members/{await _id(b)}")).status_code == 204
@@ -215,7 +215,7 @@ async def test_errors_are_the_exact_sentences(pair, app):
         assert (r.status_code, r.json()["detail"]) == (409, EVERYONE_FIXED)
 
 
-async def test_department_members_and_rename_delete(pair):
+async def test_department_members_and_rename_delete(kdb, pair):
     a, b = pair
     await _join(a, b, "b@example.com")
     bid = await _id(b)

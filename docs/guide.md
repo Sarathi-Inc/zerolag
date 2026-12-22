@@ -421,6 +421,26 @@ check access through `can` in `orgs/access.py`; the other owner checks still use
 move to `can` in plan 2. Tests sweep the routes to prove a colleague without a share reaches
 nothing, and a colleague with a share reaches only what is theirs (below).
 
+### Collections at three levels (Level 10, plan 3)
+
+A knowledge collection is **yours**, a **department's** or **the company's**. The Knowledge page
+shows the three groups. A department's or the company's collection belongs to the group, not to the
+person who made it, so it stays when they leave.
+
+**Who can do what.** Use means reading and searching it and connecting it to your own agents. Edit
+means uploading and deleting documents, renaming it and switching its graph. Manage means naming
+editors (up to 10), sharing a personal collection and deleting it. Editors who are still in the
+group, and organisation admins, manage a group collection. An admin outside the department sees its
+name and document count, never its documents. You can share a personal collection for reading with
+your organisation or one department.
+
+**Who searches what.** An agent searches its own documents and the collections connected to it that
+its owner can read now. People an agent is shared with search those collections through the agent
+but can't browse them. Delegate searches everything you can read. A search over documents from more
+than one account uses text retrieval, since graph mode reads one account. Whoever uploads a
+document pays for its graph extraction. A department that still has collections can't be deleted:
+delete its collections first.
+
 ### Sharing an AI employee (Level 10, plan 2a)
 
 You can let people in your organisation use one of your AI employees. Open it, click **Share**
@@ -531,12 +551,13 @@ your organisation can't copy (a copy would take the agent out of it).
 
 **What it carries:** the title, the plan it runs now (instructions, prompt, its routines as
 definitions, the apps the plan grants), the skills it pins that you can use (shared with you,
-Zerolag's, or your own), and the saved tests the build wrote.
+Zerolag's, or your own), the collections it is connected to that you can read (a company
+collection, a department's you are in, one shared with you), and the saved tests the build wrote.
 
 **What it never carries:** the builder conversation, feedback and the saved tests made from it,
 memory, approvals and "Always allow" rules, connections, runs, version history, autonomy settings,
-outside access, Can ask lists, team members, the agent's own documents and the company knowledge
-it searches. Zerolag says what was left behind in one line: `Copied. Not copied: its own
+outside access, Can ask lists, team members, the agent's own documents and the collections you
+can't read (listed as the owner's knowledge). Zerolag says what was left behind in one line: `Copied. Not copied: its own
 documents, the owner's knowledge, 2 skills not shared with you, team members.`, or `Copied.` when
 nothing was. The button is disabled while the copy is made, so a double click makes one copy.
 

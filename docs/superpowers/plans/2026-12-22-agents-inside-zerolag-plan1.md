@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work in `.worktrees/agents-inside-zerolag` (branch `docs/agents-inside-zerolag`); merge `main` in regularly. Migrations start at `0073` (main's head is `0072`); if main moves past it, renumber and fix the head assertion in `services/zerolag/tests/test_migrations.py`. (Renumbered to `0076` when Level 10 plan 2c merged: 0073–0075 are main's.)
+- Work in `.worktrees/agents-inside-zerolag` (branch `docs/agents-inside-zerolag`); merge `main` in regularly. Migrations start at `0073` (main's head is `0072`); if main moves past it, renumber and fix the head assertion in `services/zerolag/tests/test_migrations.py`. (Renumbered to `0076` when Level 10 plan 2c merged: 0073–0075 are main's; then to `0078` when Level 10 plan 3 merged: 0076–0077 are main's.)
 - Public surface unchanged: paths, methods, status codes, JSON shapes, headers (`X-User-Id`, `X-Deleted`) and `zla_`/`zlp_` auth at `/agents/<slug>/…` exactly as the skeleton serves them today. Any difference a caller can see is a bug.
 - Models only through Zerolag's gateway, metered against the owner's cap; tools only through the tool gateway with the agent's `agent` token (`MODEL_BASE_URL`/`ZEROLAG_TOOLS_URL` become in-process `ASGITransport`s to the Zerolag app).
 - Tool results are untrusted data in every prompt (keep the skeleton's system suffix and `neutralise` verbatim).

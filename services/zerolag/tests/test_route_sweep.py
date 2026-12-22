@@ -776,6 +776,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"audience": "only_me"}}
     if path.endswith("/coeditors") and method == "POST":
         return {"json": {"email": "b@example.com"}}
+    if path.endswith("/editors") and method == "PUT":
+        return {"json": {"email": "b@example.com"}}
     if path.endswith("/sharing/allowance"):
         return {"json": {"helperAllowanceUsd": "1.00"}}
     if path.endswith("/autonomy") and method == "PUT":
@@ -910,6 +912,14 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("DELETE", "/api/knowledge/bases/{kb_id}/jobs/{job_id}"): _create_kb,
     ("POST", "/api/knowledge/bases/{kb_id}/documents"): _create_kb,
     ("DELETE", "/api/knowledge/documents/{document_id}"): _create_kb,
+    # A's personal collection: B (a stranger, or a colleague it isn't shared with) reaches
+    # neither its editors nor its shares. `{user_id}` and `{share_id}` get the same id.
+    ("GET", "/api/knowledge/bases/{kb_id}/editors"): _create_kb,
+    ("PUT", "/api/knowledge/bases/{kb_id}/editors"): _create_kb,
+    ("DELETE", "/api/knowledge/bases/{kb_id}/editors/{user_id}"): _create_kb,
+    ("GET", "/api/knowledge/bases/{kb_id}/shares"): _create_kb,
+    ("PUT", "/api/knowledge/bases/{kb_id}/shares"): _create_kb,
+    ("DELETE", "/api/knowledge/bases/{kb_id}/shares/{share_id}"): _create_kb,
     ("GET", "/api/knowledge/agents/{agent_id}"): _create_project,
     ("PUT", "/api/knowledge/agents/{agent_id}/connections/{kb_id}"): _create_project,
     ("PUT", "/api/knowledge/agents/{agent_id}/documents/{document_id}"): _create_project,

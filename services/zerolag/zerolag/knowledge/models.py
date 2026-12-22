@@ -75,6 +75,33 @@ class KbSetting(KnowledgeServiceBase):
     graph_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
+class KbGroup(KnowledgeServiceBase):
+    """A group collection: the company's (`department_id` null) or a department's. The
+    knowledge base keeps its creator's `account_id`; who may read it comes from membership of
+    the group, read on every check. No row means a personal collection. No foreign keys: a
+    deleted department drops its readers at read time."""
+
+    __tablename__ = "kb_groups"
+
+    kb_id: Mapped[str] = mapped_column(String, primary_key=True)
+    org_id: Mapped[str] = mapped_column(String, index=True)
+    department_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    created_by: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class KbEditor(KnowledgeServiceBase):
+    """A named editor of a collection (personal or group). Counts only while the person is in
+    the group (group collection) or in the owner's organisation (personal collection)."""
+
+    __tablename__ = "kb_editors"
+
+    kb_id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, primary_key=True, index=True)
+    added_by: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class IngestJob(KnowledgeServiceBase):
     __tablename__ = "ingest_jobs"
     __table_args__ = (
@@ -92,6 +119,9 @@ class IngestJob(KnowledgeServiceBase):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     claimed_by: Mapped[str | None] = mapped_column(String, nullable=True)  # hostname:pid
+    # Who pays for the upload's graph extraction: the uploader. Null (older rows) means
+    # `account_id`.
+    payer_id: Mapped[str | None] = mapped_column(String, nullable=True)
     # Re-extraction: the document it re-reads and the sha256 to put back if the job fails.
     reextract_of: Mapped[str | None] = mapped_column(String, nullable=True)
     prior_sha256: Mapped[str | None] = mapped_column(String, nullable=True)

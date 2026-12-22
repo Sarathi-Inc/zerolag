@@ -106,7 +106,7 @@ async def test_owner_scoping_on_every_route(kapp) -> None:
             r = await b.request(method, url, json=body)
             assert r.status_code == 404, (method, url, r.status_code)
             assert r.json()["detail"] in (
-                "That isn't in your knowledge.",
+                "That collection doesn't exist.",
                 "That document isn't in your knowledge.",
                 "Not found",  # another person's agent, as on every agent route
             )

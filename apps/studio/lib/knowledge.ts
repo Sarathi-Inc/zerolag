@@ -1,4 +1,5 @@
 import { api, ApiError, redirectToSignIn } from "./api";
+import { audienceBody, type AudienceValue, type Shares } from "./data/sharing";
 
 /** Typed client for /api/knowledge (ontology included). Shapes follow the API's JSON. */
 
@@ -14,6 +15,32 @@ export interface KnowledgeBase {
   connected_agents: number;
   /** The agents that read it (connected and switched on), by name. */
   read_by: { agent_id: string; name: string }[];
+  /** Whose it is: one person's, the company's, or one department's. */
+  group: CollectionGroup;
+  department: { id: string; name: string } | null;
+  /** What the person may do: manage (editors, sharing, delete), edit (documents, rename), use (read). */
+  access: CollectionAccess;
+  /** False for an admin outside the department: name and counts only, no documents. */
+  can_read: boolean;
+  /** Set only for someone else's personal collection (shared with you, or one you edit). */
+  owner_email: string | null;
+}
+
+export type CollectionGroup = "personal" | "company" | "department";
+export type CollectionAccess = "manage" | "edit" | "use";
+
+/** Who can read a new collection (POST /bases `audience`). */
+export type CollectionAudience = { kind: "personal" } | { kind: "organisation" } | { kind: "department"; id: string };
+
+/** A collection's level, as the agent checklist shows it. */
+export interface CollectionLevel {
+  group?: CollectionGroup;
+  department?: { id: string; name: string } | null;
+}
+
+export interface CollectionEditor {
+  user_id: string;
+  email: string;
 }
 
 export type DocumentStatus = "ready" | "failed" | "queued" | "running";
@@ -46,8 +73,9 @@ export interface ChecklistDocument extends KnowledgeDocument {
 export interface AgentKnowledge {
   agent_id: string;
   own: { id: string; name: string; documents: ChecklistDocument[] } | null;
-  connected: { id: string; name: string; enabled: boolean; documents: ChecklistDocument[] }[];
-  available: { id: string; name: string; document_count: number }[];
+  /** `can_read` false: the viewer sees the name only (no documents). */
+  connected: ({ id: string; name: string; enabled: boolean; documents: ChecklistDocument[]; can_read?: boolean } & CollectionLevel)[];
+  available: ({ id: string; name: string; document_count: number } & CollectionLevel)[];
   scope_version: string | number;
 }
 
@@ -182,14 +210,27 @@ export const listBases = () => api<KnowledgeBase[]>(`${B}/bases`);
 /** The create and patch routes return only the base itself; a new base has nothing yet. */
 export const NEW_BASE_DEFAULTS = { indexed_count: 0, queued_count: 0, updated_at: null, connected_agents: 0 } as const;
 
-export const createBase = async (name: string): Promise<KnowledgeBase> => ({
+export const createBase = async (name: string, audience?: CollectionAudience): Promise<KnowledgeBase> => ({
   ...NEW_BASE_DEFAULTS,
   read_by: [],
-  ...(await api<Partial<KnowledgeBase>>(`${B}/bases`, { method: "POST", body: { name } })),
+  ...(await api<Partial<KnowledgeBase>>(`${B}/bases`, { method: "POST", body: audience ? { name, audience } : { name } })),
 }) as KnowledgeBase;
 export const updateBase = (id: string, patch: { name?: string; graph_enabled?: boolean }) =>
   api<KnowledgeBase>(`${B}/bases/${id}`, { method: "PATCH", body: patch });
 export const deleteBase = (id: string) => api<void>(`${B}/bases/${id}`, { method: "DELETE" });
+
+const base = (id: string) => `${B}/bases/${encodeURIComponent(id)}`;
+export const getEditors = (kbId: string) => api<{ editors: CollectionEditor[] }>(`${base(kbId)}/editors`);
+export const addEditor = (kbId: string, email: string) =>
+  api<{ editors: CollectionEditor[] }>(`${base(kbId)}/editors`, { method: "PUT", body: { email } });
+export const removeEditor = (kbId: string, userId: string) =>
+  api<void>(`${base(kbId)}/editors/${encodeURIComponent(userId)}`, { method: "DELETE" });
+
+/** A personal collection's shares, in the agent share dialog's shape (for use only). */
+export const getCollectionShares = (kbId: string) => api<Pick<Shares, "audiences" | "shares">>(`${base(kbId)}/shares`);
+/** Shares it with one audience, replacing the earlier one; "only_me" stops sharing it. */
+export const setCollectionShare = (kbId: string, v: AudienceValue) =>
+  api<Pick<Shares, "audiences" | "shares">>(`${base(kbId)}/shares`, { method: "PUT", body: { audience: audienceBody(v) } });
 
 export const listDocuments = (kbId: string) => api<KnowledgeDocument[]>(`${B}/bases/${kbId}/documents`);
 export const dismissUpload = (kbId: string, jobId: string) =>

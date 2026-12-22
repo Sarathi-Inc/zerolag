@@ -6,15 +6,15 @@ on its preview and check rows (the startup cleanup deletes them). The download's
 
 The downgrade drops the tables and columns; the deleted build files are not restored.
 
-Revision ID: 0076
-Revises: 0075
+Revision ID: 0078
+Revises: 0077
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0076"
-down_revision = "0075"
+revision = "0078"
+down_revision = "0077"
 branch_labels = None
 depends_on = None
 

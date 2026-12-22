@@ -487,7 +487,7 @@ async def test_the_plans_knowledge_bases_are_attached_and_searched(app, kdb, mon
 
     seen = []
 
-    async def fake_retrieve(db, app, scope, query, owner_id, k):
+    async def fake_retrieve(db, app, scope, query, *, k=None):
         seen.append(scope.document_ids)
         return [], None
 

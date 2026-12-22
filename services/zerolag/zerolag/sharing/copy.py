@@ -9,8 +9,11 @@ copier's account (they pay); an AI employee is activated for them.
 
 It never carries the builder transcript, feedback, saved cases from feedback or the owner,
 memory, approvals, standing permissions, connections, runs, version history, autonomy or
-auto-approve settings, outside access, the Can ask list, team members, the agent's own
-documents or links to the owner's company knowledge. What a copier might miss is listed back.
+auto-approve settings, outside access, the Can ask list, team members or the agent's own
+documents. Of the collections the agent is connected to, the copy is connected only to those
+the copier can read now (`orgs.access.readable_kb_ids`: a company collection, a department's
+they are in, one shared with them); the others are left out of the plan and listed as the
+owner's knowledge. What a copier might miss is listed back.
 """
 
 from datetime import UTC, datetime
@@ -27,7 +30,9 @@ from zerolag.employees.identity import activate
 from zerolag.employees.models import Employee
 from zerolag.generate.build import start_build
 from zerolag.handoffs.models import CanAsk
-from zerolag.orgs.access import share_level
+from zerolag.knowledge.models import AgentConnection
+from zerolag.knowledge.plan import name_key
+from zerolag.orgs.access import readable_kb_ids, share_level
 from zerolag.skills import library
 from zerolag.versions import cases as saved
 from zerolag.versions.cases import plan_data
@@ -111,24 +116,66 @@ async def _has_own_documents(db: AsyncSession, project: Project) -> bool:
     return found is not None
 
 
+async def _connections(
+    db: AsyncSession, source: Project, person: User
+) -> tuple[list[tuple[KnowledgeBase, bool]], bool]:
+    """The source's connected collections the copier can read now, each with whether the
+    connection is on; and whether any connected collection is one they can't read."""
+    rows = (
+        await db.execute(
+            select(KnowledgeBase, AgentConnection.enabled)
+            .join(AgentConnection, AgentConnection.kb_id == KnowledgeBase.id)
+            .where(AgentConnection.agent_id == source.id)
+            .order_by(KnowledgeBase.id)
+        )
+    ).all()
+    readable = set(
+        await db.scalars(
+            select(KnowledgeBase.id).where(
+                KnowledgeBase.id.in_([kb.id for kb, _ in rows]),
+                KnowledgeBase.id.in_(readable_kb_ids(person.id)),
+            )
+        )
+    )
+    kept = [(kb, on) for kb, on in rows if kb.id in readable]
+    return kept, len(kept) < len(rows)
+
+
+def _names(value: Any) -> list[str]:
+    return [n for n in value if isinstance(n, str)] if isinstance(value, list) else []
+
+
 async def _stripped(
-    db: AsyncSession, source: Project, person: User, data: dict[str, Any]
+    db: AsyncSession,
+    source: Project,
+    person: User,
+    data: dict[str, Any],
+    readable: list[tuple[KnowledgeBase, bool]],
+    unreadable: bool,
 ) -> tuple[dict[str, Any], list[str]]:
-    """The plan for the copy (version 1), and what was left out of it, in the order shown."""
+    """The plan for the copy (version 1), and what was left out of it, in the order shown.
+    The plan keeps only the knowledge names of `readable` (the source's connected collections
+    the copier can read)."""
     plan = dict(data)
     dropped: list[str] = []
     if await _has_own_documents(db, source):
         dropped.append(OWN_DOCUMENTS)
+    keep = {name_key(kb.name) for kb, _ in readable}
+    owner_knowledge = unreadable
     knowledge = plan.get("knowledge")
-    owner_knowledge = False
     if isinstance(knowledge, dict) and knowledge.get("companyKnowledge"):
-        # a knowledge agent keeps its purpose; it answers from documents the copier adds
-        plan["knowledge"] = {**knowledge, "companyKnowledge": [], "ownDocuments": True}
-        owner_knowledge = True
+        names = _names(knowledge.get("companyKnowledge"))
+        kept = [n for n in names if name_key(n) in keep]
+        owner_knowledge = owner_knowledge or len(kept) < len(names)
+        plan["knowledge"] = {**knowledge, "companyKnowledge": kept}
+        if not kept:  # a knowledge agent keeps its purpose: it answers from documents added
+            plan["knowledge"]["ownDocuments"] = True
     employee = plan.get("employee")
     if isinstance(employee, dict) and employee.get("knowledgeBases"):
-        plan["employee"] = {**employee, "knowledgeBases": []}
-        owner_knowledge = True
+        names = _names(employee.get("knowledgeBases"))
+        kept = [n for n in names if name_key(n) in keep]
+        owner_knowledge = owner_knowledge or len(kept) < len(names)
+        plan["employee"] = {**employee, "knowledgeBases": kept}
     if owner_knowledge:
         dropped.append(OWNER_KNOWLEDGE)
     pins = plan.get("skills") if isinstance(plan.get("skills"), list) else []
@@ -169,8 +216,9 @@ async def copy_agent(
     data = await _source_plan(db, source)
     if data is None:
         raise HTTPException(status_code=409, detail=NOTHING_TO_COPY)
+    readable, unreadable = await _connections(db, source, person)
     try:
-        plan, dropped = await _stripped(db, source, person, data)
+        plan, dropped = await _stripped(db, source, person, data, readable, unreadable)
     except ValueError:  # a stored plan that no longer validates
         raise HTTPException(status_code=409, detail=CANT_COPY) from None
     project = Project(owner_id=person.id, title=source.title, prompt="", status="approved")
@@ -185,6 +233,8 @@ async def copy_agent(
             approved_at=datetime.now(UTC),
         )
     )
+    for kb, on in readable:  # the collections the copier can read, as they were connected
+        db.add(AgentConnection(agent_id=project.id, kb_id=kb.id, enabled=on))
     await db.flush()
     await saved.copy_build_source_cases(db, source.id, project.id, person.id)
     if plan.get("template") == "employee":

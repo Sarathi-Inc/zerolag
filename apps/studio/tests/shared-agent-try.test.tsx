@@ -84,7 +84,7 @@ describe("sharing a chat or io agent for use", () => {
   it("speaks of trying the agent, not of an AI employee", () => {
     expect(levelLine(true)).toBe(LEVEL_LINE);
     expect(levelLine(false)).toBe(AGENT_LEVEL_LINE);
-    expect(knowledgeLine(["Policies"], true, false)).toBe(
+    expect(knowledgeLine(["Policies"], true, [], "only_me", false)).toBe(
       "People you share with can search Policies and its own documents through this agent.",
     );
     expect(knowledgeLine(["Policies"])).toBe("People you share with can search Policies through this AI employee.");

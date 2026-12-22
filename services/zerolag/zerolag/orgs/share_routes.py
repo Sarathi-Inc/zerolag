@@ -4,7 +4,8 @@ task agents not yet).
 
 GET and PUT `/api/agents/{project_id}/shares` are the owner's: who it can reach, the one
 audience it is shared with now (for use), and the knowledge people it reaches will search
-through it. DELETE `/api/shares/{id}` withdraws one share (its owner, or an admin of the
+through it (`knowledge`, names; `knowledgeLevels`, each with its level and department, so the
+Studio can say when that knowledge is narrower than the share). DELETE `/api/shares/{id}` withdraws one share (its owner, or an admin of the
 organisation it was made to). Anyone else gets "not found". Who a share reaches is decided in
 `orgs.access`; writes are committed before the response is sent.
 
@@ -31,9 +32,9 @@ from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
 from zerolag.http import require_json
-from zerolag.knowledge.models import AgentConnection, DocumentSwitch
+from zerolag.knowledge.models import AgentConnection, DocumentSwitch, KbGroup
 from zerolag.orgs import service, shares
-from zerolag.orgs.access import can, same_organisation
+from zerolag.orgs.access import can, readable_kb_ids, same_organisation
 from zerolag.orgs.models import Department, Organisation, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
 from zerolag.runtime import agents, preview
@@ -98,21 +99,31 @@ async def _names(db: AsyncSession, rows: list[Share]) -> dict[str, str]:
     return out
 
 
-async def _knowledge(db: AsyncSession, project: Project) -> list[str]:
-    """The owner's knowledge bases this agent searches: people it is shared with can search
-    them through it."""
-    rows = await db.scalars(
-        select(KnowledgeBase.name)
-        .join(AgentConnection, AgentConnection.kb_id == KnowledgeBase.id)
-        .where(
-            AgentConnection.agent_id == project.id,
-            AgentConnection.enabled.is_(True),
-            KnowledgeBase.account_id == project.owner_id,
-            KnowledgeBase.level == "company",
+async def _knowledge(db: AsyncSession, project: Project) -> list[dict]:
+    """The collections this agent searches (connected, switched on, and readable by its owner
+    now): people it is shared with can search them through it. Each with its level
+    (`personal`, `company` or `department`) and its department's id, by name."""
+    rows = (
+        await db.execute(
+            select(KnowledgeBase.name, KbGroup.kb_id, KbGroup.department_id)
+            .join(AgentConnection, AgentConnection.kb_id == KnowledgeBase.id)
+            .outerjoin(KbGroup, KbGroup.kb_id == KnowledgeBase.id)
+            .where(
+                AgentConnection.agent_id == project.id,
+                AgentConnection.enabled.is_(True),
+                KnowledgeBase.id.in_(readable_kb_ids(project.owner_id)),
+            )
+            .order_by(KnowledgeBase.name, KnowledgeBase.id)
         )
-        .order_by(KnowledgeBase.name)
-    )
-    return list(rows)
+    ).all()
+    return [
+        {
+            "name": name,
+            "group": "personal" if grouped is None else "department" if dep else "company",
+            "department_id": dep,
+        }
+        for name, grouped, dep in rows
+    ]
 
 
 async def _own_documents(db: AsyncSession, project: Project) -> bool:
@@ -138,7 +149,9 @@ async def _own_documents(db: AsyncSession, project: Project) -> bool:
     return found is not None
 
 
-async def _view(db: AsyncSession, user: User, project: Project) -> dict:
+async def audience_view(db: AsyncSession, user: User, kind: str, thing_id: str) -> dict:
+    """Who the person can share this thing with (their organisation, then its departments)
+    and the group shares it has now. Also the shape of a collection's share dialog."""
     m = await service.membership(db, user.id)
     org = await db.get(Organisation, m.org_id)
     departments = await db.scalars(
@@ -146,7 +159,7 @@ async def _view(db: AsyncSession, user: User, project: Project) -> dict:
         .where(Department.org_id == m.org_id, Department.is_default.is_(False))
         .order_by(Department.name, Department.id)
     )
-    rows = await shares.shares_of(db, "agent", project.id, AUDIENCES)
+    rows = await shares.shares_of(db, kind, thing_id, AUDIENCES)
     names = await _names(db, rows)
     return {
         # Everyone is the organisation itself: it is not listed again as a department.
@@ -162,7 +175,34 @@ async def _view(db: AsyncSession, user: User, project: Project) -> dict:
             }
             for s in rows
         ],
-        "knowledge": await _knowledge(db, project),
+    }
+
+
+async def set_audience(
+    db: AsyncSession, user: User, kind: str, thing_id: str, body: AudienceIn
+) -> None:
+    """Share it with the one audience the body names, for use, replacing any earlier one;
+    `only_me` withdraws them all. Person shares (co-editors) are left as they are. The
+    caller holds the thing's row lock."""
+    keep: str | None = None
+    if body.audience == "organisation":
+        org_id = (await service.membership(db, user.id)).org_id
+        keep = (await shares.share(db, user, kind, thing_id, "organisation", org_id)).id
+    elif isinstance(body.audience, DepartmentAudience):
+        keep = (
+            await shares.share(db, user, kind, thing_id, "department", body.audience.department_id)
+        ).id
+    for s in await shares.shares_of(db, kind, thing_id, AUDIENCES):
+        if s.id != keep:
+            await shares.withdraw(db, user, s.id)
+
+
+async def _view(db: AsyncSession, user: User, project: Project) -> dict:
+    knowledge = await _knowledge(db, project)
+    return {
+        **await audience_view(db, user, "agent", project.id),
+        "knowledge": [k["name"] for k in knowledge],
+        "knowledgeLevels": knowledge,
         "ownDocuments": await _own_documents(db, project),
     }
 
@@ -206,19 +246,7 @@ async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) ->
     # One writer at a time per agent, so two changes leave one audience.
     await db.refresh(project, with_for_update=True)
     try:
-        keep: str | None = None
-        if body.audience == "organisation":
-            org_id = (await service.membership(db, user.id)).org_id
-            keep = (await shares.share(db, user, "agent", project.id, "organisation", org_id)).id
-        elif isinstance(body.audience, DepartmentAudience):
-            keep = (
-                await shares.share(
-                    db, user, "agent", project.id, "department", body.audience.department_id
-                )
-            ).id
-        for s in await shares.shares_of(db, "agent", project.id, AUDIENCES):
-            if s.id != keep:
-                await shares.withdraw(db, user, s.id)
+        await set_audience(db, user, "agent", project.id, body)
         out = await _view(db, user, project)
     except OrgError as e:
         raise _refuse(e) from None

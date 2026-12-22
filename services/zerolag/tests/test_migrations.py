@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0076"]
+    assert script.get_heads() == ["0078"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 77)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 79)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1738,8 +1738,8 @@ def test_0075_payer_on_plan_versions_and_builds() -> None:
     command.upgrade(cfg, "head")
 
 
-def test_0076_standalone_build_files_removed() -> None:
-    """0076 deletes the download's `.standalone/` build files and keeps the rest."""
+def test_0078_standalone_build_files_removed() -> None:
+    """0078 deletes the download's `.standalone/` build files and keeps the rest."""
     base = make_url(TEST_DB_URL)
     admin_url = base.set(database="postgres").render_as_string(hide_password=False)
     migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
@@ -1756,7 +1756,7 @@ def test_0076_standalone_build_files_removed() -> None:
         await engine.dispose()
         return rows
 
-    command.upgrade(cfg, "0075")
+    command.upgrade(cfg, "0077")
     asyncio.run(
         run(
             "INSERT INTO users (id, email, password_hash, created_at) "
@@ -1783,7 +1783,7 @@ def test_0076_standalone_build_files_removed() -> None:
             "('b1', '.standalone/x', 'a'), ('b1', 'app/main.py', 'b')"
         )
     )
-    command.upgrade(cfg, "0076")
+    command.upgrade(cfg, "0078")
     assert asyncio.run(run("SELECT path FROM build_files")) == [("app/main.py",)]
-    command.downgrade(cfg, "0075")
+    command.downgrade(cfg, "0077")
     command.upgrade(cfg, "head")
