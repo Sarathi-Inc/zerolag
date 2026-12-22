@@ -1138,8 +1138,10 @@ MAIN_PROMPT_SHA = "ee66a6493f743477e034ae77799e49388eb387957818ce28dc19d706a33fa
 # the whole plan schema again.
 # Skills plan Task 2 (2026-12-18): the builder prompt gained "## Skills"; submit_prd's plan gained
 # `skills`; list_skills is a new builder tool. Nothing else changed.
+# Level 10 plan 2c Task 2 (2026-12-22): a plan's skill gained an optional `ownerId` (a skill a
+# colleague shares), and the SkillRef description says so. The prompt is unchanged.
 # Level 10 plan 3 Task 5 (2026-12-22): list_knowledge's description names levels.
-MAIN_TOOLS_SHA = "fbd1baddfecaeabcd36c1e3f2edf76ffdb85ae057b79d7f0eb3fbc8db819af5a"
+MAIN_TOOLS_SHA = "8a0c76ffb839c3d43f26b480e3bbeb00a9488063b2a00af5534cbaf3e6d9ed42"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

@@ -303,7 +303,8 @@ async def test_editor_sees_redacted_feedback_except_own_ratings(
         theirs_id, used_id = theirs.id, used.id
 
     # The co-editor rates a test run of their own: kept as an "editor" item, theirs.
-    async def read_run(app, project_id, run_id, origin):
+    async def read_run(app, project_id, run_id, origin, person_id):
+        assert person_id != oid  # their own test session, never the owner's
         return {"input": "where is my parcel", "output": "here"}, []
 
     monkeypatch.setattr(feedback_routes.activity, "read_run", read_run)

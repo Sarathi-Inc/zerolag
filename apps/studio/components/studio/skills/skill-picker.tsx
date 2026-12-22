@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { errorMessage } from "@/lib/api";
-import { SOURCE_LABELS, groupBySource, listSkills, type SkillSummary } from "@/lib/skills";
+import { groupBySource, listSkills, sharedByLine, type SkillSummary } from "@/lib/skills";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -90,11 +90,11 @@ function PickerBody({
           {shown.length ? (
             <div className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto">
               {groupBySource(shown).map((g) => (
-                <section key={g.source} aria-label={SOURCE_LABELS[g.source]} className="flex flex-col gap-1">
+                <section key={g.source} aria-label={g.label} className="flex flex-col gap-1">
                   <h3 className="text-[11.5px] font-bold tracking-[0.08em] text-ink-3 uppercase">{g.label}</h3>
                   <ul className="flex flex-col gap-1">
                     {g.skills.map((s) => (
-                      <li key={s.name}>
+                      <li key={`${s.owner_id ?? ""}/${s.name}`}>
                         <button
                           type="button"
                           aria-label={`Add ${s.name}`}
@@ -104,6 +104,7 @@ function PickerBody({
                         >
                           <span className="font-medium text-text">{s.name}</span>
                           <span className="text-[13px] text-muted">{s.description}</span>
+                          {sharedByLine(s) ? <span className="text-[12.5px] text-ink-3">{sharedByLine(s)}</span> : null}
                         </button>
                       </li>
                     ))}

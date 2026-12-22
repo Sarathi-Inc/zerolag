@@ -15,7 +15,7 @@ import {
   getShares,
   getSharing,
   knowledgeLine,
-  LEVEL_LINE,
+  levelLine,
   needsConfirm,
   setShareAudience,
   parseAllowance,
@@ -184,12 +184,17 @@ export interface AudiencePanelProps {
   busy: boolean;
   error: string | null;
   onChoose: (v: AudienceValue) => void;
+  /** false for a chat or io agent: people it reaches try it on its Try page */
+  employee?: boolean;
 }
 
-/** Who in the organisation may use this AI employee: only you, everyone, or one department. One
- *  audience at a time; people it reaches use it on their own apps. */
+/** Who in the organisation may use this AI employee (or try this agent): only you, everyone, or
+ *  one department. One audience at a time; people it reaches use it on their own apps. */
 export function AudiencePanel(p: AudiencePanelProps) {
-  const knowledge = p.shares ? knowledgeLine(p.shares.knowledge, p.shares.ownDocuments, p.shares.knowledgeLevels, p.value) : null;
+  const employee = p.employee ?? true;
+  const knowledge = p.shares
+    ? knowledgeLine(p.shares.knowledge, p.shares.ownDocuments, p.shares.knowledgeLevels, p.value, employee)
+    : null;
   return (
     <section aria-labelledby="audience-h" className="flex flex-col gap-2">
       <h3 id="audience-h" className="text-[15px] font-semibold text-text">
@@ -207,16 +212,16 @@ export function AudiencePanel(p: AudiencePanelProps) {
           ))}
         </RadioGroup>
       )}
-      <p className="text-[13px] text-muted">{LEVEL_LINE}</p>
+      <p className="text-[13px] text-muted">{levelLine(employee)}</p>
       {knowledge ? <p className="text-[13px] text-muted">{knowledge}</p> : null}
       {p.error ? <FieldError id="audience-error">{p.error}</FieldError> : null}
     </section>
   );
 }
 
-/** The organisation part of the Share dialog (AI employees): loads who it reaches, changes it,
- *  and asks first before it reaches more people. */
-function Audience({ projectId, open }: { projectId: string; open: boolean }) {
+/** The organisation part of the Share dialog (AI employees, and built chat or io agents): loads
+ *  who it reaches, changes it, and asks first before it reaches more people. */
+function Audience({ projectId, open, employee }: { projectId: string; open: boolean; employee: boolean }) {
   const [shares, setShares] = useState<Shares | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -228,7 +233,7 @@ function Audience({ projectId, open }: { projectId: string; open: boolean }) {
     let live = true;
     getShares(projectId).then(
       (s) => live && setShares(s),
-      (e) => live && setError(errorMessage(e, "Zerolag couldn't load who can use this AI employee — try again.")),
+      (e) => live && setError(errorMessage(e, "Zerolag couldn't load who can use it — try again.")),
     );
     return () => {
       live = false;
@@ -256,13 +261,17 @@ function Audience({ projectId, open }: { projectId: string; open: boolean }) {
         value={value}
         busy={busy}
         error={error}
+        employee={employee}
         onChoose={(next) => (needsConfirm(value, next) ? setAsking(next) : void choose(next))}
       />
       <ConfirmDialog
         open={asking !== null}
         onOpenChange={(o) => !o && setAsking(null)}
         title={label ? `Share with ${label}?` : ""}
-        description={(shares && knowledgeLine(shares.knowledge, shares.ownDocuments, shares.knowledgeLevels, asking ?? value)) || LEVEL_LINE}
+        description={
+          (shares && knowledgeLine(shares.knowledge, shares.ownDocuments, shares.knowledgeLevels, asking ?? value, employee)) ||
+          levelLine(employee)
+        }
         confirmLabel="Share"
         onConfirm={async () => {
           const next = asking;
@@ -286,6 +295,7 @@ export function ShareDialog({
   open,
   onOpenChange,
   employee = false,
+  usable = false,
 }: {
   projectId: string;
   title: string;
@@ -293,6 +303,8 @@ export function ShareDialog({
   onOpenChange: (open: boolean) => void;
   /** an AI employee: outside collaborators test it in helper mode */
   employee?: boolean;
+  /** a built chat or io agent: it can also be shared with the organisation, to try */
+  usable?: boolean;
 }) {
   const [coeditors, setCoeditors] = useState<Coeditors | null>(null);
   const [sharing, setSharing] = useState<Sharing | null>(null);
@@ -390,9 +402,9 @@ export function ShareDialog({
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="text-xl font-semibold">Share {title}</DialogTitle>
-            <DialogDescription>{shareDescription(employee)}</DialogDescription>
+            <DialogDescription>{shareDescription(employee, usable)}</DialogDescription>
           </DialogHeader>
-          {employee ? <Audience projectId={projectId} open={open} /> : null}
+          {employee || usable ? <Audience projectId={projectId} open={open} employee={employee} /> : null}
           <SharePanel
             coeditors={coeditors}
             sharing={sharing}

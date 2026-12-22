@@ -536,3 +536,86 @@ async def test_revert_follows_each_versions_lineage(app, monkeypatch):
     assert await revert_to(v3) == {v3: "live", v4: "reverted", v5: "reverted"}
     assert await revert_to(v5) == {v3: "reverted", v4: "reverted", v5: "live"}
     assert await revert_to(v2.number) == {v3: "reverted", v4: "reverted", v5: "reverted"}
+
+
+async def test_improved_from_feedback_copy_carries_no_feedback_cases(app, kdb, monkeypatch):
+    """Level 10 plan 2c: a copy takes only the saved cases whose source is "build". Those come
+    only from a build's own tests/cases.yaml, which the generator writes from the plan; an
+    improvement's candidate changes prompt.md alone and its release copies no cases. So an
+    agent improved from feedback hands a copy none of the feedback-derived cases."""
+    from zerolag.builder.models import PrdVersion
+    from zerolag.generate.models import BuildFile
+    from zerolag.sharing import copy as copy_mod
+    from zerolag.versions import cases as saved
+    from zerolag.versions.models import SavedCase
+
+    fr = FakeRuns({"a": False, "b": False, "c": False}, {"a": True, "b": True, "c": True})
+    fb = FakeBuild()
+    c, oid, pid, _v2, _fb, _judge = await _setup(app, monkeypatch, fr, fb)
+    async with app.state.sessionmaker() as s:  # the cases came from feedback (real runs)
+        for row in await s.scalars(select(SavedCase).where(SavedCase.project_id == pid)):
+            row.source = "feedback"
+        private = {"example": 0, "input": "PRIV-fb a real caller's words", "checks": []}
+        await saved.add_case(s, app.state.settings, pid, oid, "feedback", private)
+        base_cases = await s.scalar(
+            select(BuildFile.content).where(
+                BuildFile.build_id == fb.source, BuildFile.path == "tests/cases.yaml"
+            )
+        )
+        # and the base build's own cases are saved as "build", as after any build
+        assert await saved.copy_build_cases(s, app.state.settings, await s.get(Build, fb.source))
+        for plan in await s.scalars(select(PrdVersion).where(PrdVersion.project_id == pid)):
+            plan.approved_at = datetime.now(UTC)
+        await s.commit()
+    async with app.state.sessionmaker() as s:
+        from_feedback = {
+            r.case_hash
+            for r in await s.scalars(
+                select(SavedCase).where(SavedCase.project_id == pid, SavedCase.source == "feedback")
+            )
+        }
+        before = {
+            r.case_hash
+            for r in await s.scalars(
+                select(SavedCase).where(SavedCase.project_id == pid, SavedCase.source == "build")
+            )
+        }
+    await _items(
+        app, pid, oid, fr.ids,
+        [
+            ("a1", "a", "case_added", "Ask for the order number."),
+            ("b1", "b", "case_added", "Say sorry first."),
+            ("c1", "c", "case_added", "Don't give legal advice."),
+        ],
+    )  # fmt: skip
+    r = await c.post(_url(pid), json={})
+    assert r.status_code == 202, r.text
+    iid = r.json()["id"]
+    await _idle()
+    r = await c.post(_url(pid, f"/{iid}/approve"), json={})
+    assert r.status_code == 200, r.text
+    # the candidate kept the base build's own test cases: only prompt.md changed
+    ((_v, slots),) = fb.calls
+    assert slots.get("tests/cases.yaml") == base_cases
+    async with app.state.sessionmaker() as s:
+        builds = await s.scalars(
+            select(SavedCase).where(SavedCase.project_id == pid, SavedCase.source == "build")
+        )
+        after = {r.case_hash for r in builds}
+    assert after == before  # the release added no "build" cases
+
+    async def no_build(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(copy_mod, "start_build", no_build)
+    r = await c.post(f"/api/agents/{pid}/copy", json={})
+    assert r.status_code == 201, r.text
+    async with app.state.sessionmaker() as s:
+        rows = list(
+            await s.scalars(select(SavedCase).where(SavedCase.project_id == r.json()["id"]))
+        )
+        texts = [str(saved.open_case(row, app.state.settings)) for row in rows]
+    assert {row.source for row in rows} == {"build"}
+    assert {row.case_hash for row in rows} == before
+    assert not from_feedback & {row.case_hash for row in rows}
+    assert not any("PRIV-fb" in t for t in texts)

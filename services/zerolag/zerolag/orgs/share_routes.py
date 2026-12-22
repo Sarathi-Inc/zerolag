@@ -1,4 +1,6 @@
-"""Sharing an AI employee with your organisation or one of its departments (Level 10, 2a).
+"""Sharing an AI employee with your organisation or one of its departments (Level 10, 2a),
+or a built chat or io agent (2c: people try it on its Try page, each in their own test session;
+task agents not yet).
 
 GET and PUT `/api/agents/{project_id}/shares` are the owner's: who it can reach, the one
 audience it is shared with now (for use), and the knowledge people it reaches will search
@@ -10,11 +12,15 @@ organisation it was made to). Anyone else gets "not found". Who a share reaches 
 `/api/agents/{project_id}/coeditors`: the owner lists, adds (a colleague by email) and removes
 co-editors (edit shares to one person); an org admin may remove one in their organisation,
 and a co-editor may leave (`DELETE …/coeditors/me`). The owner's remaining collaborators from
-outside their organisation are listed apart, removed through the collaborator route."""
+outside their organisation are listed apart, removed through the collaborator route.
+
+`/api/skills/{name}/shares` and `/api/skills/{name}/coeditors` do the same for a skill in the
+owner's library (Level 10, 2c): one audience at a time for `use` or `edit`, and co-editors
+(edit shares to one colleague, ten at most), who may leave (`DELETE …/coeditors/me`). Zerolag's skills belong to nobody: not found."""
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +37,9 @@ from zerolag.orgs import service, shares
 from zerolag.orgs.access import can, readable_kb_ids, same_organisation
 from zerolag.orgs.models import Department, Organisation, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
+from zerolag.runtime import agents, preview
 from zerolag.sharing.models import ProjectCollaborator
+from zerolag.skills.models import Skill
 from zerolag_knowledge.models import Document, KnowledgeBase
 
 router = APIRouter(tags=["sharing"], dependencies=[Depends(session_only)])
@@ -41,7 +49,9 @@ Person = Annotated[User, Depends(current_user)]
 # The audiences this route chooses between; co-editors (person shares) are kept apart.
 AUDIENCES = ("organisation", "department")
 USE_ONLY = "For now you can share an AI employee for use only."
-EMPLOYEES_ONLY = "Only AI employees can be shared with your organisation for now."
+TASK_AGENTS = "Task agents can't be shared for use yet."
+NOT_BUILT = "Build the agent before you share it."
+SKILL_LEVELS = "A skill can be shared for use or for edit."
 
 
 class DepartmentAudience(BaseModel):
@@ -208,6 +218,21 @@ async def get_shares(project_id: str, db: Db, user: Person) -> dict:
     return out
 
 
+async def _not_shareable(db: AsyncSession, project: Project) -> str | None:
+    """Why the agent can't be shared for use (None: it can): an AI employee always can; a chat
+    or io agent once it has a built version (people try it on its Try page, 2c); a task agent
+    not yet."""
+    if await db.scalar(select(Employee.id).where(Employee.project_id == project.id)) is not None:
+        return None
+    build = await agents.current_build(db, project.id)
+    template = (await agents.plan_of(db, build)).get("template") if build is not None else None
+    if template == "task":
+        return TASK_AGENTS
+    if project.status != "ready" or template not in preview.USE_TEMPLATES:
+        return NOT_BUILT
+    return None
+
+
 @router.put("/api/agents/{project_id}/shares", dependencies=[Json])
 async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) -> dict:
     """Share it with one audience for use, replacing any earlier one; `only_me` withdraws
@@ -216,8 +241,8 @@ async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) ->
     project = await _owned(db, user, project_id)
     if body.level != "use":
         raise HTTPException(status_code=400, detail=USE_ONLY)
-    if await db.scalar(select(Employee.id).where(Employee.project_id == project.id)) is None:
-        raise HTTPException(status_code=409, detail=EMPLOYEES_ONLY)
+    if body.audience != "only_me" and (refused := await _not_shareable(db, project)):
+        raise HTTPException(status_code=409, detail=refused)
     # One writer at a time per agent, so two changes leave one audience.
     await db.refresh(project, with_for_update=True)
     try:
@@ -334,6 +359,185 @@ async def remove_coeditor(project_id: str, share_id: str, db: Db, user: Person) 
     """The owner, or an admin of the organisation the co-editor is in, removes one."""
     s = await db.get(Share, share_id)
     if s is None or s.kind != "agent" or s.thing_id != project_id or s.audience_kind != "person":
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    try:
+        await shares.withdraw(db, user, share_id)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return Response(status_code=204)
+
+
+# --- skills ---------------------------------------------------------------------------------
+
+
+async def _owned_skill(db: AsyncSession, user: User, name: str) -> Skill:
+    """The person's own skill of that name, when they may manage it. Anyone else's (shared
+    with them or not) and Zerolag's: not found."""
+    skill = await db.scalar(select(Skill).where(Skill.owner_id == user.id, Skill.name == name))
+    if skill is None or not await can(db, user, "manage", "skill", user.id, skill.id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return skill
+
+
+async def _skill_coeditors(db: AsyncSession, skill: Skill) -> list[dict]:
+    rows = (
+        await db.execute(
+            select(Share, User.email)
+            .outerjoin(User, User.id == Share.audience_id)
+            .where(
+                Share.kind == "skill",
+                Share.thing_id == skill.id,
+                Share.audience_kind == "person",
+            )
+            .order_by(Share.created_at, Share.id)
+        )
+    ).all()
+    assert skill.owner_id is not None
+    return [
+        {
+            "share_id": s.id,
+            "user_id": s.audience_id,
+            "email": email,
+            "live": await same_organisation(db, skill.owner_id, s.audience_id),
+        }
+        for s, email in rows
+    ]
+
+
+async def _skill_view(db: AsyncSession, user: User, skill: Skill) -> dict:
+    m = await service.membership(db, user.id)
+    org = await db.get(Organisation, m.org_id)
+    departments = await db.scalars(
+        select(Department)
+        .where(Department.org_id == m.org_id, Department.is_default.is_(False))
+        .order_by(Department.name, Department.id)
+    )
+    rows = await shares.shares_of(db, "skill", skill.id, AUDIENCES)
+    names = await _names(db, rows)
+    return {
+        "audiences": [{"kind": "organisation", "id": org.id, "name": org.name}]
+        + [{"kind": "department", "id": d.id, "name": d.name} for d in departments],
+        "shares": [
+            {
+                "id": s.id,
+                "audience_kind": s.audience_kind,
+                "audience_id": s.audience_id,
+                "name": names.get(s.audience_id, ""),
+                "level": s.level,
+            }
+            for s in rows
+        ],
+        "coeditors": await _skill_coeditors(db, skill),
+    }
+
+
+@router.get("/api/skills/{name}/shares")
+async def get_skill_shares(name: str, db: Db, user: Person) -> dict:
+    skill = await _owned_skill(db, user, name)
+    try:
+        out = await _skill_view(db, user, skill)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return out
+
+
+@router.put("/api/skills/{name}/shares", dependencies=[Json])
+async def set_skill_shares(name: str, body: AudienceIn, db: Db, user: Person) -> dict:
+    """Share the skill with one audience (use or edit), replacing any earlier one; `only_me`
+    withdraws them all. Co-editors are left as they are. Agents pinning it lose it from
+    their next run once no share reaches their owner."""
+    skill = await _owned_skill(db, user, name)
+    if body.level not in ("use", "edit"):
+        raise HTTPException(status_code=400, detail=SKILL_LEVELS)
+    # One writer at a time per skill, so two changes leave one audience.
+    await db.refresh(skill, with_for_update=True)
+    try:
+        keep: str | None = None
+        if body.audience == "organisation":
+            org_id = (await service.membership(db, user.id)).org_id
+            row = await shares.share(
+                db, user, "skill", skill.id, "organisation", org_id, body.level
+            )
+            keep = row.id
+        elif isinstance(body.audience, DepartmentAudience):
+            row = await shares.share(
+                db, user, "skill", skill.id, "department", body.audience.department_id, body.level
+            )
+            keep = row.id
+        for s in await shares.shares_of(db, "skill", skill.id, AUDIENCES):
+            if s.id != keep:
+                await shares.withdraw(db, user, s.id)
+        out = await _skill_view(db, user, skill)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return out
+
+
+@router.post("/api/skills/{name}/coeditors", status_code=201, dependencies=[Json])
+async def add_skill_coeditor(name: str, body: CoeditorIn, db: Db, user: Person) -> dict:
+    """Let one colleague (by their email) change the skill. Anyone who isn't a member of the
+    owner's organisation now, or no account at all, gets the same 422."""
+    skill = await _owned_skill(db, user, name)
+    email = normalize_email(body.email)
+    person = await db.scalar(
+        select(User)
+        .join(OrgMember, OrgMember.user_id == User.id)
+        .where(User.email == email, User.disabled_at.is_(None))
+    )
+    if person is None:
+        raise HTTPException(status_code=422, detail=shares.NOT_IN_ORG)
+    try:
+        await shares.share(db, user, "skill", skill.id, "person", person.id, "edit")
+        out = await _skill_view(db, user, skill)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return out
+
+
+# Declared before `/coeditors/{share_id}`, so "me" is never read as a share id.
+@router.delete("/api/skills/{name}/coeditors/me", status_code=204, dependencies=[Json])
+async def leave_skill(
+    name: str,
+    db: Db,
+    user: Person,
+    owner: Annotated[str | None, Query(max_length=64)] = None,
+) -> Response:
+    """A co-editor stops being one (Leave): of the skill of that name they co-edit (`owner`
+    picks one when two colleagues' skills share the name)."""
+    stmt = (
+        select(Skill.id)
+        .join(Share, Share.thing_id == Skill.id)
+        .where(
+            Skill.name == name,
+            Share.kind == "skill",
+            Share.audience_kind == "person",
+            Share.audience_id == user.id,
+        )
+        .order_by(Share.created_at, Share.id)
+    )
+    if owner is not None:
+        stmt = stmt.where(Skill.owner_id == owner)
+    skill_id = await db.scalar(stmt.limit(1))
+    if skill_id is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    try:
+        await shares.leave(db, user, skill_id, "skill")
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/api/skills/{name}/coeditors/{share_id}", status_code=204, dependencies=[Json])
+async def remove_skill_coeditor(name: str, share_id: str, db: Db, user: Person) -> Response:
+    """The owner, or an admin of the organisation the co-editor is in, removes one."""
+    s = await db.get(Share, share_id)
+    skill = await db.get(Skill, s.thing_id) if s is not None and s.kind == "skill" else None
+    if skill is None or skill.name != name or s.audience_kind != "person":
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     try:
         await shares.withdraw(db, user, share_id)

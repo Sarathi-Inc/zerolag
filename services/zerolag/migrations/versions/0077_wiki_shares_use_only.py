@@ -2,14 +2,14 @@
 organisation or a department: its named editors are `knowledge.kb_editors` rows, never person
 shares. No existing row breaks the rule (nothing wrote `wiki` shares before this).
 
-Revision ID: 0074
-Revises: 0073
+Revision ID: 0077
+Revises: 0076
 """
 
 from alembic import op
 
-revision = "0074"
-down_revision = "0073"
+revision = "0077"
+down_revision = "0076"
 branch_labels = None
 depends_on = None
 

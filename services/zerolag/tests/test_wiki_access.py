@@ -122,7 +122,7 @@ async def test_personal_shared_with_department_is_use(db):
 
 async def test_personal_person_share_is_refused(db):
     """A collection is never shared with a person by name (its editors are `KbEditor` rows),
-    nor at edit level: the database refuses both (migration 0074)."""
+    nor at edit level: the database refuses both (migration 0077)."""
     priya = await _user(db, "priya@x.io")
     rahul = await _colleague(db, priya, "rahul@x.io")
     kb = await _kb(db, priya)

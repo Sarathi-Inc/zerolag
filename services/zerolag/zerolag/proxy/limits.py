@@ -161,6 +161,13 @@ COEDITOR_LIMIT_MESSAGE = (
     "Try again later."
 )
 
+# What someone's own test session of another person's agent says when their own limit refused
+# it (a co-editor's, or a person's the agent is shared with for use): theirs, not the owner's,
+# with no amount. Not a refusal prefix, so no redaction rewrites it again.
+OWN_LIMIT_MESSAGE = (
+    "You've reached your own spending limit for today. Try again tomorrow, or raise it in Usage."
+)
+
 
 # A refusal sentence anywhere in a text ("The model call failed (429): You've reached ..."),
 # up to the end of its line or JSON string: a quote, backslash or newline ends it, so the
@@ -197,15 +204,32 @@ def for_coeditor(text: str | None) -> str | None:
     return _REFUSAL_IN_TEXT.sub(COEDITOR_LIMIT_MESSAGE, text)
 
 
+def for_own_session(text: str | None) -> str | None:
+    """`text` from someone's own test session of another person's agent (paid from their own
+    account): any spending refusal in it becomes `OWN_LIMIT_MESSAGE`."""
+    if not isinstance(text, str):
+        return text
+    return _REFUSAL_IN_TEXT.sub(OWN_LIMIT_MESSAGE, text)
+
+
+def _on_strings(value: Any, fn: Any) -> Any:
+    if isinstance(value, str):
+        return fn(value)
+    if isinstance(value, list):
+        return [_on_strings(v, fn) for v in value]
+    if isinstance(value, dict):
+        return {k: _on_strings(v, fn) for k, v in value.items()}
+    return value
+
+
 def json_for_collaborator(value: Any) -> Any:
     """`for_collaborator` on every string in a JSON value (an agent's reply, a run, a task)."""
-    if isinstance(value, str):
-        return for_collaborator(value)
-    if isinstance(value, list):
-        return [json_for_collaborator(v) for v in value]
-    if isinstance(value, dict):
-        return {k: json_for_collaborator(v) for k, v in value.items()}
-    return value
+    return _on_strings(value, for_collaborator)
+
+
+def json_for_own_session(value: Any) -> Any:
+    """`for_own_session` on every string in a JSON value."""
+    return _on_strings(value, for_own_session)
 
 
 def studio_sentence(text: str, settings: Settings) -> str:

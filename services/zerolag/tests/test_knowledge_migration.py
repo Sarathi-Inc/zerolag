@@ -169,8 +169,8 @@ def test_migration_sets_aside_a_schema_the_package_created() -> None:
     assert asyncio.run(legacy()) == ["keep-me"]
 
 
-def test_0073_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
-    """Before 0073 a `wiki` share is refused; after it, a personal collection can be shared and
+def test_0076_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
+    """Before 0076 a `wiki` share is refused; after it, a personal collection can be shared and
     grouped. Up and back down, every existing collection stays readable by its owner."""
     admin_url, url = _urls()
     asyncio.run(_recreate(admin_url))
@@ -198,7 +198,7 @@ def test_0073_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
         "created_by, created_at) VALUES ('s1', 'wiki', 'kb1', 'u1', 'organisation', 'org1', "
         "'use', 'u1', now())"
     )
-    command.upgrade(cfg, "0072")
+    command.upgrade(cfg, "0075")
     asyncio.run(
         run(
             "INSERT INTO users (id, email, password_hash, created_at) "
@@ -214,7 +214,7 @@ def test_0073_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
     with pytest.raises(DBAPIError, match="ck_shares_kind"):
         asyncio.run(run(share))
 
-    command.upgrade(cfg, "0073")
+    command.upgrade(cfg, "0076")
     assert asyncio.run(readable("u1")) == {"kb1"}
     asyncio.run(run(share))
     asyncio.run(
@@ -224,7 +224,7 @@ def test_0073_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
         )
     )
 
-    command.downgrade(cfg, "0072")
+    command.downgrade(cfg, "0075")
     assert asyncio.run(run("SELECT id FROM shares")) == []
     assert asyncio.run(run("SELECT id FROM knowledge.ingest_jobs")) == [("j1",)]
     assert asyncio.run(run("SELECT id FROM knowledge.knowledge_bases WHERE account_id = 'u1'")) == [
@@ -236,8 +236,8 @@ def test_0073_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
     assert asyncio.run(readable("u1")) == {"kb1"}
 
 
-def test_0074_wiki_shares_are_use_only_to_groups() -> None:
-    """From 0074 a `wiki` share is for use with the organisation or a department only; an
+def test_0077_wiki_shares_are_use_only_to_groups() -> None:
+    """From 0077 a `wiki` share is for use with the organisation or a department only; an
     agent's co-editor share (person, edit) is still allowed. Down again, the rule goes."""
     admin_url, url = _urls()
     asyncio.run(_recreate(admin_url))
@@ -260,7 +260,7 @@ def test_0074_wiki_shares_are_use_only_to_groups() -> None:
             f"'{audience}', 'a1', '{level}', 'u1', now())"
         )
 
-    command.upgrade(cfg, "0074")
+    command.upgrade(cfg, "0077")
     asyncio.run(
         run(
             "INSERT INTO users (id, email, password_hash, created_at) "
@@ -273,8 +273,8 @@ def test_0074_wiki_shares_are_use_only_to_groups() -> None:
     asyncio.run(run(share("s3", "wiki", "department", "use")))
     asyncio.run(run(share("s4", "agent", "person", "edit")))
 
-    command.downgrade(cfg, "0073")
+    command.downgrade(cfg, "0076")
     asyncio.run(run(share("s5", "wiki", "organisation", "edit")))
-    command.downgrade(cfg, "0072")  # 0073's downgrade removes every wiki share
+    command.downgrade(cfg, "0075")  # 0076's downgrade removes every wiki share
     command.upgrade(cfg, "head")
     assert asyncio.run(run("SELECT id FROM shares ORDER BY id")) == [("s4",)]

@@ -22,6 +22,7 @@ from zerolag.builder.prd import (
     BUILDER_TOOLS,
     Prd,
     PrdView,
+    SkillRef,
     diff_fields,
     tier_for,
 )
@@ -393,6 +394,29 @@ def _plan_knowledge(data: dict[str, Any] | None) -> list[str]:
     return [n for n in names or [] if isinstance(n, str)]
 
 
+def _plan_pins(data: dict[str, Any] | None) -> dict[str, tuple[int | None, str | None]]:
+    """A stored plan's pins: name -> (version, a colleague's id or None for the owner's own)."""
+    refs = (data or {}).get("skills")
+    return {
+        r["name"]: (
+            r["version"] if isinstance(r.get("version"), int) else None,
+            library.pin_owner(r),
+        )
+        for r in refs or []
+        if isinstance(r, dict) and isinstance(r.get("name"), str)
+    }
+
+
+def pin_owner_for(ref: SkillRef, pinned: dict[str, tuple[int | None, str | None]]) -> str | None:
+    """Whose skill a plan's ref means: the owner it names; else, for a pin left unchanged
+    (no version and no owner), the owner the previous plan pinned for that name; else the
+    agent owner's own (None)."""
+    if ref.owner_id is not None:
+        return ref.owner_id
+    before = pinned.get(ref.name)
+    return before[1] if before is not None and ref.version is None else None
+
+
 def _plan_skills(data: dict[str, Any] | None) -> list[str]:
     """A stored plan's attached skill names."""
     refs = (data or {}).get("skills")
@@ -422,8 +446,10 @@ def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
     owners = (*APP_TOOLS, *BROWSER_TOOLS)  # the owner's apps and browser sessions
     if any(t in owners and t not in had_tools for t in prd.tools):
         return True
-    if not {r.name for r in prd.skills} <= set(_plan_skills(previous)):
-        return True  # attaching a skill from the owner's library is the owner's call
+    pinned = _plan_pins(previous)
+    had_pins = {(name, owner) for name, (_v, owner) in pinned.items()}
+    if any((r.name, pin_owner_for(r, pinned)) not in had_pins for r in prd.skills):
+        return True  # attaching a skill (or another person's of that name) is the owner's call
     apps = {g.app.strip().lower() for g in prd.employee.apps} if prd.employee else set()
     return not apps <= _plan_apps(previous)
 
@@ -517,20 +543,39 @@ async def owner_named_agents(db: AsyncSession, project_id: str) -> set[str]:
 async def _skill_refusal(
     db: AsyncSession, project: Project, prd: Prd, previous: dict[str, Any] | None = None
 ) -> Outcome | None:
-    """Every attached skill must exist for the owner (their own or Zerolag's) at that version.
-    A ref without a version keeps the version the previous plan pinned for that name (pins are
-    sticky: the owner updates them explicitly); a new name is pinned to the latest."""
-    pinned = {
-        r["name"]: r["version"]
-        for r in (previous or {}).get("skills") or []
-        if isinstance(r, dict) and isinstance(r.get("version"), int)
-    }
+    """Every attached skill must exist for the owner at that version: their own, Zerolag's, or
+    a colleague's shared with them now (`owner_id`, filled in when only one colleague shares
+    a skill of that name and the owner has none). A ref without a version (or owner) keeps
+    what the previous plan pinned for that name (pins are sticky: the owner updates them
+    explicitly); a new name is pinned to the latest. The owner is decided first: a ref
+    naming neither keeps the previous pin's (`pin_owner_for`), one with a version and no
+    owner means the agent owner's own; the version carries over only for the same owner."""
+    owner = project.owner_id
+    pinned = _plan_pins(previous)
     for ref in prd.skills:
-        if ref.version is None:
-            ref.version = pinned.get(ref.name)
-        doc = await library.resolve(db, project.owner_id, ref.name, ref.version)
+        if ref.owner_id == owner:
+            ref.owner_id = None
+            explicit_own = True
+        else:
+            explicit_own = False
+        before = pinned.get(ref.name)
+        if not explicit_own:
+            ref.owner_id = pin_owner_for(ref, pinned)
+        if ref.version is None and before is not None and before[1] == ref.owner_id:
+            ref.version = before[0]
+        if ref.owner_id is None and await library.get(db, owner, ref.name) is None:
+            shared = await library.shared_named(db, owner, ref.name)
+            if len(shared) > 1:
+                text = (
+                    f'More than one colleague shares a skill called "{ref.name}". '
+                    "Set its ownerId from list_skills."
+                )
+                return Outcome(text, is_error=True, invalid=True)
+            if shared:
+                ref.owner_id = shared[0].skill.owner_id
+        doc = await library.resolve(db, owner, ref.name, ref.version, ref.owner_id)
         if doc is None:
-            if ref.version is not None and await library.get(db, project.owner_id, ref.name):
+            if ref.version is not None and await library.get(db, owner, ref.name, ref.owner_id):
                 text = f'There\'s no version {ref.version} of the skill "{ref.name}".'
             else:
                 text = f'There\'s no skill called "{ref.name}".'
@@ -758,10 +803,18 @@ async def unshared_names(db: AsyncSession, project: Project) -> list[str]:
 
 
 async def list_skills(
-    data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
+    data: Any,
+    *,
+    db: AsyncSession,
+    project: Project,
+    collaborator: bool = False,
+    editor: User | None = None,
 ) -> Outcome:
-    """The owner's skills and Zerolag's: name, description, source and latest version; never
-    the skill text. A collaborator sees only the skills the latest plan already attaches."""
+    """The owner's skills, Zerolag's and those colleagues share with the owner (with the
+    colleague's email and `ownerId`): name, description, source and latest version; never
+    the skill text. A collaborator sees only the skills the latest plan already attaches; an
+    outside collaborator (helper mode: a collaborator who isn't a co-editor, `editor`) is
+    never told the colleague's email."""
     if data not in (None, {}):
         return Outcome("list_skills takes no input.", is_error=True)
     only = None
@@ -769,19 +822,22 @@ async def list_skills(
         latest = await latest_version(db, project.id)
         only = set(_plan_skills(latest.data if latest else None))
     listed = []
-    for skill in await library.visible(db, project.owner_id):
-        if only is not None and skill.name not in only:
+    for entry in await library.visible(db, project.owner_id):
+        if only is not None and entry.name not in only:
             continue
-        doc = await library.resolve(db, project.owner_id, skill.name, None)
+        by = entry.skill.owner_id if entry.shared else None
+        doc = await library.resolve(db, project.owner_id, entry.name, None, by)
         if doc is not None:
-            listed.append(
-                {
-                    "name": doc.name,
-                    "description": doc.description,
-                    "source": doc.source,
-                    "version": doc.version,
-                }
-            )
+            row = {
+                "name": doc.name,
+                "description": doc.description,
+                "source": doc.source,
+                "version": doc.version,
+            }
+            if by is not None:
+                outside = collaborator and editor is None
+                row |= {"ownerId": by} if outside else {"sharedBy": entry.shared_by, "ownerId": by}
+            listed.append(row)
     return Outcome(json.dumps(listed, ensure_ascii=False))
 
 
@@ -884,7 +940,9 @@ async def dispatch(
     if name == "list_knowledge":
         return await list_knowledge(data, db=db, project=project, collaborator=collaborator)
     if name == "list_skills":
-        return await list_skills(data, db=db, project=project, collaborator=collaborator)
+        return await list_skills(
+            data, db=db, project=project, collaborator=collaborator, editor=editor
+        )
     if name == "list_connections":
         return await list_connections(data, db=db, project=project, collaborator=collaborator)
     if name == "list_agents":

@@ -20,6 +20,7 @@ import {
   type PreviewReply,
   type PreviewRun,
   type ProjectAgent,
+  SHARED_TRY_BANNER,
 } from "@/lib/data";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -97,17 +98,21 @@ function NotReady({ project }: { project: ProjectAgent }) {
   );
 }
 
-/** Starts, shows and ends the preview session; the playground lives inside it. */
-function Session({
+/** Starts, shows and ends the person's own preview session; the playground lives inside it.
+ *  `shared`: someone the agent is shared with for use tries it (their own session, on their
+ *  account), with no approvals or ratings: those are the owner's. */
+export function Session({
   projectId,
   name,
   template,
   hasMemory,
+  shared = false,
 }: {
   projectId: string;
   name: string;
   template: AgentTemplate;
   hasMemory: boolean;
+  shared?: boolean;
 }) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
@@ -186,9 +191,11 @@ function Session({
   return (
     <section aria-labelledby="try-h" className="flex min-w-0 flex-col">
       <h2 id="try-h" className="text-xl font-semibold text-text">
-        Try your agent
+        {shared ? `Try ${name}` : "Try your agent"}
       </h2>
-      <p className="mt-1 text-[13px] text-muted">A private session with the agent Zerolag built. Nothing here reaches your customers.</p>
+      <p className="mt-1 text-[13px] text-muted">
+        {shared ? SHARED_TRY_BANNER : "A private session with the agent Zerolag built. Nothing here reaches your customers."}
+      </p>
       <div className="mt-4 flex flex-1 flex-col">
         {phase === "loading" ? (
           <Panel>
@@ -214,12 +221,12 @@ function Session({
                 {ENDED}
               </p>
             ) : (
-              <p className="mt-4 text-[15px] font-medium text-text">Talk to {name} before you deploy it</p>
+              <p className="mt-4 text-[15px] font-medium text-text">
+                {shared ? `Talk to ${name}` : `Talk to ${name} before you deploy it`}
+              </p>
             )}
             <p className="mt-1 max-w-sm text-[13px] text-muted">
-              {template === "chat"
-                ? "Zerolag starts a private copy of your agent to chat with."
-                : "Zerolag starts a private copy of your agent to send inputs to."}{" "}
+              {`Zerolag starts a private copy of ${shared ? "this" : "your"} agent to ${template === "chat" ? "chat with" : "send inputs to"}.`}{" "}
               A session lasts up to 15 minutes.
             </p>
             {error ? (
@@ -246,11 +253,11 @@ function Session({
                 {error}
               </p>
             ) : null}
-            <AgentApprovals agentId={projectId} />
+            <AgentApprovals agentId={projectId} shared={shared} />
             {template === "chat" ? (
-              <ChatPlayground key={session} projectId={projectId} name={name} hasMemory={hasMemory} onGone={gone} />
+              <ChatPlayground key={session} projectId={projectId} name={name} hasMemory={hasMemory} rate={!shared} onGone={gone} />
             ) : (
-              <IoPlayground key={session} projectId={projectId} onGone={gone} />
+              <IoPlayground key={session} projectId={projectId} rate={!shared} onGone={gone} />
             )}
           </>
         )}
@@ -348,11 +355,14 @@ function ChatPlayground({
   projectId,
   name,
   hasMemory,
+  rate,
   onGone,
 }: {
   projectId: string;
   name: string;
   hasMemory: boolean;
+  /** offer a rating on each answer (not for someone the agent is shared with for use) */
+  rate: boolean;
   onGone: () => void;
 }) {
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -414,7 +424,7 @@ function ChatPlayground({
                 <Markdown text={t.reply.output ?? ""} />
               )}
               {t.run ? <RunFacts run={t.run} /> : null}
-              {t.reply?.status === "succeeded" ? (
+              {rate && t.reply?.status === "succeeded" ? (
                 <RateRun projectId={projectId} runId={t.reply.run_id} from="test" />
               ) : null}
             </Message>
@@ -434,7 +444,7 @@ function ChatPlayground({
   );
 }
 
-function IoPlayground({ projectId, onGone }: { projectId: string; onGone: () => void }) {
+function IoPlayground({ projectId, rate, onGone }: { projectId: string; rate: boolean; onGone: () => void }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [reply, setReply] = useState<PreviewReply | null>(null);
@@ -542,7 +552,7 @@ function IoPlayground({ projectId, onGone }: { projectId: string; onGone: () => 
                 <Markdown text={reply.output} />
               ) : null}
               {run ? <RunFacts run={run} /> : null}
-              {reply.status === "succeeded" ? (
+              {rate && reply.status === "succeeded" ? (
                 <RateRun key={reply.run_id} projectId={projectId} runId={reply.run_id} from="test" />
               ) : null}
             </div>

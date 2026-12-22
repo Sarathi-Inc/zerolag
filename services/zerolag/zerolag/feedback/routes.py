@@ -37,6 +37,7 @@ from zerolag.sharing.access import (
     employee_helper,
     helper_job_ids,
     not_owner,
+    payer_id_of,
 )
 from zerolag.versions import cases as saved
 
@@ -113,7 +114,9 @@ async def rate_run(
             content = {"correction": correction, "step": step, "userId": None}
     else:
         try:
-            read = await activity.read_run(app, pid, body.run_id, body.origin)
+            # a test run is read from the rater's own test session
+            tester = payer_id_of(access) or owner_id
+            read = await activity.read_run(app, pid, body.run_id, body.origin, tester)
         except activity.NoSource:
             raise HTTPException(status_code=409, detail=activity.NO_SOURCE_MESSAGE) from None
         except activity._Unreadable:

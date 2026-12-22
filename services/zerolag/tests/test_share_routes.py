@@ -147,7 +147,9 @@ async def test_another_org_department_is_not_found(app):
             await c.aclose()
 
 
-async def test_only_ai_employees_are_shared_with_the_organisation(app):
+async def test_an_agent_without_a_built_version_is_not_shared(app):
+    """A chat or io agent is shared for use once it has a built version (2c); before that, and
+    for a task agent (`test_shared_preview`), the owner gets a sentence."""
     priya_c, priya = await _person(app, "priya@x.io")
     async with app.state.sessionmaker() as db:
         p = Project(owner_id=priya, title="Chat helper", prompt="", status="ready")
@@ -157,9 +159,7 @@ async def test_only_ai_employees_are_shared_with_the_organisation(app):
     try:
         r = await _put(priya_c, pid, "organisation")
         assert r.status_code == 409
-        assert (
-            r.json()["detail"] == "Only AI employees can be shared with your organisation for now."
-        )
+        assert r.json()["detail"] == "Build the agent before you share it."
     finally:
         await priya_c.aclose()
 

@@ -3,7 +3,11 @@ a zip), import from a GitHub link and edit (`build`). Each runs the Studio's own
 (`skills.manage`), saved as the token's: its version is authored "token", never moves what
 Delegate uses, and a skill a token creates starts with Delegate off. A token never deletes a
 skill or turns Delegate on, so those routes don't exist. Skill text is the owner's own, but a
-token may have written it, so it comes back as untrusted data."""
+token may have written it, so it comes back as untrusted data.
+
+A token sees the skills colleagues share with its person at that person's level: listed and
+read with the owner's email, changed only with an edit share (`?owner=<id>` picks one whose
+name clashes)."""
 
 from typing import Any
 
@@ -17,7 +21,7 @@ from zerolag.public_api.body import created, json_body
 from zerolag.public_api.core import Ctx, call
 from zerolag.skills import library, manage
 from zerolag.skills.format import SkillError
-from zerolag.skills.routes import _delegate_version, _pending, _prefs, _versions
+from zerolag.skills.routes import _delegate_version, _pending, _prefs, _sharing, _versions
 
 BAD_SKILL = (
     "A skill needs a name, a description and a body (all text), and may have files "
@@ -28,6 +32,14 @@ BAD_URL = "Give the link as `url`: a GitHub folder that holds a SKILL.md."
 NEEDS_LENGTH = "Send the upload with a Content-Length header."
 FORM_OVERHEAD = 1024 * 1024  # the form around the file
 NEEDS_MULTIPART = "Send the skill as a multipart form with a `file` (a SKILL.md or a zip)."
+
+
+def _skill_owner(ctx: Ctx) -> str | None:
+    """`?owner=`: a shared skill's owner (`/mcp`'s requests carry no query)."""
+    if not ctx.request.scope.get("query_string"):
+        return None
+    owner = ctx.request.query_params.get("owner")
+    return owner[:64] if owner else None
 
 
 def _refuse(exc: SkillError) -> OutsideRefused:
@@ -55,7 +67,8 @@ async def list_skills(ctx: Ctx) -> dict[str, Any]:
 async def list_skills_view(ctx: Ctx) -> dict[str, Any]:
     db, owner = ctx.db, ctx.owner.id
     out = []
-    for skill in await library.visible(db, owner):
+    for entry in await library.visible(db, owner):
+        skill = entry.skill
         versions = await _versions(db, skill)
         if not versions:
             continue
@@ -65,6 +78,7 @@ async def list_skills_view(ctx: Ctx) -> dict[str, Any]:
                 "description": views.untrusted(skill.description),
                 "source": skill.source,
                 "version": versions[0].version,
+                **_sharing(entry),
             }
         )
     return {"skills": out}
@@ -78,13 +92,15 @@ async def get_skill(ctx: Ctx, name: str) -> dict[str, Any]:
 
 async def get_skill_view(ctx: Ctx, name: str) -> dict[str, Any]:
     db = ctx.db
-    skill = await library.get(db, ctx.owner.id, name)
+    entry = await library.find(db, ctx.owner.id, name, _skill_owner(ctx))
+    skill = entry.skill if entry is not None else None
     versions = await _versions(db, skill) if skill is not None else []
-    if skill is None or not versions:
+    if entry is None or skill is None or not versions:
         raise OutsideRefused(404, manage.NO_SKILL)
     pref = (await _prefs(db, ctx.owner.id)).get(skill.id)
     latest = versions[0]
     return {
+        **_sharing(entry),
         "name": skill.name,
         "description": views.untrusted(latest.description),
         "source": skill.source,
@@ -92,8 +108,8 @@ async def get_skill_view(ctx: Ctx, name: str) -> dict[str, Any]:
         "body": views.untrusted(latest.body),
         "files": views.untrusted(dict(latest.files or {})),
         "license": views.untrusted(latest.license),
-        "delegate_version": _delegate_version(versions, pref) or None,
-        "pending_token_version": _pending(versions, pref),
+        "delegate_version": _delegate_version(versions, pref, entry.shared) or None,
+        "pending_token_version": _pending(versions, pref, entry.shared),
         "versions": [{"version": v.version, "author": v.author} for v in versions],
     }
 
@@ -197,15 +213,19 @@ async def edit_skill_view(ctx: Ctx, name: str, body: dict[str, Any]) -> dict[str
         given = manage.SkillEdit(**body)
     except (ValidationError, TypeError):
         raise OutsideRefused(422, BAD_EDIT) from None
-    return await _saved(ctx, manage.edit(ctx.db, ctx.owner.id, name, given, token_id=ctx.token.id))
+    work = manage.edit(
+        ctx.db, ctx.owner.id, name, given, token_id=ctx.token.id, skill_owner=_skill_owner(ctx)
+    )
+    return await _saved(ctx, work)
 
 
 async def save_skill_view(ctx: Ctx, body: dict[str, Any]) -> dict[str, Any]:
     """`/mcp`'s skill_save: a new version when the account has a skill of that name (a
-    Zerolag one is refused), else a new skill."""
+    Zerolag one is refused) or a colleague shares one with its person at edit level, else a
+    new skill of their own."""
     name = body.get("name")
-    existing = await library.get(ctx.db, ctx.owner.id, name) if isinstance(name, str) else None
-    if existing is None:
+    existing = await library.find(ctx.db, ctx.owner.id, name) if isinstance(name, str) else None
+    if existing is None or existing.level == "use":
         return await create_skill_view(ctx, body)
     rest = {k: v for k, v in body.items() if k != "name"}
     return await edit_skill_view(ctx, existing.name, rest)

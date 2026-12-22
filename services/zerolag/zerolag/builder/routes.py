@@ -270,7 +270,8 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     `orgs.access`); an edit share wins, then a collaborator row. A co-editor's or a
     collaborator's row has `needs_you` always false and `runs_week` counting only their own
     runs (a collaborator's tests); a "use" row holds only `id`, `title`, `status`, `ownerEmail`,
-    `isEmployee`, `access` and the person's own finished jobs this week (`runs_week`). An
+    `isEmployee`, `access`, the person's own finished jobs this week (`runs_week`) and, for a
+    chat or io agent, `tryPage` (`preview.try_page`: its template and memory, or null). An
     agent whose owner is disabled is left out (`sharing.access`)."""
     db = scope.db
     collaborating = set(
@@ -341,15 +342,20 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
             )
         else:
             # A person using it sees what it is and their own runs, none of the owner's
-            # builder, plan, version, test or deployment figures.
-            out.append(
-                {
-                    **{k: r[k] for k in ("id", "title", "status")},
-                    "runs_week": own.get(r["id"], 0),
-                    **shared,
-                    "access": "use",
-                }
-            )
+            # builder, plan, version, test or deployment figures; a chat or io agent also
+            # what its Try page needs (`tryPage`, null when they can't try it yet).
+            from zerolag.runtime.preview import try_page
+
+            row = {
+                **{k: r[k] for k in ("id", "title", "status")},
+                "runs_week": own.get(r["id"], 0),
+                **shared,
+                "access": "use",
+            }
+            if not shared["isEmployee"]:
+                project = next(p for p, _ in found if p.id == r["id"])
+                row["tryPage"] = await try_page(db, project)
+            out.append(row)
     return out
 
 
@@ -535,6 +541,7 @@ async def approve_project(
         if override is not None and override != latest.data["modelTier"]["tier"]:
             latest = await _override_tier(request, db, project, latest, override)
         latest.approved_at = datetime.now(UTC)
+        latest.payer_id = payer_id_of(access)
         try:
             await start_build(
                 request.app,
@@ -598,6 +605,7 @@ async def approve_project(
     if latest.data.get("template") == EMPLOYEE:
         # An AI employee is activated, never built: no code, no container, no deploy.
         latest.approved_at = datetime.now(UTC)
+        latest.payer_id = payer_id_of(access)
         await _retitle(db, project)
         before = await current_version(db, project.id)
         await end_dropped_team(db, project, latest)  # before activate moves the active plan
@@ -614,13 +622,17 @@ async def approve_project(
             # Level 8: its Hidden and Core tests are written in the background when it has none.
             from zerolag.autonomy import pools  # pools run agents, which import this module
 
-            pools.after_plan_version(request.app, project.id, project.owner_id)
+            payer = payer_id_of(access)  # a co-editor's plan: its tests are on them
+            pools.after_plan_version(
+                request.app, project.id, project.owner_id, **({"payer_id": payer} if payer else {})
+            )
         return await agent_view(access, request.app.state.settings, project)
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:
         latest = await _override_tier(request, db, project, latest, override)
     latest.approved_at = datetime.now(UTC)
+    latest.payer_id = payer_id_of(access)
     await _retitle(db, project)
     try:  # sets `building`, commits, then runs the build in the background
         await start_build(

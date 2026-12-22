@@ -116,7 +116,7 @@ class Share(Base):
         CheckConstraint(
             "audience_kind <> 'person' OR level = 'edit'", name="ck_shares_person_edit"
         ),
-        # A collection is shared for use with a group only (migration 0074).
+        # A collection is shared for use with a group only (migration 0077).
         CheckConstraint(
             "kind <> 'wiki' OR (level = 'use' AND audience_kind <> 'person')",
             name="ck_shares_wiki_use",

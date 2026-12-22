@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0074"]
+    assert script.get_heads() == ["0077"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 75)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 78)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1675,3 +1675,64 @@ def test_0072_a_coeditors_release_is_theirs() -> None:
     command.upgrade(cfg, "head")
     asyncio.run(run("UPDATE deploy_events SET actor = 'editor'"))
     assert asyncio.run(run("SELECT actor FROM deploy_events")) == [("editor",)]
+
+
+def test_0075_payer_on_plan_versions_and_builds() -> None:
+    """0075: a plan version and a build keep who pays for the work that follows them; a payer
+    whose account is deleted becomes NULL (the owner's), and the downgrade drops the columns."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "head")
+    for uid in ("u1", "u2"):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, kind, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 'agent', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO prd_versions (id, project_id, owner_id, version, data, created_at, "
+            "payer_id) VALUES ('prd_1', 'p1', 'u1', 1, '{}', now(), 'u2')"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO builds (id, project_id, owner_id, prd_version, status, round, stages, "
+            "cases, checks, candidate, created_at, payer_id) VALUES ('bld_1', 'p1', 'u1', 1, "
+            "'ready', 0, '[]', '[]', '[]', false, now(), 'u2')"
+        )
+    )
+    asyncio.run(run("DELETE FROM users WHERE id = 'u2'"))
+    assert asyncio.run(run("SELECT payer_id FROM prd_versions")) == [(None,)]
+    assert asyncio.run(run("SELECT payer_id FROM builds")) == [(None,)]
+    command.downgrade(cfg, "0074")
+    cols = asyncio.run(
+        run(
+            "SELECT table_name FROM information_schema.columns WHERE column_name = 'payer_id' "
+            "AND table_name IN ('prd_versions', 'builds')"
+        )
+    )
+    assert cols == []
+    command.upgrade(cfg, "head")

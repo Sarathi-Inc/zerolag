@@ -1,5 +1,6 @@
-"""/api/projects/{id}/sharing, invite links and collaborators; POST /api/invites/preview and
-POST /api/invites/accept (the token travels in the body, never the URL)."""
+"""/api/projects/{id}/sharing, invite links and collaborators; POST /api/agents/{id}/copy (your
+own copy of an agent you can use); POST /api/invites/preview and POST /api/invites/accept (the
+token travels in the body, never the URL)."""
 
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -15,6 +16,7 @@ from zerolag.builder.models import Project
 from zerolag.http import require_json
 from zerolag.sharing import service
 from zerolag.sharing.access import Agent, OwnerAgent
+from zerolag.sharing.copy import copy_agent
 from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink
 
 router = APIRouter(tags=["sharing"], dependencies=[Depends(require_json)])
@@ -26,6 +28,13 @@ INVALID = "This invite link isn't valid."
 
 def _iso(dt: datetime) -> str:
     return dt.isoformat()
+
+
+@router.post("/api/agents/{project_id}/copy", status_code=201)
+async def make_copy(project_id: str, user: CurrentUser, db: Db, request: Request) -> dict:
+    """Your own copy of an agent you can use: its id, and what was not copied."""
+    project, not_copied = await copy_agent(request.app, db, user, project_id)
+    return {"id": project.id, "notCopied": not_copied}
 
 
 @router.post("/api/projects/{project_id}/invite-links", status_code=201)

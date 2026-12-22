@@ -52,6 +52,7 @@ async def activate(
     *,
     actor: str = "owner",
     actor_id: str | None = None,
+    routines_on: bool = True,
 ) -> Employee:
     """Create or update the employee from plan `prd_version` of `project`. The caller owns the
     project and commits.
@@ -63,7 +64,8 @@ async def activate(
     The employee's versions follow (`_sync_version`), credited to `actor` (who approved
     the plan: "owner", "editor", "collaborator" or "token"; `actor_id` the co-editor or
     collaborator); closing an improvement made stale by a
-    new plan version is the caller's job, after commit."""
+    new plan version is the caller's job, after commit. With `routines_on` False (a copy) its
+    new routines start off, for the owner to turn on."""
     plan = await load_plan(db, project.id, prd_version)
     owner_id, agent_id = project.owner_id, project.id
     await db.execute(
@@ -99,7 +101,7 @@ async def activate(
         if chat is not None:
             chat.title = plan.role.name
 
-    await _sync_routines(db, employee, plan.routines)
+    await _sync_routines(db, employee, plan.routines, routines_on)
     await sync_app_permissions(db, owner_id, agent_id, plan)
     if plan.knowledge_bases:
         await attach_knowledge(db, owner_id, agent_id, plan.knowledge_bases)
@@ -144,7 +146,9 @@ def _limits(routine: Routine) -> dict[str, Any] | None:
     return routine.limits.model_dump(mode="json", by_alias=False) if routine.limits else None
 
 
-async def _sync_routines(db: AsyncSession, employee: Employee, routines: list[Routine]) -> None:
+async def _sync_routines(
+    db: AsyncSession, employee: Employee, routines: list[Routine], enabled: bool = True
+) -> None:
     have = {
         r.key: r
         for r in (
@@ -160,7 +164,7 @@ async def _sync_routines(db: AsyncSession, employee: Employee, routines: list[Ro
     for key, plan in wanted.items():
         row = have.get(key)
         if row is None:
-            row = EmployeeRoutine(employee_id=employee.id, key=key, enabled=True)
+            row = EmployeeRoutine(employee_id=employee.id, key=key, enabled=enabled)
             db.add(row)
         else:
             # The owner's state, and each person's who turned it on for themselves.
