@@ -4,7 +4,8 @@ the public proxy and by Zerolag's own readers, at `http://native.zerolag.interna
 where `<name>` is the agent's scope name (`native/<project_id>/<env>/<session>`) followed by
 the agent's own path (`…/deployed/` + `/v1/runs`: a deployed scope's session is empty).
 
-- Resolution: a `deployed` scope is the project's `AgentRuntime` while it is `running` at
+- Resolution: a `deployed` scope is the project's `AgentRuntime` while it is `running` (or
+  `deploying` over a native deployment that still serves) at
   that name (key: its hash; model token: sealed); a `preview` scope is the project's live
   Try session at that name (key and token in memory); a `check` scope is only what a build
   check registered in `app.state.native_checks` (name -> its own ASGI app), served as is.
@@ -113,15 +114,23 @@ def open_sealed(app: FastAPI, sealed: str | None) -> str:
 
 
 async def deployed_row(app: FastAPI, scope: AgentScope) -> AgentRuntime | None:
-    """The project's runtime record while it runs at this scope's name."""
+    """The project's runtime record while it runs at this scope's name. A redeploy in flight
+    (`deploying`) still serves the deployment it replaces, on its build and token, until the
+    switch commits, as a container kept serving: only when the record already points at this
+    scope with a sealed token. A first deploy, or one after an undeploy (which clears both),
+    has nothing to serve yet."""
     if scope.env != "deployed" or scope.session:
         return None
     async with app.state.sessionmaker() as s:
         rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == scope.project_id))
         await s.commit()  # no connection held while the agent runs
+    if rt is None:
+        return None
+    serving = rt.deployed_status == "running" or (
+        rt.deployed_status == "deploying" and bool(rt.agent_token_sealed)
+    )
     if (
-        rt is None
-        or rt.deployed_status != "running"
+        not serving
         or rt.deployed_container != scope.name()
         or not rt.deployed_build_id
         or not rt.agent_key_hash

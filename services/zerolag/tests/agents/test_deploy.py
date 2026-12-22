@@ -4,6 +4,8 @@ it at the same public address. Task agents keep their container."""
 
 # ruff: noqa: F401
 
+import asyncio
+
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -174,4 +176,89 @@ async def test_task_deploy_still_uses_a_container(app, fake_target):
     assert rt.deployed_container == "zl-deployed-refund-helper"
     assert rt.deployed_build_id == build_id
     assert rt.agent_token_sealed is None
+    await c.aclose()
+
+
+async def _held_finish(monkeypatch) -> tuple:
+    """`_finish_native` waits for `go` before switching: (entered, go)."""
+    entered, go = asyncio.Event(), asyncio.Event()
+    real = deploy._finish_native
+
+    async def held(app, plan):
+        entered.set()
+        await go.wait()
+        await real(app, plan)
+
+    monkeypatch.setattr(deploy, "_finish_native", held)
+    return entered, go
+
+
+@pytest.fixture
+async def hold(monkeypatch):
+    """`hold()` holds `_finish_native` from then on; it is always let go when the test ends
+    (pass or fail)."""
+    made: list = []
+
+    async def arm() -> tuple:
+        made.append(await _held_finish(monkeypatch))
+        return made[-1]
+
+    yield arm
+    for _entered, go in made:
+        go.set()
+
+
+async def test_redeploy_window_keeps_serving_the_old_build(app, upstream_mock, no_containers, hold):
+    """While a native redeploy is `deploying`, the agent still answers, on the build it served,
+    until the switch commits (a container kept serving too)."""
+    Upstream(upstream_mock)
+    c, owner = await login(app)
+    pid, first = await ready_project(app, owner)
+    v1, v2 = await _two_ready_versions(app, owner, pid, first)
+    r, _ = await deploy_now(app, c, pid)
+    key = r.json()["apiKey"]
+    served = (await runtime(app, pid)).deployed_build_id
+    assert served == v2
+    entered, go = await hold()
+    await deploy._start_deploy(app, pid, False, build_id=v1, actor="owner")  # as a revert does
+    await asyncio.wait_for(entered.wait(), 10)
+    rt = await runtime(app, pid)
+    assert rt.deployed_status == "deploying" and rt.deployed_build_id == served
+    async with public_client(app) as pub:
+        during = await pub.post("/agents/refund-helper/v1/runs", json=ASK, headers=bearer(key))
+    assert during.status_code == 200, during.text
+    assert [k[1] for k in app.state.native_apps] == [served]
+    go.set()
+    await deploy.settle(app, pid)
+    rt = await runtime(app, pid)
+    assert rt.deployed_status == "running" and rt.deployed_build_id == v1
+    await c.aclose()
+
+
+async def test_first_deploy_and_redeploy_after_undeploy_404_while_deploying(
+    app, upstream_mock, no_containers, hold
+):
+    Upstream(upstream_mock)
+    c, owner = await login(app)
+    pid, _ = await ready_project(app, owner)
+    entered, go = await hold()
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    key = r.json()["apiKey"]
+    await asyncio.wait_for(entered.wait(), 10)
+    async with public_client(app) as pub:
+        first = await pub.post("/agents/refund-helper/v1/runs", json=ASK, headers=bearer(key))
+    assert first.status_code == 404, first.text
+    go.set()
+    await deploy.settle(app, pid)
+    assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
+    entered.clear()
+    go.clear()
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    key = r.json()["apiKey"]
+    await asyncio.wait_for(entered.wait(), 10)
+    async with public_client(app) as pub:
+        again = await pub.post("/agents/refund-helper/v1/runs", json=ASK, headers=bearer(key))
+    assert again.status_code == 404, again.text
+    go.set()
+    await deploy.settle(app, pid)
     await c.aclose()
