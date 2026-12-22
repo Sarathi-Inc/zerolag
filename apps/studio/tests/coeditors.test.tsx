@@ -21,7 +21,10 @@ import { chatKindFor, loadEmployee } from "@/lib/employees";
 import { SharePanel } from "@/components/studio/share-dialog";
 import { SharingActions } from "@/components/studio/agent-header";
 import { SharedRosterRow } from "@/components/studio/agent-row";
-import { AGENT_TABS, tabsFor } from "@/components/studio/agent-tabs";
+import { AGENT_TABS, landingTab, redirectFor, tabPath, tabsFor } from "@/components/studio/agent-tabs";
+import { ImprovePanelView, OWNER_APPROVES, triggerText } from "@/components/studio/improve-panel";
+import { changeLineText, versionByline } from "@/components/studio/project-changes";
+import type { Improvement } from "@/lib/data";
 
 const mockFetch = (body: unknown, status = 200) => {
   const f = vi.fn(async () => new Response(status === 204 ? null : JSON.stringify(body), { status }));
@@ -188,5 +191,112 @@ describe("an AI employee's chat by role", () => {
     const f = mockFetch({ id: "emp_1", agent_id: "prj_1", name: "Helper", status: "active", chat_thread_id: "t", busy: false, access: "edit", routines: [], runs: [] });
     expect((await loadEmployee("prj_1", true))?.name).toBe("Helper");
     expect(call(f)[0]).toBe("/api/employees/prj_1");
+  });
+});
+
+const review = {
+  id: "i1",
+  status: "review",
+  stage: null,
+  attempt: 1,
+  maxAttempts: 3,
+  baseVersion: 1,
+  proposedVersion: 2,
+  sentence: "Greets people by name.",
+  oldRules: "",
+  newRules: "",
+  diff: [],
+  livePassed: 1,
+  liveTotal: 1,
+  candidatePassed: 1,
+  candidateTotal: 1,
+  regressions: 0,
+  results: [],
+  feedback: [],
+  error: null,
+  canApprove: true,
+  approveBlocked: null,
+  canRetry: false,
+  trigger: "editor",
+  askReason: null,
+  createdAt: "2026-12-10T10:00:00Z",
+  finishedAt: null,
+} as unknown as Improvement;
+
+describe("a co-editor's improvements", () => {
+  const panel = (props: object) =>
+    render(ImprovePanelView, {
+      latest: { improvement: review, waitingFixes: 0, suggest: false },
+      sentence: "Greets people by name.",
+      busy: false,
+      error: null,
+      onSentence: noop,
+      onStart: noop,
+      onApprove: noop,
+      onRetry: noop,
+      onDiscard: noop,
+      ...props,
+    });
+
+  it("shows Approve to a co-editor, never to an outside collaborator", () => {
+    const editor = panel({ collaborator: true, editor: true });
+    expect(editor).toContain(">Approve<");
+    expect(editor).not.toContain(OWNER_APPROVES.replace("'", "&#x27;"));
+    const outside = panel({ collaborator: true });
+    expect(outside).not.toContain(">Approve<");
+    expect(outside).toContain(OWNER_APPROVES.replace("'", "&#x27;"));
+  });
+
+  it("says a co-editor started it", () => {
+    expect(triggerText("editor")).toBe("Started by a co-editor");
+    expect(triggerText("editor", true)).toBe("Started by a co-editor");
+    expect(panel({ collaborator: true, editor: true })).toContain("Started by a co-editor");
+  });
+});
+
+describe("Changes lines for a co-editor's work", () => {
+  const line = { summary: "Added a saved test case.", actor: "editor" as const, actorEmail: "bo@example.com" };
+  it("names the co-editor to the owner and other co-editors, and says you to them", () => {
+    expect(changeLineText(line, "2h ago")).toBe("Added a saved test case. · by bo@example.com · 2h ago");
+    expect(changeLineText(line, "2h ago", true, "cy@example.com")).toBe("Added a saved test case. · by bo@example.com · 2h ago");
+    expect(changeLineText(line, "2h ago", true, "bo@example.com")).toBe("Added a saved test case. · by you · 2h ago");
+  });
+
+  it("says a co-editor when no email is given (an outside collaborator reading it)", () => {
+    expect(changeLineText({ ...line, actorEmail: null }, "2h ago", true)).toBe("Added a saved test case. · by a co-editor · 2h ago");
+  });
+
+  it("names who made a version", () => {
+    expect(versionByline(line)).toBe("By bo@example.com");
+    expect(versionByline(line, "bo@example.com")).toBe("By you");
+    expect(versionByline({ actor: "editor", actorEmail: null })).toBe("By a co-editor");
+    expect(versionByline({ actor: "collaborator" })).toBe("By a collaborator");
+    expect(versionByline({ actor: "owner" })).toBeNull();
+  });
+
+  it("still says the owner's lines are the owner's to a co-editor", () => {
+    expect(changeLineText({ summary: "Added a saved test case.", actor: "owner" }, "2h ago", true)).toBe(
+      "Added a saved test case. · by the owner · 2h ago",
+    );
+  });
+});
+
+describe("an editor's tabs", () => {
+  it("never lands an editor on a remembered Runs or Deploy tab", () => {
+    expect(landingTab(false, "runs", true)).toBe("try");
+    expect(landingTab(false, "deploy", true)).toBe("try");
+    expect(landingTab(false, "activity", true)).toBe("try");
+    expect(landingTab(false, "learning", true)).toBe("learning");
+    expect(landingTab(false, "runs")).toBe("runs");
+    expect(tabPath("runs", false, true)).toBeNull();
+    expect(tabPath("runs", false)).toBe("/runs");
+  });
+
+  it("sends an editor on Runs or Deploy to the workspace's first tab", () => {
+    expect(redirectFor("/agents/prj_1/runs", "prj_1", false, true)).toBe("/agents/prj_1/try");
+    expect(redirectFor("/agents/prj_1/deploy", "prj_1", false, true)).toBe("/agents/prj_1/try");
+    expect(redirectFor("/agents/prj_1/activity", "prj_1", false, true)).toBe("/agents/prj_1/try");
+    expect(redirectFor("/agents/prj_1/learning", "prj_1", false, true)).toBeNull();
+    expect(redirectFor("/agents/prj_1/runs", "prj_1", false)).toBeNull();
   });
 });

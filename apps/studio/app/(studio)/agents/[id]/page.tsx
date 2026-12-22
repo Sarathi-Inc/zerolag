@@ -36,10 +36,11 @@ function EmployeeOverview() {
 function Landing() {
   const { id } = useAgent();
   const router = useRouter();
+  const editor = useRole() === "editor";
   useEffect(() => {
-    const tab = landingTab(false, useStudio.getState().lastTabByAgent[id]);
-    router.replace(`/agents/${id}${tabPath(tab, false) ?? "/try"}`);
-  }, [id, router]);
+    const tab = landingTab(false, useStudio.getState().lastTabByAgent[id], editor);
+    router.replace(`/agents/${id}${tabPath(tab, false, editor) ?? "/try"}`);
+  }, [id, router, editor]);
   return null;
 }
 

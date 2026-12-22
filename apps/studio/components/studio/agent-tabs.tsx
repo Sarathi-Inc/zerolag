@@ -49,20 +49,21 @@ export function tabsFor(employee: boolean, editor = false): readonly AgentTab[] 
   return editor ? all.filter((t) => !OWNER_ONLY_TABS.includes(t.slug)) : all;
 }
 
-/** The path of a tab for this kind of agent, or null when it has no such tab. */
-export function tabPath(slug: AgentTabSlug, employee: boolean): string | null {
-  return tabsFor(employee).find((t) => t.slug === slug)?.path ?? null;
+/** The path of a tab for this kind of agent, or null when it has no such tab (`editor`: a
+ *  co-editor has no Runs or Deploy). */
+export function tabPath(slug: AgentTabSlug, employee: boolean, editor = false): string | null {
+  return tabsFor(employee, editor).find((t) => t.slug === slug)?.path ?? null;
 }
 
 /**
  * Where opening an agent lands: an AI employee always opens on its chat; another agent on
- * the tab used last (when it has that tab), else Try.
+ * the tab used last (when the reader has that tab: a co-editor has no Runs or Deploy), else Try.
  */
-export function landingTab(employee: boolean, last: string | undefined): AgentTabSlug {
+export function landingTab(employee: boolean, last: string | undefined, editor = false): AgentTabSlug {
   if (employee) return "overview";
   // a tab remembered from before the redesign lands on its new home (Activity on Runs)
   const moved = last !== undefined && Object.hasOwn(AGENT_MOVED, last) ? AGENT_MOVED[last].slice(1) : last;
-  if (!isTabSlug(moved) || tabPath(moved, false) === null) return "try";
+  if (!isTabSlug(moved) || tabPath(moved, false, editor) === null) return "try";
   return moved;
 }
 
@@ -102,9 +103,10 @@ export const AGENT_MOVED: Readonly<Record<string, string>> = {
 /**
  * Where a URL under /agents/[id] must go instead, or null to stay: an old tab goes to its new
  * home (an employee's Settings is global), and a tab this kind of agent doesn't have (an
- * employee's Deploy or Try, an agent's Role) goes to its first view. Bookmarks keep working.
+ * employee's Deploy or Try, an agent's Role, a co-editor's Runs or Deploy) goes to its first
+ * view. Bookmarks keep working.
  */
-export function redirectFor(pathname: string, agentId: string, employee: boolean): string | null {
+export function redirectFor(pathname: string, agentId: string, employee: boolean, editor = false): string | null {
   const base = `/agents/${agentId}`;
   const first = employee ? base : `${base}/try`;
   const seg = pathname.slice(base.length).split("/")[1];
@@ -112,9 +114,12 @@ export function redirectFor(pathname: string, agentId: string, employee: boolean
   const moved = employee ? EMPLOYEE_MOVED : AGENT_MOVED;
   if (Object.hasOwn(moved, seg)) {
     const to = moved[seg];
-    return to === "/settings" ? to : `${base}${to}`;
+    if (to === "/settings") return to;
+    // an old tab whose new home the reader doesn't have (Activity is Runs) goes to the first view
+    const home = to.slice(1);
+    return isTabSlug(home) && tabPath(home, employee, editor) === null ? first : `${base}${to}`;
   }
-  if (isTabSlug(seg)) return tabPath(seg, employee) === null ? first : null;
+  if (isTabSlug(seg)) return tabPath(seg, employee, editor) === null ? first : null;
   // the other kind's old tabs
   return Object.hasOwn(EMPLOYEE_MOVED, seg) || Object.hasOwn(AGENT_MOVED, seg) ? first : null;
 }
