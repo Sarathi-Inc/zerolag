@@ -25,7 +25,7 @@ For each level:
 | 7 | Learning agent (feedback, saved tests, versions, the improver) | Built (2026-12-10) |
 | 8 | Self-evolving agent (the loop, held to a release standard) | Built (2026-12-17) |
 | 9 | Multi-agent (hand-offs, teams of your own agents) | Built (2026-12-17) |
-| 10 | Organisations, departments and sharing | Planned (after Level 9) |
+| 10 | Organisations, departments and sharing | Built (2026-12-22) |
 
 Alongside the levels: **Skills** (built 2026-12-18, next to Level 9; owner decision): an account
 library of instruction-only skills (Zerolag's starter skills, imported from GitHub, or your own)
@@ -373,7 +373,7 @@ work and nothing it started goes live.
 
 ---
 
-## Level 10 — Organisations, departments and sharing (in progress)
+## Level 10 — Organisations, departments and sharing (built)
 
 > Added 2026-12-17 (owner decision); comes after Level 9 is built. Called **departments** (not
 > teams) so it never clashes with Level 9's teams of agents.
@@ -421,8 +421,7 @@ organisation admin, can delete it. A department that still has collections can't
 (final review 2026-12-22): its collections are deleted first, and nothing about them changes
 before that. A copy connects only the collections its new owner can read. Known: a group
 collection's documents are extracted into the graph with its creator's active ontology.
-Plan 4 (sharing memory facts and app connections) built 2026-12-22, not
-merged yet: an owner shares a fact they stated (active, not sensitive, always applies) with their
+Plan 4 (sharing memory facts and app connections) built and deployed 2026-12-22: an owner shares a fact they stated (active, not sensitive, always applies) with their
 organisation or a department, read-only, in its own labelled and capped section of colleagues'
 Delegate and AI employee memory, never on helper, outside or private threads, the builder or
 deployed agents; and shares an app connection at Read only, Draft or Act (each action approved),
@@ -430,7 +429,7 @@ with an approver in the organisation. A person's own connection wins; only their
 employees use a shared one, called as its owner, never with "Always allow" or the auto-limit;
 drafts ask the person, act cards go to the approver, who never sees the results; withdrawing
 expires waiting cards and stops waiting work; secrets and config never show in shared views,
-`/v1` or `/mcp`. Plan 5 (budget, admin page, handing over) built 2026-12-22, not merged yet:
+`/v1` or `/mcp`. Plan 5 (budget, admin page, handing over) built and deployed 2026-12-22, completing Level 10:
 organisation daily and monthly totals (null = no organisation limit), set only by the platform admin,
 who also sees each organisation's spend and can make an enabled member admin when every admin is
 disabled; each person's share is their daily cap, which an organisation admin can lower, clear or raise

@@ -79,9 +79,9 @@ QUESTION = {
     "allow_other": True,
 }
 DECLINE = {
-    "explanation": "I can't build that yet. Departments and sharing aren't available.",
+    "explanation": "I can't build that yet. Voice agents aren't available.",
     "not_yet": [
-        "Organisations, departments and sharing",
+        "Voice agents",
         "Finding new skills on its own",
     ],
     "closest_version": "I can build an agent you paste an email into that drafts a reply. "
@@ -574,12 +574,12 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     assert rendered == expected
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
-    # only the named items, in capabilities() order (Level 10 before a later release)
-    assert rendered.index("Organisations, departments and sharing (Level 10)") < rendered.index(
-        "Finding new skills on its own (a later release)"
+    # only the named items, in capabilities() order
+    assert rendered.index("Finding new skills on its own (a later release)") < rendered.index(
+        "Voice agents (a later release)"
     )
     assert "Improving and rolling back on its own" not in rendered
-    assert "Level 7" not in rendered and "Voice agents" not in rendered
+    assert "Level 7" not in rendered and "Teams with agents outside Zerolag" not in rendered
     assert p.status == "conversing"
     assert await _versions(app, pid) == []
 
