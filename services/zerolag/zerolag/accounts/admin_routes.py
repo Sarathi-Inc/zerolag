@@ -12,7 +12,15 @@ from zerolag.accounts.deps import Db, require_admin
 from zerolag.accounts.models import User
 from zerolag.accounts.routes import _EMAIL_RE
 from zerolag.http import require_json
-from zerolag.proxy.limits import effective_cap, monthly_cap, spent_this_month, spent_today
+from zerolag.orgs.models import Organisation, OrgMember
+from zerolag.proxy.limits import (
+    effective_cap,
+    monthly_cap,
+    org_spent_this_month,
+    org_spent_today,
+    spent_this_month,
+    spent_today,
+)
 
 # Both checks sit on the router, so a new route can't forget them: the CSRF guard first (it
 # only looks at body-carrying methods), then admins only.
@@ -33,6 +41,25 @@ class UserPatch(BaseModel):
     disabled: bool | None = None
     daily_cap_usd: Annotated[Decimal, _CAP] | None = None
     monthly_cap_usd: Annotated[Decimal, _CAP] | None = None
+
+
+# An organisation's totals: dollars with two decimals.
+_ORG_CAP = Field(ge=0, le=100000, decimal_places=2)
+
+
+class OrgPatch(BaseModel):
+    daily_cap_usd: Annotated[Decimal, _ORG_CAP] | None = None
+    monthly_cap_usd: Annotated[Decimal, _ORG_CAP] | None = None
+
+
+class OrgAdminIn(BaseModel):
+    user_id: str
+
+
+_FOUNDING_ONLY = "Only founding admins can change spending limits."
+_NO_ORG = "No such organisation."
+_HAS_ADMIN = "This organisation already has a working admin."
+_NOT_ENABLED_MEMBER = "Choose an enabled member of this organisation."
 
 
 def _money(x: Decimal) -> str:
@@ -90,7 +117,7 @@ async def patch_user(user_id: str, body: UserPatch, request: Request, admin: Adm
     settings = request.app.state.settings
     sent = body.model_fields_set
     if sent & {"daily_cap_usd", "monthly_cap_usd"} and not is_founding_admin(admin, settings):
-        raise HTTPException(403, "Only founding admins can change spending limits.")
+        raise HTTPException(403, _FOUNDING_ONLY)
     target = await db.get(User, user_id)
     if target is None:
         raise HTTPException(404, "No such user.")
@@ -114,3 +141,92 @@ async def patch_user(user_id: str, body: UserPatch, request: Request, admin: Adm
         target.monthly_cap_usd = body.monthly_cap_usd
     await db.flush()
     return await _row(db, target, settings, datetime.now(UTC))
+
+
+async def _org_row(db, org: Organisation, now: datetime) -> dict:
+    people = (
+        await db.execute(
+            select(OrgMember.role, User.id, User.email, User.disabled_at)
+            .join(User, User.id == OrgMember.user_id)
+            .where(OrgMember.org_id == org.id)
+            .order_by(User.email)
+        )
+    ).all()
+    admins = [p for p in people if p.role == "admin"]
+    # Every admin is disabled: nobody can run the organisation until Zerolag names one.
+    stuck = not any(p.disabled_at is None for p in admins)
+    return {
+        "id": org.id,
+        "name": org.name,
+        "members": len(people),
+        "admins": [p.email for p in admins],
+        "no_working_admin": stuck,
+        # Who can be made admin: listed only while the organisation needs one.
+        "enabled_members": [
+            {"id": p.id, "email": p.email} for p in people if stuck and p.disabled_at is None
+        ],
+        "daily_cap_usd": None if org.daily_cap_usd is None else _money(org.daily_cap_usd),
+        "monthly_cap_usd": None if org.monthly_cap_usd is None else _money(org.monthly_cap_usd),
+        "spent_today": _money(await org_spent_today(db, org.id, now)),
+        "spent_this_month": _money(await org_spent_this_month(db, org.id, now)),
+    }
+
+
+async def _org(db, org_id: str, *, lock: bool = False) -> Organisation:
+    q = select(Organisation).where(Organisation.id == org_id)
+    if lock:
+        q = q.with_for_update()
+    org = await db.scalar(q.execution_options(populate_existing=True))
+    if org is None:
+        raise HTTPException(404, _NO_ORG)
+    return org
+
+
+@router.get("/organisations")
+async def list_organisations(db: Db) -> dict:
+    now = datetime.now(UTC)
+    orgs = (
+        await db.scalars(select(Organisation).order_by(Organisation.name, Organisation.id))
+    ).all()
+    # A few lookups per organisation: fine while there are few; group them if it grows.
+    return {"organisations": [await _org_row(db, o, now) for o in orgs]}
+
+
+@router.patch("/organisations/{org_id}")
+async def patch_organisation(
+    org_id: str, body: OrgPatch, request: Request, admin: Admin, db: Db
+) -> dict:
+    sent = body.model_fields_set
+    if sent and not is_founding_admin(admin, request.app.state.settings):
+        raise HTTPException(403, _FOUNDING_ONLY)
+    org = await _org(db, org_id, lock=True)
+    if "daily_cap_usd" in sent:
+        org.daily_cap_usd = body.daily_cap_usd
+    if "monthly_cap_usd" in sent:
+        org.monthly_cap_usd = body.monthly_cap_usd
+    await db.flush()
+    return await _org_row(db, org, datetime.now(UTC))
+
+
+@router.post("/organisations/{org_id}/admins")
+async def add_organisation_admin(org_id: str, body: OrgAdminIn, db: Db) -> dict:
+    """Only for an organisation whose every admin is disabled: name one of its enabled
+    members admin. Otherwise the organisation's own admins decide its roles."""
+    org = await _org(db, org_id, lock=True)  # the lock keeps two fixes from racing
+    now = datetime.now(UTC)
+    if not (await _org_row(db, org, now))["no_working_admin"]:
+        raise HTTPException(409, _HAS_ADMIN)
+    member = await db.scalar(
+        select(OrgMember)
+        .join(User, User.id == OrgMember.user_id)
+        .where(
+            OrgMember.org_id == org.id,
+            OrgMember.user_id == body.user_id,
+            User.disabled_at.is_(None),
+        )
+    )
+    if member is None:
+        raise HTTPException(400, _NOT_ENABLED_MEMBER)
+    member.role = "admin"
+    await db.flush()
+    return await _org_row(db, org, now)
