@@ -423,12 +423,20 @@ platform admin sets the totals (Settings, Admin, Organisations); an organisation
 plan 5 shipped, a one-person organisation took its member's daily and monthly caps as its totals, and
 those totals clear to "no limit" when a second member joins. Each person's **share** is their daily
 cap: an organisation admin can lower it, clear it back to the default, or raise it up to the
-organisation's daily total (the platform default when there is no total). The monthly per-person limit
-stays with the platform admin. A call is checked against the person's daily limit, then their monthly
+person's ceiling: the organisation's daily total (the platform default when there is no total), and
+never above the per-person daily cap the platform admin set for them (`users.max_share_usd`, written
+with the cap in Settings, Admin, Users; at plan 5's migration every explicit cap became one). Above
+the ceiling, and clearing to a default that is above it, are refused with "A share can't be more than
+$X.XX. Zerolag sets your organisation's totals." So an organisation admin, including a one-person
+organisation's own, can't undo a cap the platform admin lowered. When a total is lowered or cleared
+(by the platform admin, or when a second member joins), every share above a member's new ceiling
+comes down to it in the same change; shares within it stay. The monthly per-person limit stays with
+the platform admin. A call is checked against the person's daily limit, then their monthly
 limit, then the organisation's daily total, then its monthly total. The organisation's refusals say
 "Your organisation has used its daily budget. It renews at {when}. An admin of your organisation can
 ask Zerolag to raise it." (or "monthly budget"); they never show amounts, and co-editors and people
-using a shared agent see the same sentence. While an organisation limit applies, the Usage card shows
+using a shared agent see the same sentence. An outside helper and a deployed agent's callers see it
+too when the owner's organisation is over its budget ("your organisation" then means the owner's). While an organisation limit applies, the Usage card shows
 nothing remaining. Organisation spend is its current members' usage since they joined, counted in the
 organisation's time zone (its first admin's; UTC when none), so someone who leaves mid-day stops
 counting at once. Code: `proxy/limits.py`.
@@ -449,8 +457,12 @@ keeps its key and address and is redeployed on the same build. A skill whose nam
 already uses becomes `<name>-from-<person>`; colleagues' agents that pinned it keep finding it. Known
 limit: the agent's knowledge graph rows (graph mode, off by default) keep the previous account, so
 its documents keep working in text search only. Code: `orgs/handover.py`.
+An admin can also hand over a current member's things; the Studio offers it while removing them,
+and the member gets no notice. The handover list shows a lead's team members' titles, even those
+not shared with the organisation themselves.
 In the Studio, **Remove** first offers **Hand over** when the person has things shared with the
-organisation (tick what moves, choose the colleague; "Remove without handing over" skips it), and
+organisation (tick what moves, choose the colleague; "Remove without handing over" skips it; if
+that can't be checked, the error shows and nothing is removed), and
 admins see **Things left by former members** for people who already left. Success says "Handed over
 to <email>." Apps use the receiver's own connections; outside-access keys are revoked; usage and
 standing permissions stay with the previous owner. Feedback, saved tests and improvements move with

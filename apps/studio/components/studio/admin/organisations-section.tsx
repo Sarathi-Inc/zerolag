@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { makeOrganisationAdmin, updateOrganisation, type AdminOrganisation } from "@/lib/data";
+import { listOrganisations, makeOrganisationAdmin, updateOrganisation, type AdminOrganisation } from "@/lib/data";
 import { errorMessage } from "@/lib/api";
 import { FieldError } from "@/components/studio/field-error";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,27 @@ const TOTAL_ERROR = `Enter an amount from 0 to ${TOTAL_MAX.toLocaleString("en-US
 
 /** An organisation total: blank is no limit (null); otherwise 0 to 100 000 with at most 2
  * decimals, sent as the text typed so the amount stays exact. */
+/** The organisations list, loaded apart from the rest of the admin page: a failure here is
+ *  an error for this section only. */
+export async function loadOrganisations(): Promise<{ organisations: AdminOrganisation[] } | { error: string }> {
+  try {
+    return { organisations: await listOrganisations() };
+  } catch (e) {
+    return { error: errorMessage(e, "Check your connection and try again.") };
+  }
+}
+
+export function OrganisationsLoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-3">
+      <p className="text-[14px] text-muted">{message}</p>
+      <Button variant="secondary" size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 export function parseTotal(text: string): { ok: true; value: string | null } | { ok: false } {
   const t = text.trim();
   if (!t) return { ok: true, value: null };

@@ -4,20 +4,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft, CloudOff } from "lucide-react";
 import { errorMessage } from "@/lib/api";
-import {
-  listInvites,
-  listOrganisations,
-  listUsers,
-  type AdminInvite,
-  type AdminOrganisation,
-  type AdminUser,
-} from "@/lib/data";
+import { listInvites, listUsers, type AdminInvite, type AdminOrganisation, type AdminUser } from "@/lib/data";
 import { PageHeader } from "@/components/studio/page-header";
 import { EmptyState } from "@/components/studio/empty-state";
 import { useSession } from "@/components/studio/session";
 import { InvitesSection } from "@/components/studio/admin/invites-section";
 import { UsersSection } from "@/components/studio/admin/users-section";
-import { OrganisationsSection } from "@/components/studio/admin/organisations-section";
+import { OrganisationsLoadError, OrganisationsSection, loadOrganisations } from "@/components/studio/admin/organisations-section";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -38,18 +31,19 @@ export default function Page() {
   const [invites, setInvites] = useState<AdminInvite[] | null>(null);
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [orgs, setOrgs] = useState<AdminOrganisation[] | null>(null);
+  const [orgsFailed, setOrgsFailed] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [orgsAttempt, setOrgsAttempt] = useState(0);
 
   useEffect(() => {
     if (!me.is_admin) return;
     let live = true;
-    Promise.all([listInvites(), listUsers(), listOrganisations()]).then(
-      ([i, u, o]) => {
+    Promise.all([listInvites(), listUsers()]).then(
+      ([i, u]) => {
         if (!live) return;
         setInvites(i);
         setUsers(u);
-        setOrgs(o);
       },
       (e) => live && setFailed(errorMessage(e, "Check your connection and try again.")),
     );
@@ -57,6 +51,20 @@ export default function Page() {
       live = false;
     };
   }, [me.is_admin, attempt]);
+
+  // Organisations load on their own: if they fail, only their card says so.
+  useEffect(() => {
+    if (!me.is_admin) return;
+    let live = true;
+    void loadOrganisations().then((r) => {
+      if (!live) return;
+      if ("error" in r) setOrgsFailed(r.error);
+      else setOrgs(r.organisations);
+    });
+    return () => {
+      live = false;
+    };
+  }, [me.is_admin, attempt, orgsAttempt]);
 
   return (
     <div className="mx-auto w-full max-w-[860px] pt-6 md:pt-8">
@@ -113,7 +121,15 @@ export default function Page() {
                 : "Each organisation's spend, with optional daily and monthly totals for everyone in it together. Totals are set by founding admins."
             }
           >
-            {orgs ? (
+            {orgsFailed ? (
+              <OrganisationsLoadError
+                message={orgsFailed}
+                onRetry={() => {
+                  setOrgsFailed(null);
+                  setOrgsAttempt((n) => n + 1);
+                }}
+              />
+            ) : orgs ? (
               <OrganisationsSection organisations={orgs} isFounder={!!me.is_founding_admin} onChange={setOrgs} />
             ) : (
               <Skeleton className="h-40 rounded-card" />

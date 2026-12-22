@@ -81,6 +81,14 @@ describe("handover calls", () => {
     await expect(org.getHandover("u2")).rejects.toThrow("Only an organisation admin can do that.");
   });
 
+  it("removeStep: hand over when there is something, remove when nothing, stop on a failure", async () => {
+    expect(await org.removeStep(async () => candidates)).toEqual({ kind: "handover", candidates });
+    expect(await org.removeStep(async () => null)).toEqual({ kind: "remove" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Only an organisation admin can do that." }), { status: 403 })));
+    const failed = await org.removeStep(() => org.getHandover("u2"));
+    expect(failed).toEqual({ kind: "error", message: "Only an organisation admin can do that." });
+  });
+
   it("handOver posts the body; former members are listed", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     vi.stubGlobal(

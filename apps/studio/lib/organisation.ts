@@ -1,4 +1,4 @@
-import { ApiError, api } from "./api";
+import { ApiError, api, errorMessage } from "./api";
 
 /** Typed client for /api/organisation. Shapes follow the API's JSON. */
 
@@ -14,6 +14,9 @@ export interface OrgMember {
    *  and today's spend total. Never a breakdown by agent, thread or tool. */
   share_usd?: string;
   share_is_default?: boolean;
+  /** the most this person's share can be: the organisation's ceiling, or lower when Zerolag
+   *  capped this person */
+  share_ceiling_usd?: string;
   spent_today?: string;
 }
 
@@ -62,7 +65,7 @@ export const INVITE_PRIVACY = "Your agents, AI employees and memory come with yo
 
 export const NO_ORG_LIMIT = "No organisation limit. Each person's share applies.";
 export const TOTALS_NOTE = "Zerolag sets your organisation's totals.";
-export const SHARE_INVALID = "Enter an amount like 5.00, or leave it empty for the default.";
+export const SHARE_INVALID = "Enter an amount like 5.00, or choose Default.";
 
 /** The hint next to a share field. */
 export const shareHint = (ceiling: string) => `Up to $${ceiling}`;
@@ -70,14 +73,27 @@ export const shareHint = (ceiling: string) => `Up to $${ceiling}`;
 /** "$1.25 of $50.00", or "$1.25" when there is no total (the caller adds NO_ORG_LIMIT). */
 export const spendLine = (spent: string, cap: string | null) => (cap === null ? `$${spent}` : `$${spent} of $${cap}`);
 
-/** What the admin typed as a share: null for the default (empty or "default"), the amount with
- *  2 decimals, or undefined when it isn't an amount from 0 to 10000 with at most 2 decimals. */
+/** What the admin typed as a share: the amount with 2 decimals, null when empty, or undefined
+ *  when it isn't an amount from 0 to 10000 with at most 2 decimals. */
 export function parseShare(input: string): string | null | undefined {
   const t = input.trim().replace(/^\$/, "");
-  if (t === "" || t.toLowerCase() === "default") return null;
+  if (t === "") return null;
   if (!/^\d+(\.\d{1,2})?$/.test(t)) return undefined;
   const n = Number(t);
   return n <= 10000 ? n.toFixed(2) : undefined;
+}
+
+export type ShareCommit = { kind: "none" } | { kind: "invalid" } | { kind: "set"; cap: string };
+
+/** What leaving the share field does. It never clears the share: only the explicit Default
+ *  button does. Emptied or bad text is invalid; an empty field for a default share, or the
+ *  amount already set, does nothing. */
+export function shareCommit(input: string, m: Pick<OrgMember, "share_usd" | "share_is_default">): ShareCommit {
+  const cap = parseShare(input);
+  if (cap === undefined) return { kind: "invalid" };
+  if (cap === null) return m.share_is_default ? { kind: "none" } : { kind: "invalid" };
+  if (!m.share_is_default && cap === m.share_usd) return { kind: "none" };
+  return { kind: "set", cap };
 }
 
 /** The line on Home for one waiting invite. */
@@ -222,6 +238,19 @@ export async function getHandover(userId: string): Promise<HandoverCandidates | 
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return null;
     throw e;
+  }
+}
+export type RemoveStep = { kind: "handover"; candidates: HandoverCandidates } | { kind: "remove" } | { kind: "error"; message: string };
+
+/** What Remove does next: offer Hand over when the person has things shared with the
+ *  organisation, go straight to Remove when they have none, and stop with the error when the
+ *  lookup failed (so nothing is removed without the offer). */
+export async function removeStep(load: () => Promise<HandoverCandidates | null>): Promise<RemoveStep> {
+  try {
+    const candidates = await load();
+    return candidates ? { kind: "handover", candidates } : { kind: "remove" };
+  } catch (e) {
+    return { kind: "error", message: errorMessage(e) };
   }
 }
 export const handOver = (userId: string, body: ReturnType<typeof handoverBody>) =>

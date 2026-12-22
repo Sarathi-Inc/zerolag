@@ -209,9 +209,8 @@ describe("budget and shares", () => {
     expect(h).toContain('placeholder="Default"');
   });
 
-  it("each share field shows the ceiling as its max and hint", () => {
+  it("each share field shows the ceiling as its hint", () => {
     const h = view(withMoney(totals));
-    expect(h).toMatch(/aria-label="Daily share for sam@acme.com"[^>]*max="50.00"/);
     expect(h.match(/Up to \$50.00/g)).toHaveLength(2);
     expect(org.shareHint("20.00")).toBe("Up to $20.00");
   });
@@ -229,13 +228,44 @@ describe("budget and shares", () => {
     expect(h).not.toContain("Today $");
   });
 
-  it("parseShare: default, amounts and refusals", () => {
+  it("parseShare: amounts, empty, and refusals", () => {
     expect(org.parseShare("")).toBeNull();
-    expect(org.parseShare(" Default ")).toBeNull();
     expect(org.parseShare("5")).toBe("5.00");
     expect(org.parseShare("$7.5")).toBe("7.50");
     expect(org.parseShare("0")).toBe("0.00");
-    for (const bad of ["-1", "1.234", "abc", "10000.01", "1e3"]) expect(org.parseShare(bad)).toBeUndefined();
+    for (const bad of ["-1", "1.234", "abc", "10000.01", "1e3", "default"]) expect(org.parseShare(bad)).toBeUndefined();
+  });
+
+  it("shareCommit never clears: bad or emptied text is invalid, unchanged text does nothing", () => {
+    const set = { share_usd: "5.00", share_is_default: false };
+    const dflt = { share_usd: "20.00", share_is_default: true };
+    expect(org.shareCommit("7", set)).toEqual({ kind: "set", cap: "7.00" });
+    expect(org.shareCommit("5", set)).toEqual({ kind: "none" });
+    expect(org.shareCommit("abc", set)).toEqual({ kind: "invalid" });
+    expect(org.shareCommit("", set)).toEqual({ kind: "invalid" });
+    expect(org.shareCommit("", dflt)).toEqual({ kind: "none" });
+    expect(org.shareCommit("abc", dflt)).toEqual({ kind: "invalid" });
+    expect(org.shareCommit("20", dflt)).toEqual({ kind: "set", cap: "20.00" });
+    expect(org.SHARE_INVALID).toBe("Enter an amount like 5.00, or choose Default.");
+  });
+
+  it("the share field is text, so bad text reaches the check; Default clears explicitly", () => {
+    const h = view(withMoney(totals));
+    const field = h.match(/<input[^>]*aria-label="Daily share for sam@acme.com"[^>]*>/)?.[0] ?? "";
+    expect(field).toContain('type="text"');
+    expect(field).toContain('inputMode="decimal"');
+    expect(h).not.toMatch(/type="number"/);
+    // Only a share that isn't the default offers Default.
+    expect(h).toContain('aria-label="Default share for sam@acme.com"');
+    expect(h).not.toContain('aria-label="Default share for me@acme.com"');
+  });
+
+  it("a person's own ceiling, when the API gives one, is their hint", () => {
+    const o = withMoney(totals);
+    o.members[1] = { ...o.members[1], share_ceiling_usd: "2.00" };
+    const h = view(o);
+    expect(h).toContain("Up to $2.00");
+    expect(h).toContain("Up to $50.00");
   });
 
   it("spendLine", () => {

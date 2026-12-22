@@ -6,10 +6,11 @@ import {
   SHARE_INVALID,
   inviteMember,
   shareHint,
-  parseShare,
+  shareCommit,
   setMemberShare,
   removeAndReload,
   getHandover,
+  removeStep,
   type HandoverCandidates,
   setMemberRole,
   withdrawInvite,
@@ -38,25 +39,17 @@ function RoleSelect({ value, label, onChange, disabled }: { value: OrgRole; labe
   );
 }
 
-/** A member's daily share: empty means the default, at most `ceiling`. Saves on Enter or when
- *  the field loses focus; a refusal (such as the ceiling's sentence) shows under the field. */
+/** A member's daily share, at most `ceiling`. Saves on Enter or when the field loses focus;
+ *  bad or emptied text shows the invalid-share message and is never sent. Only the Default
+ *  button clears the share back to the default. A refusal (such as the ceiling's sentence)
+ *  shows under the field. */
 function ShareField({ m, ceiling, reload }: { m: OrgMember; ceiling: string | undefined; reload: () => Promise<void> }) {
   const current = m.share_is_default ? "" : (m.share_usd ?? "");
   const [value, setValue] = useState(current);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const errorId = `share-error-${m.user_id}`;
-  async function commit() {
-    if (saving) return;
-    const cap = parseShare(value);
-    if (cap === undefined) {
-      setError(SHARE_INVALID);
-      return;
-    }
-    if (cap === (m.share_is_default ? null : (m.share_usd ?? null))) {
-      setError(null);
-      return;
-    }
+  async function save(cap: string | null) {
     setSaving(true);
     try {
       await setMemberShare(m.user_id, cap);
@@ -67,6 +60,13 @@ function ShareField({ m, ceiling, reload }: { m: OrgMember; ceiling: string | un
     } finally {
       setSaving(false);
     }
+  }
+  async function commit() {
+    if (saving) return;
+    const next = shareCommit(value, m);
+    if (next.kind === "invalid") setError(SHARE_INVALID);
+    else if (next.kind === "none") setError(null);
+    else await save(next.cap);
   }
   return (
     <form
@@ -82,11 +82,9 @@ function ShareField({ m, ceiling, reload }: { m: OrgMember; ceiling: string | un
           aria-label={`Daily share for ${m.email}`}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
+          type="text"
           inputMode="decimal"
-          type="number"
-          min={0}
-          step="0.01"
-          max={ceiling}
+          autoComplete="off"
           placeholder="Default"
           className="h-10 w-24"
           value={value}
@@ -95,6 +93,18 @@ function ShareField({ m, ceiling, reload }: { m: OrgMember; ceiling: string | un
           onBlur={() => void commit()}
         />
         {ceiling ? <span className="text-[13px] text-muted">{shareHint(ceiling)}</span> : null}
+        {!m.share_is_default ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            aria-label={`Default share for ${m.email}`}
+            disabled={saving}
+            onClick={() => void save(null)}
+          >
+            Default
+          </Button>
+        ) : null}
       </div>
       {error ? (
         <p id={errorId} role="alert" className="text-[13px] text-destructive">
@@ -122,16 +132,13 @@ export function PeopleSection({
   const [removing, setRemoving] = useState<OrgMember | null>(null);
   const [giving, setGiving] = useState<{ member: OrgMember; candidates: HandoverCandidates } | null>(null);
 
-  /** Remove offers Hand over first when the person has things shared with the organisation. */
+  /** Remove offers Hand over first when the person has things shared with the organisation;
+   *  if that can't be checked, the error shows and nothing opens. */
   async function startRemove(m: OrgMember) {
-    let candidates: HandoverCandidates | null = null;
-    try {
-      candidates = await getHandover(m.user_id);
-    } catch {
-      candidates = null;
-    }
-    if (candidates) setGiving({ member: m, candidates });
-    else setRemoving(m);
+    const next = await removeStep(() => getHandover(m.user_id));
+    if (next.kind === "handover") setGiving({ member: m, candidates: next.candidates });
+    else if (next.kind === "remove") setRemoving(m);
+    else toast(next.message);
   }
 
   async function invite() {
@@ -163,7 +170,7 @@ export function PeopleSection({
                   <ShareField
                     key={`${m.share_usd}-${m.share_is_default}`}
                     m={m}
-                    ceiling={org.budget?.share_ceiling_usd}
+                    ceiling={m.share_ceiling_usd ?? org.budget?.share_ceiling_usd}
                     reload={reload}
                   />
                 ) : null}

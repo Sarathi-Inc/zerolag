@@ -7,7 +7,7 @@ import {
   updateOrganisation,
   type AdminOrganisation,
 } from "@/lib/data/admin";
-import { OrganisationsTable, parseTotal, spendLine } from "@/components/studio/admin/organisations-section";
+import { OrganisationsLoadError, OrganisationsTable, loadOrganisations, parseTotal, spendLine } from "@/components/studio/admin/organisations-section";
 
 const org = (over: Partial<AdminOrganisation> = {}): AdminOrganisation => ({
   id: "org_1",
@@ -86,5 +86,23 @@ describe("organisations data", () => {
     expect(call(f)[0]).toBe("/api/admin/organisations/org_1/admins");
     expect(call(f)[1].method).toBe("POST");
     expect(JSON.parse(call(f)[1].body as string)).toEqual({ user_id: "usr_2" });
+  });
+});
+
+describe("organisations load on their own", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a failing list is an error for that section only; a good one is the list", async () => {
+    mockFetch({ detail: "Organisations can't be listed right now." }, 400);
+    expect(await loadOrganisations()).toEqual({ error: "Organisations can't be listed right now." });
+    mockFetch({ organisations: [org()] });
+    expect(await loadOrganisations()).toEqual({ organisations: [org()] });
+  });
+
+  it("the section's error shows the sentence and a Retry", () => {
+    const h = renderToStaticMarkup(createElement(OrganisationsLoadError, { message: "No luck.", onRetry: () => {} }));
+    expect(h).toContain("No luck.");
+    expect(h).toContain(">Retry<");
+    expect(h).toContain('role="alert"');
   });
 });
