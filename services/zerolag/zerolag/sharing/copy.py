@@ -151,19 +151,20 @@ async def copy_agent(
 ) -> tuple[Project, list[str]]:
     """Make `person`'s own copy of the agent; (the new project, what was not copied). Raises
     HTTPException 404 unless they own it or a share reaches them (an outside collaborator,
-    in helper mode, finds nothing), 409 when the agent has no approved plan (or
-    one that no longer validates). Commits."""
+    in helper mode, finds nothing; nobody finds a disabled owner's agent), 409 when the agent
+    has no approved plan (or one that no longer validates). Commits."""
     source = await db.scalar(
         select(Project).where(Project.id == project_id, Project.kind == "agent")
     )
     # The owner, or a share reaching the person (use or edit). Never a collaborator by that
     # alone: helper mode lets an outside person work on the owner's agent, not take it away.
+    owner = await db.get(User, source.owner_id) if source is not None else None
     level = (
         await share_level(db, person, "agent", source.owner_id, source.id)
-        if source is not None
+        if source is not None and owner is not None and owner.disabled_at is None
         else None
     )
-    if source is None or level is None:
+    if source is None or level is None:  # a disabled owner's agent is found by nobody
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     data = await _source_plan(db, source)
     if data is None:

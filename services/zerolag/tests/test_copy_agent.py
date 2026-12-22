@@ -614,3 +614,21 @@ async def test_helper_mode_collaborator_cannot_copy_but_shares_and_coeditors_can
     assert (await rahul_c.post(f"/api/agents/{pid}/copy", json={})).status_code == 201
     for c in (priya_c, rahul_c, helper, coeditor_c):
         await c.aclose()
+
+
+async def test_disabled_owners_agent_cannot_be_copied(app, kdb):
+    priya_c, priya, rahul_c, _rahul = await _people(app)
+    pid = await _employee(app, priya, "Disabled owner's", employee_prd())
+    await _share(app, priya, pid)
+    async with app.state.sessionmaker() as db:
+        (await db.get(User, priya)).disabled_at = datetime.now(UTC)
+        await db.commit()
+    r = await rahul_c.post(f"/api/agents/{pid}/copy", json={})
+    assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
+    async with app.state.sessionmaker() as db:
+        n = await db.scalar(
+            select(func.count()).select_from(Project).where(Project.title == "Disabled owner's")
+        )
+    assert n == 1
+    await priya_c.aclose()
+    await rahul_c.aclose()
