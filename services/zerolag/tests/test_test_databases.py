@@ -84,7 +84,8 @@ async def _add_build_file(engine, build_id: str) -> int:
 
 async def test_empty_tables_are_left_alone(_engine):
     async with _engine.begin() as conn:
-        assert await tables_to_empty(conn) == ['"build_files"']
+        # The two tables that own a sequence (build_files.id, native_runs.seq), always listed.
+        assert sorted(await tables_to_empty(conn)) == ['"build_files"', '"native_runs"']
 
 
 async def test_a_written_table_is_listed(_engine):

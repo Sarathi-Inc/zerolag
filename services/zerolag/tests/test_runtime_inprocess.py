@@ -3,6 +3,8 @@
 import httpx
 import httpx2
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from test_generate_runner import Upstream, package
 from test_runtime_preview import _login, _ready_project
 
@@ -54,7 +56,7 @@ async def test_the_app_closes_what_it_made_on_shutdown(settings, monkeypatch):
 
     monkeypatch.setenv("ZEROLAG_RUNTIME", "docker")
     plain = create_app(settings, provider_keys={})
-    assert isinstance(plain.state.target, Unavailable)  # docker without a daemon here
+    assert isinstance(plain.state.target.inner, Unavailable)  # docker without a daemon here
     assert plain.state.agent_http._trust_env is False
     await plain.state.agent_http.aclose()
     await plain.state.engine.dispose()
@@ -63,11 +65,11 @@ async def test_the_app_closes_what_it_made_on_shutdown(settings, monkeypatch):
 async def test_create_app_selects_it_from_the_env(settings, monkeypatch):
     monkeypatch.delenv("ZEROLAG_RUNTIME", raising=False)
     plain = create_app(settings, provider_keys={})
-    assert isinstance(plain.state.target, Unavailable)  # never the default
+    assert isinstance(plain.state.target.inner, Unavailable)  # never the default
 
     monkeypatch.setenv("ZEROLAG_RUNTIME", "inprocess")
     app = create_app(settings, provider_keys={})
-    assert isinstance(app.state.target, InProcessTarget)
+    assert isinstance(app.state.target.inner, InProcessTarget)
     # Zerolag's calls to agents reach the in-process containers.
     files, _ = package()
     await app.state.target.build("zerolag-agent/prj_1:bld_1", files)
@@ -80,7 +82,7 @@ async def test_create_app_selects_it_from_the_env(settings, monkeypatch):
 
     # An explicit target (tests) still wins.
     other = Unavailable()
-    assert create_app(settings, provider_keys={}, target=other).state.target is other
+    assert create_app(settings, provider_keys={}, target=other).state.target.inner is other
 
 
 async def test_run_serves_the_built_files_and_remove_closes_it():
@@ -123,6 +125,8 @@ async def test_a_preview_chat_end_to_end(settings, upstream_mock, monkeypatch):
     """The Test tab's path in inprocess mode: start, chat through the gateway, end."""
     Upstream(upstream_mock)
     monkeypatch.setenv("ZEROLAG_RUNTIME", "inprocess")
+    key = SecretStr(Fernet.generate_key().decode())  # chat agents need Zerolag's secret key
+    settings = settings.model_copy(update={"zerolag_secret_key": key})
     app = create_app(settings, upstream=upstream_mock.client, provider_keys={})
     gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
     app.state.target.model_http = gateway  # in e2e the agent reaches the gateway over HTTP

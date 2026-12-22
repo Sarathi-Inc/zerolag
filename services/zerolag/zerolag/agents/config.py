@@ -1,0 +1,95 @@
+"""An agent's version read into one config: what the skeleton's settings.py and runs.py read
+from the rendered package (agent.yaml, prompt.md, memory.json, skills/)."""
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import yaml
+
+from zerolag.runtime import images
+
+NATIVE_TEMPLATES = ("chat", "io")
+CACHE_SIZE = 256
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    template: Literal["chat", "io"]
+    name: str
+    model: str
+    prompt: str
+    tool_specs: tuple[dict, ...]
+    output_format: Literal["text", "json"]
+    output_schema: dict | None
+    memory: dict | None
+    skills: Mapping[str, str]
+    plan_version: int | None
+    job: str = ""
+    rules: tuple[str, ...] = ()
+    out_of_scope: tuple[str, ...] = ()
+    tone: str = ""
+    skill_index: tuple[dict, ...] = field(
+        default=()
+    )  # agent.yaml `skills`: name, description, version
+
+
+def is_native_template(template: str) -> bool:
+    return template in NATIVE_TEMPLATES
+
+
+def from_files(files: Mapping[str, str]) -> AgentConfig:
+    try:
+        spec = yaml.safe_load(files["agent.yaml"])
+        prompt = files["prompt.md"]
+    except (KeyError, yaml.YAMLError):
+        raise ValueError("This agent's package can't be read.") from None
+    if not isinstance(spec, dict):
+        raise ValueError("This agent's package can't be read.")  # noqa: TRY004
+    template = str(spec.get("template") or "").split("@")[0]
+    if not is_native_template(template):
+        raise ValueError("This kind of agent doesn't run inside Zerolag.")
+    try:
+        memory = json.loads(files["memory.json"]) if "memory.json" in files else None
+    except ValueError:
+        raise ValueError("This agent's package can't be read.") from None
+    if not isinstance(memory, dict):
+        memory = None
+    output = spec.get("output") or {}
+    json_out = output.get("format") == "json"
+    schema = output.get("schema")
+    version = spec.get("plan_version")
+    try:
+        return AgentConfig(
+            template=template,  # type: ignore[arg-type]
+            name=str(spec["name"]),
+            model=str(spec["model"]),
+            prompt=prompt,
+            tool_specs=tuple(spec.get("tools") or ()),
+            output_format="json" if json_out else "text",
+            output_schema=schema if json_out and isinstance(schema, dict) else None,
+            memory=memory,
+            skills={p: t for p, t in files.items() if p.startswith("skills/")},
+            plan_version=int(version) if version is not None else None,
+            job=str(spec.get("job") or ""),
+            rules=tuple(spec.get("rules") or ()),
+            out_of_scope=tuple(spec.get("out_of_scope") or ()),
+            tone=str(spec.get("tone") or ""),
+            skill_index=tuple(spec.get("skills") or ()),
+        )
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("This agent's package can't be read.") from None
+
+
+async def for_build(app: Any, build_id: str) -> AgentConfig:
+    cache: dict[str, AgentConfig] = app.state.__dict__.setdefault("agent_configs", {})
+    if build_id in cache:
+        return cache[build_id]
+    async with app.state.sessionmaker() as db:
+        files = await images.package_files(db, build_id)
+    config = from_files(files)
+    cache[build_id] = config
+    while len(cache) > CACHE_SIZE:
+        del cache[next(iter(cache))]
+    return config

@@ -395,8 +395,9 @@ async def test_failed_rollback_redeploy_is_reported_once(
     upstream_mock,
     fake_target,
     agents,  # noqa: F811
+    monkeypatch,
 ):
-    from zerolag.runtime.target import BuildFailed
+    from zerolag.runtime import deploy
 
     Upstream(upstream_mock)
     c, owner = await login(app)
@@ -416,14 +417,11 @@ async def test_failed_rollback_redeploy_is_reported_once(
     await _runs(app, pid, 1, released - timedelta(days=3), 20, failed=1)
     await _runs(app, pid, 2, released + timedelta(minutes=1), 20, failed=6)
 
-    # Docker lost the container and the image can't be built again
-    del fake_target.containers["zl-deployed-refund-helper"]
-    app.state.agent_images.clear()
+    # The rollback's redeploy fails before it goes live
+    async def broken(s, plan):
+        raise RuntimeError("database hiccup")
 
-    async def broken(tag: str, files: dict[str, str]) -> str:
-        raise BuildFailed("pip exploded")
-
-    fake_target.build = broken
+    monkeypatch.setattr(deploy, "_agent_token", broken)
     await watch.advance(app, pid, _now())
     await settle_all(app)
     await watch.advance(app, pid, _now())

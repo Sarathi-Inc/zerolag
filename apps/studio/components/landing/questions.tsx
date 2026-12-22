@@ -19,7 +19,7 @@ const QUESTIONS = [
   },
   {
     q: "Who owns what we build?",
-    a: "You do. The employees, the rules they learned, their tests, memory and history stay with you, and the agents you build can be downloaded as code.",
+    a: "You do. The employees, the rules they learned, their tests, memory and history stay with you, and the agents you build run on hosted Zerolag or on your own copy of Zerolag.",
   },
 ];
 

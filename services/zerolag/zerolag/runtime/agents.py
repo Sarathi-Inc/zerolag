@@ -1,7 +1,8 @@
 """Shared by preview and deploy: the build to run, its image, the container's env, waiting
 for /health, and calling the agent with its key.
 
-The agent's HTTP client is `app.state.agent_http` (tests give it FakeTarget's transport).
+The agent's HTTP client is `app.state.agent_http` (tests give it FakeTarget's transport);
+a native agent (a `native/…` name) is reached in-process through `app.state.native_http`.
 """
 
 import asyncio
@@ -14,6 +15,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.agents.scope import is_native
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.employees.plan import never_employee
 from zerolag.generate.models import Build
@@ -160,6 +162,12 @@ async def run_image(
         raise
 
 
+def _http(app: FastAPI, name: str) -> httpx.AsyncClient:
+    """The client that reaches `name`: the native router for a native agent, else the
+    containers' client."""
+    return app.state.native_http if is_native(name) else app.state.agent_http
+
+
 async def wait_healthy(app: FastAPI, name: str, timeout: float) -> None:
     """Poll the container's /health until it answers 200; raise `AgentDidNotStart` when it
     exits or `timeout` seconds pass."""
@@ -168,7 +176,7 @@ async def wait_healthy(app: FastAPI, name: str, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while True:
         try:
-            r = await app.state.agent_http.get(url, timeout=HEALTH_REQUEST_TIMEOUT_S)
+            r = await _http(app, name).get(url, timeout=HEALTH_REQUEST_TIMEOUT_S)
             if r.status_code == 200:
                 return
         except httpx.HTTPError:
@@ -191,7 +199,7 @@ async def call_agent(
 ) -> httpx.Response:
     """One request to the agent with its key as the bearer. Raises httpx errors as is."""
     url = f"{await app.state.target.url(name)}{path}"
-    return await app.state.agent_http.request(
+    return await _http(app, name).request(
         method,
         url,
         json=body,
@@ -216,7 +224,7 @@ async def get_agent(
     to `max_bytes` (else `ReplyTooLarge`). Raises httpx errors as is."""
     url = f"{await app.state.target.url(name)}{path}"
     headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
-    async with app.state.agent_http.stream(
+    async with _http(app, name).stream(
         "GET", url, params=params, headers=headers, timeout=READ_TIMEOUT_S
     ) as r:
         body = bytearray()

@@ -11,7 +11,7 @@ export default function DocsHome() {
       <DocsSection title="What Zerolag is">
         <p>
           An AI employee does work for you in your apps, and asks before anything risky. An agent is the code behind it: it runs
-          on its own as an API, an MCP server or an A2A agent. Zerolag keeps each one tested, and improves it from feedback.
+          inside Zerolag as an API, an MCP server and an A2A agent. Zerolag keeps each one tested, and improves it from feedback.
         </p>
       </DocsSection>
       <DocsSection title="How building works">

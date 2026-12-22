@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0081"]
+    assert script.get_heads() == ["0082"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 82)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 83)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1964,4 +1964,55 @@ def test_0081_approval_approver() -> None:
     assert not {"connection_id", "approver_id"} & columns()
     assert "ix_approvals_approver_id_status" not in indexes()
     assert asyncio.run(run("SELECT id FROM approvals")) == [("a1",)]
+    command.upgrade(cfg, "head")
+
+
+def test_0082_standalone_build_files_removed() -> None:
+    """0082 deletes the download's `.standalone/` build files and keeps the rest."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0081")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, kind, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 'agent', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO builds (id, project_id, owner_id, prd_version, status, round, "
+            "stages, cases, checks, candidate, created_at) VALUES ('b1', 'p1', 'u1', 1, "
+            "'ready', 0, '[]', '[]', '[]', false, now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO build_files (build_id, path, content) VALUES "
+            "('b1', '.standalone/x', 'a'), ('b1', 'app/main.py', 'b')"
+        )
+    )
+    command.upgrade(cfg, "0082")
+    assert asyncio.run(run("SELECT path FROM build_files")) == [("app/main.py",)]
+    command.downgrade(cfg, "0081")
     command.upgrade(cfg, "head")

@@ -2,6 +2,7 @@
 
 import httpx
 import pytest
+from agents.native_helpers import _close_native, settings  # noqa: F401  (fixtures)
 from sqlalchemy import select
 from test_runtime_preview import _login, _ready_project, agents  # noqa: F401
 

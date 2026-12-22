@@ -1,9 +1,18 @@
-"""Preview containers for the Try tab, and the preview API.
+"""Test sessions for the Try tab, and the preview API.
 
 Each person trying an agent has their own test session, keyed (project, person): the owner,
-a co-editor, or (for a built chat or io agent) someone it is shared with for use. A session runs
-the project's current build as `zl-preview-<slug or project id>` (the owner's; anyone else's
-adds `.<a tag of their id>`). Its `AGENT_API_KEY` is made per session and held in memory only
+a co-editor, or (for a built chat or io agent) someone it is shared with for use.
+
+A chat or io agent's session runs inside Zerolag: no image, no container. The native router
+serves it at its `preview` scope, `AgentScope(project, "preview", session=<token id>)`, whose
+name is the session's `container`; its runs, conversations and memories are rows of that
+scope, removed when the session ends (and, for sessions of an earlier process, on startup).
+Agents need ZEROLAG_SECRET_KEY, so a session is refused without it, as a deploy is.
+
+A long-running (`task`) agent's session runs the project's current build as
+`zl-preview-<slug or project id>` (the owner's; anyone else's adds `-p<a tag of their id>`).
+
+Every session's `AGENT_API_KEY` is made per session and held in memory only
 (`app.state.preview_keys`): Zerolag calls the agent server-side with it, so it never reaches
 the browser or the database. Its model token is a `preview` token of the person's own (their
 account and caps pay), which the gateway refuses after 15 minutes (35 for a `task` agent's
@@ -47,6 +56,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.agents import config as agent_config
+from zerolag.agents import router as native_router
+from zerolag.agents import store
+from zerolag.agents.scope import AgentScope, is_native, parse
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.generate.models import Build
@@ -59,6 +72,7 @@ from zerolag.proxy.limits import (
 )
 from zerolag.proxy.tokens import PREVIEW_TOKEN_TTL, ModelToken, issue_token, token_ttl
 from zerolag.runtime import agents
+from zerolag.runtime.deploy import check_secret_key
 from zerolag.runtime.models import PreviewRecord
 from zerolag.runtime.target import (
     AGENT_DATA,
@@ -217,6 +231,8 @@ async def _start_locked(app: FastAPI, key: Key, allow_task: bool = True) -> Prev
         model = await agents.model_of(s, build)
         tools = await agents.tools_of(s, build)
         task = await agents.task_of(s, build)
+        plan = await agents.plan_of(s, build)
+        native = agent_config.is_native_template(str(plan.get("template") or ""))
         await s.commit()  # no connection held from here while the agent starts
     if task and not allow_task:
         raise _NotForUse
@@ -228,9 +244,13 @@ async def _start_locked(app: FastAPI, key: Key, allow_task: bool = True) -> Prev
         and await target.status(current.container) == "running"
     ):
         return current
+    if native:  # a session's secrets stay in memory, but agents need the key (as a deploy)
+        check_secret_key(app.state.settings)
     if (old := app.state.previews.get(key)) is not None:  # expired, gone or older
         await _stop_locked(app, key, old)
 
+    if native:
+        return await _start_native(app, key, owner_id, build_id, runtime_id, tools)
     name, volume = _names(ref, person, owner_id)
     tag = await agents.ensure_image(app, ref, build_id)
     if task:  # a new session starts with no data: only a restart keeps the volume
@@ -270,6 +290,55 @@ async def _start_locked(app: FastAPI, key: Key, allow_task: bool = True) -> Prev
             app, name, tag, env, agents.labels(owner_id, project_id), "preview", volumes=volumes
         )
         await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
+        async with app.state.sessionmaker() as s:
+            await s.merge(
+                PreviewRecord(
+                    project_id=project_id,
+                    person_id=person,
+                    container=name,
+                    started_at=started,
+                    last_used_at=started,
+                )
+            )
+            await s.commit()
+    except BaseException:
+        await _shielded(_stop_locked(app, key, session))
+        raise
+    return session
+
+
+async def _start_native(
+    app: FastAPI,
+    key: Key,
+    owner_id: str,
+    build_id: str,
+    runtime_id: str,
+    tools: list[str],
+) -> PreviewSession:
+    """A chat or io session, served by the native router: no image, no container. Its scope
+    is named after its model token, so each session's rows are its own. The token is the
+    person's, as `_start_locked`'s."""
+    project_id, person = key
+    async with app.state.sessionmaker() as s:
+        plaintext, token = await issue_token(
+            s,
+            person,
+            "preview",
+            TOKEN_NAME,
+            agent_id=runtime_id if person == owner_id else project_id,  # as `_start_locked`
+            tools=tools,
+        )
+        await s.commit()
+    started = token.created_at
+    lifetime = token_ttl("preview") or SESSION_LIMIT
+    name = AgentScope(project_id, "preview", session=token.id).name()
+    session = PreviewSession(
+        name, token.id, build_id, owner_id, started, started + lifetime, plaintext,
+        project_id=project_id, person_id=person,
+    )  # fmt: skip
+    app.state.previews[key] = session
+    app.state.preview_keys[key] = secrets.token_urlsafe(32)
+    try:
         async with app.state.sessionmaker() as s:
             await s.merge(
                 PreviewRecord(
@@ -390,7 +459,14 @@ async def _stop_locked(app: FastAPI, key: Key, expected: Any = ANY) -> None:
         recorded = await s.scalar(select(PreviewRecord.container).where(mine))
         name = session.container if session else recorded
         await s.commit()  # no connection held while the container is removed
-        if name:
+        scope = parse(name) if name else None
+        if name and scope is not None:  # a chat or io session: its agent app and rows go
+            try:
+                await native_router.forget(app, name)
+                await store.delete_scope(app.state.sessionmaker, scope)
+            except Exception:
+                log.exception("could not remove the test session %s", name)
+        elif name:
             try:
                 await app.state.target.remove(name)
             except RuntimeUnavailable:
@@ -491,7 +567,17 @@ async def _reap_forever(app: FastAPI) -> None:
 
 async def startup(app: FastAPI) -> None:
     """No session survives a restart: clear preview records and remove every preview
-    container (only Zerolag-labelled ones), then start the reaper."""
+    container (only Zerolag-labelled ones) and every chat or io session's rows, and the rows
+    of build checks a restart cut short, then start the reaper. Each cleanup is tried on its
+    own."""
+    try:
+        await store.delete_env(app.state.sessionmaker, "preview")
+    except Exception:
+        log.exception("could not clear the Try sessions' rows")
+    try:
+        await store.delete_env(app.state.sessionmaker, "check")
+    except Exception:
+        log.exception("could not clear the build checks' rows")
     try:
         async with app.state.sessionmaker() as s:
             await s.execute(delete(PreviewRecord))
@@ -1026,6 +1112,8 @@ async def restart_preview(app: FastAPI, project_id: str, session: PreviewSession
     async with _lock(app, session.key):
         if app.state.previews.get(session.key) is not session:
             raise _Gone
+        if is_native(session.container):  # a chat or io session: nothing to restart
+            return
         try:
             await app.state.target.remove(session.container)
             await agents.run_image(

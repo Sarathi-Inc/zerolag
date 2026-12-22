@@ -138,13 +138,6 @@ test.describe("the Deploy tab", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await page.content()).not.toContain(key);
 
-    // the package downloads as a zip
-    const download = page.getByRole("link", { name: "Download package" });
-    await expect(download).toHaveAttribute("href", `/api/projects/${id}/package.zip`);
-    const zip = await page.request.get(`/api/projects/${id}/package.zip`);
-    expect(zip.status()).toBe(200);
-    expect(zip.headers()["content-type"]).toBe("application/zip");
-
     // running in the Agents list: reached as an API, an MCP server and an A2A agent
     await page.goto("/agents");
     const row = page.getByRole("list", { name: "Agents you've deployed" }).locator(`a[href="/agents/${id}"]`);

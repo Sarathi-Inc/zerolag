@@ -630,7 +630,7 @@ async def test_unavailable_raises_everywhere() -> None:
 def test_create_app_takes_an_injected_target(settings: Settings) -> None:
     fake = FakeTarget()
     app = create_app(settings, provider_keys={}, target=fake)
-    assert app.state.target is fake
+    assert app.state.target.inner is fake
 
 
 def test_create_app_without_docker_is_unavailable(
@@ -638,7 +638,7 @@ def test_create_app_without_docker_is_unavailable(
 ) -> None:
     monkeypatch.setattr(target, "docker_available", lambda: False)
     app = create_app(settings, provider_keys={})
-    assert isinstance(app.state.target, Unavailable)
+    assert isinstance(app.state.target.inner, Unavailable)
 
 
 def test_create_app_with_docker_is_local_and_lazy(
@@ -651,7 +651,7 @@ def test_create_app_with_docker_is_local_and_lazy(
 
     monkeypatch.setattr(target.docker, "from_env", boom)
     app = create_app(settings, provider_keys={})
-    assert isinstance(app.state.target, LocalDocker)
+    assert isinstance(app.state.target.inner, LocalDocker)
     assert app.state.target.network == settings.docker_network
 
 

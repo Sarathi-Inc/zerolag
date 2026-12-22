@@ -1,5 +1,9 @@
 """Activity: an agent's real runs, read server-side from its own run history (GET /v1/runs)
-with its key; and the deployed agent's persistent data volume."""
+with its key; and a deployed task agent's persistent data volume.
+
+A chat agent deployed now runs inside Zerolag; one deployed as a container before (until its
+next deploy moves it) is still read from its container, and a misbehaving container must
+never break the page (`container_deployed`)."""
 
 import json
 from typing import Any
@@ -8,18 +12,23 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import select, update
 from test_generate_runner import Upstream
-from test_runtime_deploy import (
-    agents,  # noqa: F401 - fixture
+from test_runtime_deploy import (  # noqa: F401 - fixtures
+    _close_native,
+    agents,
     bearer,
     deploy_now,
     deployed,
     login,
     public_client,
     ready_project,
+    settings,
 )
 
+from zerolag.assistant.runtime import unseal
 from zerolag.runtime import activity, deploy
+from zerolag.runtime.models import AgentRuntime
 
 NAME = "zl-deployed-refund-helper"
 EMPTY = {"source": None, "runs": [], "nextCursor": None, "error": None}
@@ -47,6 +56,28 @@ async def rest_run(app, key: str, text: str) -> dict:
         )
     assert r.status_code == 200, r.text
     return r.json()
+
+
+async def container_deployed(
+    app, upstream_mock, fake_target
+) -> tuple[httpx.AsyncClient, str, str, dict]:
+    """A chat agent still running as a container, deployed before agents moved inside
+    Zerolag: its record names the container, whose environment holds its key and token
+    (the `agents` fixture serves the rendered agent in it)."""
+    c, owner, pid, out = await deployed(app, upstream_mock)
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        token = unseal(rt.agent_token_sealed, app.state.settings)
+        await s.execute(
+            update(AgentRuntime)
+            .where(AgentRuntime.project_id == pid)
+            .values(deployed_container=NAME, agent_token_sealed=None)
+        )
+        await s.commit()
+    env = {"AGENT_API_KEY": out["apiKey"], "MODEL_API_KEY": token}
+    labels = {"zerolag.owner": owner, "zerolag.project": pid}
+    await fake_target.run(NAME, "zerolag-agent/refund-helper:x", env, labels, "deployed")
+    return c, owner, pid, out
 
 
 def fake_agent(handler) -> FastAPI:
@@ -111,7 +142,9 @@ async def test_runs_from_the_deployed_agent(app, upstream_mock, fake_target, age
     assert run["truncated"] is False
     # The key and the model token never reach the browser.
     assert key not in r.text
-    assert fake_target.containers[NAME].env["MODEL_API_KEY"] not in r.text
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+    assert unseal(rt.agent_token_sealed, app.state.settings) not in r.text
 
     page = (await c.get(f"/api/projects/{pid}/runs", params={"limit": 1})).json()
     assert [x["id"] for x in page["runs"]] == [second["run_id"]]
@@ -188,7 +221,7 @@ async def test_a_deployed_container_with_a_wrong_key_is_not_read(
     agents,  # noqa: F811
 ):
     """The key is read back from the container and checked against the stored hash."""
-    c, _, pid, _ = await deployed(app, upstream_mock)
+    c, _, pid, _ = await container_deployed(app, upstream_mock, fake_target)
     seen: list[str | None] = []
     fake_target.containers[NAME].env["AGENT_API_KEY"] = "zla_not_the_key"
     fake_target.containers[NAME].app = fake_agent(
@@ -225,7 +258,7 @@ async def test_bad_paging_is_400_or_422(app, query):
 
 
 async def _bad_deployed(app, upstream_mock, fake_target, handler) -> tuple[httpx.AsyncClient, str]:
-    c, _, pid, _ = await deployed(app, upstream_mock)
+    c, _, pid, _ = await container_deployed(app, upstream_mock, fake_target)
     fake_target.containers[NAME].app = fake_agent(handler)
     return c, pid
 
@@ -366,7 +399,7 @@ async def test_an_agent_that_echoes_its_key_is_withheld(
     fake_target,
     agents,  # noqa: F811
 ):
-    c, _, pid, out = await deployed(app, upstream_mock)
+    c, _, pid, out = await container_deployed(app, upstream_mock, fake_target)
     key = out["apiKey"]
     fake_target.containers[NAME].app = fake_agent(
         lambda _req: {"runs": [{**run_dict(1), "output": key}]}
@@ -384,7 +417,7 @@ async def test_an_unreachable_agent_is_an_error_not_a_500(
     fake_target,
     agents,  # noqa: F811
 ):
-    c, _, pid, _ = await deployed(app, upstream_mock)
+    c, _, pid, _ = await container_deployed(app, upstream_mock, fake_target)
     fake_target.containers[NAME].app = None  # the transport refuses the connection
     r = await c.get(f"/api/projects/{pid}/runs")
     assert r.status_code == 200
@@ -395,13 +428,16 @@ async def test_an_unreachable_agent_is_an_error_not_a_500(
 # --- the data volume ------------------------------------------------------------------------
 
 
-async def test_the_deployed_agent_gets_its_data_volume(
-    app,
-    upstream_mock,
-    fake_target,
-    agents,  # noqa: F811
-):
-    c, owner, pid, _ = await deployed(app, upstream_mock)
+async def test_the_deployed_agent_gets_its_data_volume(app, upstream_mock, fake_target):
+    """A task agent's container keeps its history on a volume of its own; a chat agent runs
+    inside Zerolag (its history is in Postgres) and its preview keeps none."""
+    from test_runtime_preview import StubTaskAgent, _ready_task_project
+
+    fake_target.app_factory = lambda env: StubTaskAgent()
+    c, owner = await login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    _, shown = await deploy_now(app, c, pid)
+    assert shown["status"] == "running", shown
     assert fake_target.containers[NAME].volumes == {"zl-data-refund-helper": "/agent/data"}
     assert fake_target.volumes == {
         "zl-data-refund-helper": {
@@ -411,9 +447,11 @@ async def test_the_deployed_agent_gets_its_data_volume(
             "zerolag.role": "deployed",
         }
     }
-    # Previews keep no history across sessions: no volume.
-    assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    assert fake_target.containers["zl-preview-refund-helper"].volumes == {}
+    # A chat agent's previews keep no history across sessions: no volume.
+    chat, _ = await ready_project(app, owner)
+    assert (await c.post(f"/api/projects/{chat}/preview", json={})).status_code == 200
+    assert f"zl-preview-{chat}" not in fake_target.containers  # served inside Zerolag
+    assert set(fake_target.volumes) == {"zl-data-refund-helper"}
 
     # A redeploy, and an undeploy then deploy, keep the same volume.
     _, shown = await deploy_now(app, c, pid)

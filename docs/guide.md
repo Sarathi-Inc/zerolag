@@ -48,8 +48,8 @@ again." instead of reporting failing cases.
 On Zerolag every tool call goes through the tool gateway ("Tools (Level 2)" in [develop.md](develop.md#tools-level-2)), metered and
 limited, with a token that allows only the plan's tools. Each run's tool calls (name, input,
 ok or error, provider, latency) appear in the agent's **Activity** (`toolCalls` in
-`GET /api/projects/{id}/runs`). A downloaded package runs the same tools itself (standalone mode,
-see "The generated package").
+`GET /api/projects/{id}/runs`). Agents run inside Zerolag, so there is no
+download.
 
 ## Test and deploy an agent
 
@@ -503,7 +503,7 @@ helper mode: their own chat with it, "Run this for me" for its routines, their o
 approvals and memory. Their feedback is trusted like yours, and Changes name them ("editor" and
 their email; to the co-editor, their own lines read "by you").
 
-**What stays yours.** Deploying and undeploying (and the package and webhook secret), sharing and
+**What stays yours.** Deploying and undeploying (and the webhook secret), sharing and
 co-editors, autonomy, outside access (REST, MCP, A2A, keys and webhooks), Can ask lists, team
 builds and their retry, revert, delete, your Usage, the agent's Activity (its real runs and
 conversations), and adding apps, knowledge, skills or routines. The builder won't add those for
@@ -679,7 +679,7 @@ them. A collaborator can **Leave**; the owner can remove anyone.
 - **Collaborators can** chat with the builder (each message shows who wrote it), approve the
   plan and build (an AI employee's plan only the owner approves), use Test, saved tests, the versions list, Activity, the feedback inbox and
   improvements (start, retry, discard), and search the agent's attached knowledge.
-- **Only the owner can** deploy or undeploy, download the package, see the webhook secret,
+- **Only the owner can** deploy or undeploy, see the webhook secret,
   set autonomy, revert a version, approve an improvement, save a user's preference to a
   deployed agent's memory, add or remove knowledge or apps
   (a collaborator's builder turn can't add knowledge, apps or browser tools), and share.
@@ -1461,14 +1461,13 @@ repeats, other flags and other escapes. All the pattern searches in one check sh
 
 A case file is at most 64 KB with at most 10 checks per case and no YAML anchors or aliases.
 
-## The generated package
+## How an agent is reached
 
-Each agent is a standalone package with no Zerolag dependency: `agent.yaml`, `prompt.md`,
-`tests/cases.yaml`, `app/…`, `Dockerfile`, `docker-compose.yml`, `searxng/settings.yml`,
-`.env.example`, `README.md` and `pyproject.toml`.
-Configure it with `MODEL`, `MODEL_API_KEY`, optional `MODEL_BASE_URL`, `AGENT_API_KEY`,
-optional `DATABASE_URL` (SQLite by default) and optional `PUBLIC_URL` (the base URL in the A2A card; defaults to the request URL).
-Its API, all with `Authorization: Bearer <AGENT_API_KEY>` except `/health` and the agent card:
+Agents never leave Zerolag: a deployed agent runs on hosted Zerolag or on your own copy of it,
+and there is no package to download. Each agent has `agent.yaml`, `prompt.md` and
+`tests/cases.yaml`; chat and io agents run inside the Zerolag API, task agents still run as
+containers. Its API, all with `Authorization: Bearer <agent key>` except `/health` and the agent
+card:
 
 - REST: `POST /v1/runs` (returns `{run_id, status, output}`), `GET /v1/runs/{id}`,
   `GET /v1/runs?limit=&cursor=`, `GET /health`. Chat agents also have `POST /v1/conversations`
@@ -1477,26 +1476,4 @@ Its API, all with `Authorization: Bearer <AGENT_API_KEY>` except `/health` and t
 - A2A: the card at `/.well-known/agent-card.json` and `message/send` at `/a2a`.
 
 Every call, whichever surface, is recorded as a run (input, output, model, tokens, latency,
-status, and its tool calls).
-
-**Tools in a package.** `agent.yaml` lists the agent's tools (names, descriptions and input
-schemas, copied from Zerolag's registry at build time). They run in one of two modes:
-
-- **On Zerolag** (`ZEROLAG_TOOLS_URL` set; preview and deploy set it to `http://api:8000`): each
-  call goes to Zerolag's tool gateway.
-- **Standalone** (`ZEROLAG_TOOLS_URL` empty, the package's default): the agent runs the tools
-  itself with `app/zltools/`, copies of Zerolag's own tool code with the same safety rules
-  (public addresses only, size caps, page-extraction defences, the safe calculator). A drift
-  test (`templates/test_vendored_tools.py`) fails if a copy differs from Zerolag's. `web_search`
-  uses `SEARCH_PROVIDER` (`searxng`, the default, or `tavily`), `SEARXNG_URL` (default
-  `http://searxng:8080`) and the optional `TAVILY_API_KEY` fallback.
-
-The package's `docker-compose.yml` runs the agent (on `127.0.0.1:8000`) plus its own SearXNG
-(the same pinned image and `settings.yml` as Zerolag's, internal only, with a secret generated
-at start unless `SEARXNG_SECRET` is set):
-
-```bash
-cp .env.example .env     # MODEL_API_KEY, AGENT_API_KEY; optionally TAVILY_API_KEY
-docker compose up --build
-```
-
+status, and its tool calls). Tools run through Zerolag's tool gateway.

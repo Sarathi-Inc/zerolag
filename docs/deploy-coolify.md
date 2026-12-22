@@ -32,6 +32,10 @@ Coolify must have these variables:
   `BROWSERBASE_PROJECT_ID`, `SEARXNG_SECRET`
 - `ZEROLAG_STUDIO_BASE_URL` (the Studio's public address, where app-connection callbacks
   return)
+- `ZEROLAG_API_IMAGE` (optional: a local image to read an old agent's data volume through when
+  that agent's own images are gone; blank = the API container's own image, found by its
+  hostname, so set it if the API container's hostname isn't its id; it isn't in
+  `docker-compose.coolify.yml`, so add a line there to pass it)
 
 Only the variables listed in `docker-compose.coolify.yml` reach the API; add a line there to pass
 another one.
