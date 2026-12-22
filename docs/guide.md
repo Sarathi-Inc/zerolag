@@ -474,13 +474,14 @@ tests." It shows under "Shared with me" for them, marked **Can edit**.
 can be co-editors."), and at most 10 per agent ("An agent can have up to 10 co-editors."). Only
 you add or remove co-editors; an admin of your organisation may also remove one of its members.
 
-**What they can do.** Everything collaborators could: chat with the builder (each message shows
-who wrote it), approve the plan and build, use Test, saved tests, versions and Changes, the
-feedback inbox and Improve. Unlike collaborators, they may put an AI employee's plan or changes
-live (approving a plan or an improvement). On an AI employee they work as themselves, not in
+**What they can do.** What collaborators can, except the agent's Activity (its real runs, which
+stay yours, below): chat with the builder (each message shows who wrote it), approve the plan and
+build, use Test, saved tests, versions and Changes, the feedback inbox and Improve. Unlike
+collaborators, they may put an AI employee's plan or changes live (approving a plan or an
+improvement), and Approve shows for them on a proposal. On an AI employee they work as themselves, not in
 helper mode: their own chat with it, "Run this for me" for its routines, their own apps,
 approvals and memory. Their feedback is trusted like yours, and Changes name them ("editor" and
-their email).
+their email; to the co-editor, their own lines read "by you").
 
 **What stays yours.** Deploying and undeploying (and the package and webhook secret), sharing and
 co-editors, autonomy, outside access (REST, MCP, A2A, keys and webhooks), Can ask lists, team
@@ -489,7 +490,9 @@ conversations), and adding apps, knowledge, skills or routines. The builder won'
 them, and the other routes answer them "not found".
 
 **Who pays.** The builder turns, builds, test runs, test sessions and improvements a co-editor
-starts count on *their* account and daily limit. Automatic work (self-improvement, routines)
+starts count on *their* account and daily limit, and so does what their rebuild sets off: its
+check against the saved tests and the Hidden and Core tests written first when due (a check left
+waiting for a busy run slot, or picked up again after a restart, runs on yours). Automatic work (self-improvement, routines)
 stays on yours. They're never shown your spend or limits.
 
 **What they never see.** Your other agents, connections, knowledge bases and skills, beyond
@@ -500,10 +503,14 @@ test or your label's reason. Ratings they gave themselves they read whole.
 
 **Leaving.** A co-editor can **Leave** from the agent's header. Someone who leaves your
 organisation, or is removed, loses access at once, and so do your co-editors if you leave it.
+Work a co-editor already started (a builder turn, a build, a test run, an improvement) finishes
+after they're removed; new work is refused.
 
 **Collaborators from before.** Collaborators in your organisation became co-editors. Those
 outside it keep their collaborator access and helper mode (below), listed under "Outside your
-organisation", until you remove them. No new invite links can be made ("Invite colleagues from
+organisation", until you remove them. One of them who later joins your organisation and is made
+a co-editor stops being a collaborator then (their helper jobs stop), so removing them as a
+co-editor leaves them no access. No new invite links can be made ("Invite colleagues from
 your organisation as co-editors instead."), and open, unused links stopped working.
 
 Known trade-off: the Test tab's session is one per agent, so you and a co-editor testing at
