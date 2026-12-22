@@ -1,6 +1,7 @@
 """Organisation, OrgMember, Department, DepartmentMember, OrgInvite, Share."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
@@ -8,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Numeric,
     String,
     UniqueConstraint,
     text,
@@ -28,6 +30,12 @@ class Organisation(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("org"))
     name: Mapped[str] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # The organisation's totals, set by the platform admin: None = no organisation limit (only
+    # each person's own share applies). Counted in the organisation's day (`timezone`, None =
+    # UTC).
+    daily_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
+    monthly_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
+    timezone: Mapped[str | None] = mapped_column(String, default=None)
 
 
 class OrgMember(Base):

@@ -60,6 +60,7 @@ BUILD_TIMEOUT_S = 300
 CAP_DROP = ["ALL"]
 SECURITY_OPT = ["no-new-privileges"]
 REQUIRED_LABELS = ("zerolag.owner", "zerolag.project")
+PROJECT_LABEL = "zerolag.project"
 # A deployed agent's run history lives on a named volume of its own, kept across redeploys
 # and undeploys (Level 1 never removes one). A chat or io preview gets none: its history is
 # ephemeral. A `task` preview gets one (`zl-pdata-<slug or project>`), so its tasks survive
@@ -124,9 +125,11 @@ class NameConflict(RunFailed):
         super().__init__(f"A container that Zerolag didn't create already uses the name {name}.")
 
 
-def _volume_of(labels: Mapping[str, str], owner_id: str, project_id: str) -> bool:
-    """Whether a volume's labels say it is `owner_id`'s agent `project_id`'s."""
-    return labels.get("zerolag.owner") == owner_id and labels.get("zerolag.project") == project_id
+def _volume_of(labels: Mapping[str, str], project_id: str) -> bool:
+    """Whether a volume's labels say it is agent `project_id`'s. The agent is its project
+    (ids are unique): a volume keeps the owner label it was made with (Docker can't relabel
+    one), so an agent handed over to a colleague (`orgs.handover`) still finds its history."""
+    return labels.get(PROJECT_LABEL) == project_id
 
 
 def container_name(role: str, slug: str) -> str:
@@ -198,8 +201,10 @@ def _volume_labels(labels: dict[str, str]) -> dict[str, str]:
 
 def _volume_mismatch(have: dict[str, str], want: dict[str, str]) -> bool:
     """Another agent's volume, or one of another role. A volume made before roles were
-    labelled (a deployed agent's) has none: it may still be used as a deployed one."""
-    if any(have.get(k) != want[k] for k in REQUIRED_LABELS):
+    labelled (a deployed agent's) has none: it may still be used as a deployed one. The agent
+    is its project: a volume keeps the owner label it was made with (Docker can't relabel
+    one), and an agent handed over to a colleague (`orgs.handover`) keeps its run history."""
+    if have.get(PROJECT_LABEL) != want[PROJECT_LABEL]:
         return True
     return have.get(ROLE, "deployed") != want[ROLE]
 
@@ -266,7 +271,8 @@ class DeployTarget(Protocol):
         `deployed`), read through a container made from `image` (any local image: it never
         runs) that is created with the volume mounted read-only, never started, and removed.
         None when there is no such volume; `VolumeNotTheAgents` when its labels name another
-        owner or project than `owner_id`'s `project_id`; `ImageMissing` without the image,
+        project than `project_id` (the owner label is not checked: a handed-over agent's
+        volume keeps its giver's); `ImageMissing` without the image,
         `VolumeFileMissing` without the file, `RunFailed` past 512 MB. Never pulls."""
         ...
 
@@ -522,7 +528,7 @@ class LocalDocker:
             or any(not have.get(k) for k in REQUIRED_LABELS)
         ):
             return None  # never a volume Zerolag didn't make for a deployed agent
-        if not _volume_of(have, owner_id, project_id):
+        if not _volume_of(have, project_id):
             raise VolumeNotTheAgents(volume)  # never another agent's history
         labels = {MANAGED: "true", **{k: have[k] for k in REQUIRED_LABELS}, ROLE: "deployed"}
         name = f"{MOVE_PREFIX}{volume}_{secrets.token_hex(4)}"
@@ -791,7 +797,7 @@ class FakeTarget:
         labels = self.volumes.get(volume)
         if labels is None or labels.get(ROLE, "deployed") != "deployed":
             return None
-        if not _volume_of(labels, owner_id, project_id):
+        if not _volume_of(labels, project_id):
             raise VolumeNotTheAgents(volume)
         if image not in self.images:
             raise ImageMissing(image)

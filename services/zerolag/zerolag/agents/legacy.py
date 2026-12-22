@@ -106,7 +106,8 @@ async def copy_from_volume(
 ) -> CopyReport | None:
     """Copy the history on the agent's `zl-data-<slug>` volume (its container is gone). None
     when there is no such volume of Zerolag's, or the project is gone: there is nothing to
-    move. A volume labelled as another owner's or project's is never read (`LegacyUnreadable`).
+    move. A volume labelled as another project's is never read (`LegacyUnreadable`); its owner
+    label is not checked (a handed-over agent's volume keeps its giver's).
     A volume without the file holds no history (`NOTHING`). The volume is read through one of
     the agent's own images that is still there, else the API's own image (the container is
     never started: any local image will do; none is pulled); with neither,

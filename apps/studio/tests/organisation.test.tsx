@@ -166,6 +166,126 @@ describe("organisation calls", () => {
   });
 });
 
+describe("budget and shares", () => {
+  const withMoney = (budget: Organisation["budget"]): Organisation => {
+    const o = make("admin");
+    return {
+      ...o,
+      budget,
+      members: o.members.map((m, i) => ({
+        ...m,
+        share_usd: i === 0 ? "20.00" : "5.00",
+        share_is_default: i === 0,
+        spent_today: i === 0 ? "0.00" : "1.25",
+      })),
+    };
+  };
+  const esc = (t: string) => t.replaceAll("'", "&#x27;");
+  const totals = { share_ceiling_usd: "50.00", daily_cap_usd: "50.00", monthly_cap_usd: "900.00", spent_today: "1.25", spent_this_month: "30.10" };
+
+  it("shows an admin the spend against the totals, and who sets them", () => {
+    const h = view(withMoney(totals));
+    expect(h).toContain(">Budget<");
+    expect(h).toContain("$1.25 of $50.00");
+    expect(h).toContain("$30.10 of $900.00");
+    expect(h).toContain(esc(org.TOTALS_NOTE));
+    expect(org.TOTALS_NOTE).toBe("Zerolag sets your organisation's totals.");
+    expect(h).not.toContain(esc(org.NO_ORG_LIMIT));
+  });
+
+  it("says there is no organisation limit when a total is null", () => {
+    const h = view(withMoney({ ...totals, monthly_cap_usd: null }));
+    expect(org.NO_ORG_LIMIT).toBe("No organisation limit. Each person's share applies.");
+    expect(h.split(esc(org.NO_ORG_LIMIT))).toHaveLength(2);
+    expect(h).toContain("$30.10");
+  });
+
+  it("people show today's spend and an editable share: the amount, or empty for Default", () => {
+    const h = view(withMoney(totals));
+    expect(h).toContain("Today $1.25");
+    expect(h).toContain('aria-label="Daily share for sam@acme.com"');
+    expect(h).toMatch(/aria-label="Daily share for sam@acme.com"[^>]*value="5.00"/);
+    expect(h).toMatch(/aria-label="Daily share for me@acme.com"[^>]*value=""/);
+    expect(h).toContain('placeholder="Default"');
+  });
+
+  it("each share field shows the ceiling as its hint", () => {
+    const h = view(withMoney(totals));
+    expect(h.match(/Up to \$50.00/g)).toHaveLength(2);
+    expect(org.shareHint("20.00")).toBe("Up to $20.00");
+  });
+
+  it("a share above the ceiling rejects with the API's sentence, for the field to show", async () => {
+    const sentence = "A share can't be more than $20.00. Zerolag sets your organisation's totals.";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: sentence }), { status: 400 })));
+    await expect(org.setMemberShare("u2", "25.00")).rejects.toThrow(sentence);
+  });
+
+  it("a member sees no budget, no shares and no spend", () => {
+    const h = view(make("member"));
+    expect(h).not.toContain(">Budget<");
+    expect(h).not.toContain("Daily share for");
+    expect(h).not.toContain("Today $");
+  });
+
+  it("parseShare: amounts, empty, and refusals", () => {
+    expect(org.parseShare("")).toBeNull();
+    expect(org.parseShare("5")).toBe("5.00");
+    expect(org.parseShare("$7.5")).toBe("7.50");
+    expect(org.parseShare("0")).toBe("0.00");
+    for (const bad of ["-1", "1.234", "abc", "10000.01", "1e3", "default"]) expect(org.parseShare(bad)).toBeUndefined();
+  });
+
+  it("shareCommit never clears: bad or emptied text is invalid, unchanged text does nothing", () => {
+    const set = { share_usd: "5.00", share_is_default: false };
+    const dflt = { share_usd: "20.00", share_is_default: true };
+    expect(org.shareCommit("7", set)).toEqual({ kind: "set", cap: "7.00" });
+    expect(org.shareCommit("5", set)).toEqual({ kind: "none" });
+    expect(org.shareCommit("abc", set)).toEqual({ kind: "invalid" });
+    expect(org.shareCommit("", set)).toEqual({ kind: "invalid" });
+    expect(org.shareCommit("", dflt)).toEqual({ kind: "none" });
+    expect(org.shareCommit("abc", dflt)).toEqual({ kind: "invalid" });
+    expect(org.shareCommit("20", dflt)).toEqual({ kind: "set", cap: "20.00" });
+    expect(org.SHARE_INVALID).toBe("Enter an amount like 5.00, or choose Default.");
+  });
+
+  it("the share field is text, so bad text reaches the check; Default clears explicitly", () => {
+    const h = view(withMoney(totals));
+    const field = h.match(/<input[^>]*aria-label="Daily share for sam@acme.com"[^>]*>/)?.[0] ?? "";
+    expect(field).toContain('type="text"');
+    expect(field).toContain('inputMode="decimal"');
+    expect(h).not.toMatch(/type="number"/);
+    // Only a share that isn't the default offers Default.
+    expect(h).toContain('aria-label="Default share for sam@acme.com"');
+    expect(h).not.toContain('aria-label="Default share for me@acme.com"');
+  });
+
+  it("a person's own ceiling, when the API gives one, is their hint", () => {
+    const o = withMoney(totals);
+    o.members[1] = { ...o.members[1], share_ceiling_usd: "2.00" };
+    const h = view(o);
+    expect(h).toContain("Up to $2.00");
+    expect(h).toContain("Up to $50.00");
+  });
+
+  it("spendLine", () => {
+    expect(org.spendLine("1.25", "50.00")).toBe("$1.25 of $50.00");
+    expect(org.spendLine("1.25", null)).toBe("$1.25");
+  });
+
+  it("setMemberShare puts the amount, or null for the default", async () => {
+    const calls = stubFetch();
+    await org.setMemberShare("u2", "5.00");
+    await org.setMemberShare("u2", null);
+    expect(calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      "PUT /api/organisation/members/u2/share",
+      "PUT /api/organisation/members/u2/share",
+    ]);
+    expect(JSON.parse(calls[0].init.body as string)).toEqual({ daily_cap_usd: "5.00" });
+    expect(JSON.parse(calls[1].init.body as string)).toEqual({ daily_cap_usd: null });
+  });
+});
+
 describe("Home invite notice", () => {
   const invite = { id: "i1", organisation_name: "Acme", invited_by_email: "boss@acme.com", role: "member" as const, expires_at: "" };
   it("shows the exact copy and both buttons", () => {

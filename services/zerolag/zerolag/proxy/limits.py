@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.admin import DISABLED, disabled_sentence
 from zerolag.accounts.models import User
 from zerolag.config import Settings
+from zerolag.orgs.models import Organisation, OrgMember
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import AGENT_PURPOSES, SHARE_PURPOSES, ModelToken
 from zerolag.runtime.models import AgentRuntime
@@ -30,6 +31,8 @@ LimitCode = Literal[
     "account_disabled",
     "helper_limit",
     "token_limit",
+    "org_daily_limit",
+    "org_monthly_limit",
 ]
 
 _DAILY = "You've reached your daily spending limit of "
@@ -39,6 +42,10 @@ _SHARE = "Deployed agents have used their share of today's limit "
 _HELPER = "This agent's helper allowance for today is used up."
 # A personal token's own daily cap: the owner raises it on the token's page.
 _TOKEN = "This token has reached its daily spending cap of "
+# The organisation's totals: never its amount or spend, only when it renews.
+_ORG_DAILY = "Your organisation has used its daily budget."
+_ORG_MONTHLY = "Your organisation has used its monthly budget."
+_ORG_ASK = "An admin of your organisation can ask Zerolag to raise it."
 # Every refusal sentence starts with its prefix (the amounts and times come after).
 _PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
     (_DAILY, "daily_limit"),
@@ -47,6 +54,8 @@ _PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
     (DISABLED, "account_disabled"),
     (_HELPER, "helper_limit"),
     (_TOKEN, "token_limit"),
+    (_ORG_DAILY, "org_daily_limit"),
+    (_ORG_MONTHLY, "org_monthly_limit"),
 )
 # Sentences stored before the admin page (run errors, feedback notes): recognised, never made.
 _LEGACY_PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
@@ -172,9 +181,13 @@ OWN_LIMIT_MESSAGE = (
 # A refusal sentence anywhere in a text ("The model call failed (429): You've reached ..."),
 # up to the end of its line or JSON string: a quote, backslash or newline ends it, so the
 # same pattern is safe on raw JSON and event-stream text.
-# The helper allowance's sentence is the collaborator's own: left as it is.
+# The helper allowance's sentence is the collaborator's own, and the organisation's name no
+# amount and are everyone's: left as they are.
+_KEPT_PREFIXES = (_HELPER, _ORG_DAILY, _ORG_MONTHLY)
 _REFUSAL_IN_TEXT = re.compile(
-    "(?:" + "|".join(re.escape(p) for p in LIMIT_PREFIXES if p != _HELPER) + r')[^"\\\n]*'
+    "(?:"
+    + "|".join(re.escape(p) for p in LIMIT_PREFIXES if p not in _KEPT_PREFIXES)
+    + r')[^"\\\n]*'
 )
 
 
@@ -270,6 +283,68 @@ async def _spent_between(
         )
         total += Decimal(part)
     return total.quantize(_QUANTUM)
+
+
+async def org_spent_between(
+    db: AsyncSession, org_id: str, start: datetime, end: datetime
+) -> Decimal:
+    """Model plus tool spend of the organisation's current members, each from the time they
+    joined it: a leaver's spend leaves with them and isn't added to their next organisation."""
+    total = Decimal(0)
+    for table in (UsageEvent, ToolEvent):
+        part = await db.scalar(
+            select(func.coalesce(func.sum(table.cost_usd), 0))
+            .select_from(table)
+            .join(OrgMember, OrgMember.user_id == table.owner_id)
+            .where(
+                OrgMember.org_id == org_id,
+                table.created_at >= OrgMember.joined_at,
+                table.created_at >= start,
+                table.created_at < end,
+            )
+        )
+        total += Decimal(part)
+    return total.quantize(_QUANTUM)
+
+
+async def _org_timezone(db: AsyncSession, org_id: str) -> str | None:
+    return await db.scalar(select(Organisation.timezone).where(Organisation.id == org_id))
+
+
+async def org_spent_today(db: AsyncSession, org_id: str, now: datetime) -> Decimal:
+    """The organisation's spend since midnight in its own zone (UTC when none is set)."""
+    tz = await _org_timezone(db, org_id)
+    return await org_spent_between(db, org_id, *day_bounds(now, tz))
+
+
+async def org_spent_this_month(db: AsyncSession, org_id: str, now: datetime) -> Decimal:
+    """The organisation's spend since midnight on the 1st in its own zone."""
+    tz = await _org_timezone(db, org_id)
+    return await org_spent_between(db, org_id, *month_bounds(now, tz))
+
+
+async def _org_refusal(db: AsyncSession, user: User, now: datetime) -> Refusal | None:
+    """The person's organisation's daily, then monthly, total, when one is set and used up.
+    Days are the organisation's; the renewal time is told in the person's own zone."""
+    org = await db.scalar(
+        select(Organisation)
+        .join(OrgMember, OrgMember.org_id == Organisation.id)
+        .where(OrgMember.user_id == user.id)
+    )
+    if org is None:
+        return None
+    checks = (
+        (org.daily_cap_usd, day_bounds, "org_daily_limit", _ORG_DAILY),
+        (org.monthly_cap_usd, month_bounds, "org_monthly_limit", _ORG_MONTHLY),
+    )
+    for cap, bounds, code, head in checks:
+        if cap is None:
+            continue
+        start, end = bounds(now, org.timezone)
+        if await org_spent_between(db, org.id, start, end) >= cap:
+            when = _when(end, now, user.timezone)
+            return Refusal(code, f"{head} It renews at {when}. {_ORG_ASK}", end)
+    return None
 
 
 async def spent_today(
@@ -400,8 +475,8 @@ async def token_refusal(
 async def limit_refusal(
     db: AsyncSession, user: User, settings: Settings, now: datetime
 ) -> Refusal | None:
-    """Why this account may not spend now, or None: disabled, then the daily limit, then the
-    monthly one."""
+    """Why this account may not spend now, or None: disabled, then the person's daily limit,
+    then their monthly one, then their organisation's daily and monthly totals."""
     now = now.astimezone(UTC)
     if user.disabled_at is not None:
         return Refusal("account_disabled", DISABLED, None)
@@ -416,7 +491,7 @@ async def limit_refusal(
         at = month_bounds(now, tz)[1]
         when = _when(at, now, tz)
         return Refusal("monthly_limit", f"{_MONTHLY}${month:.2f}. It renews at {when}.", at)
-    return None
+    return await _org_refusal(db, user, now)
 
 
 async def limit_message(

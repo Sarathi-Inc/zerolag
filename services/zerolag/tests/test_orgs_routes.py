@@ -52,7 +52,7 @@ async def test_get_organisation_shapes(pair):
     r = await a.get("/api/organisation")
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"id", "name", "role", "members", "departments", "invites"}
+    assert set(body) == {"id", "name", "role", "members", "departments", "invites", "budget"}
     assert body["role"] == "admin" and body["name"] == "My organisation"
     everyone = next(d for d in body["departments"] if d["is_default"])
     assert everyone["name"] == "Everyone"
@@ -271,6 +271,17 @@ async def test_org_writes_committed_before_response(app):
         probed.arm("POST", f"/api/organisation/invites/{iid}/accept", joined)
         assert (await b.post(f"/api/organisation/invites/{iid}/accept", json={})).status_code == 200
         assert probed.result == "member"
+
+        async def share(_: bytes) -> str:
+            async with _as(app, a) as raw:
+                org = (await raw.get("/api/organisation")).json()
+                return next(m for m in org["members"] if m["email"] == "b@example.com")["share_usd"]
+
+        b_id = await _id(b)
+        probed.arm("PUT", f"/api/organisation/members/{b_id}/share", share)
+        r = await a.put(f"/api/organisation/members/{b_id}/share", json={"daily_cap_usd": "3"})
+        assert r.status_code == 200
+        assert probed.result == "3.00"
     finally:
         await a.aclose()
         await b.aclose()

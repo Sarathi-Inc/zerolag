@@ -44,3 +44,39 @@ export const listUsers = async () => (await api<{ users: AdminUser[] }>("/api/ad
 
 export const updateUser = (id: string, patch: AdminUserPatch) =>
   api<AdminUser>(`/api/admin/users/${encodeURIComponent(id)}`, { method: "PATCH", body: patch });
+
+/** One organisation with its totals and spend (GET /api/admin/organisations); amounts are
+ * decimal strings, and a total of null means no organisation limit. */
+export interface AdminOrganisation {
+  id: string;
+  name: string;
+  members: number;
+  admins: string[];
+  /** every admin is disabled */
+  no_working_admin: boolean;
+  /** who can be made admin: filled only while no_working_admin */
+  enabled_members: { id: string; email: string }[];
+  daily_cap_usd: string | null;
+  monthly_cap_usd: string | null;
+  spent_today: string;
+  spent_this_month: string;
+}
+
+/** Fields left out stay as they are; null clears the total (no organisation limit). */
+export interface AdminOrganisationPatch {
+  daily_cap_usd?: string | null;
+  monthly_cap_usd?: string | null;
+}
+
+export const listOrganisations = async () =>
+  (await api<{ organisations: AdminOrganisation[] }>("/api/admin/organisations")).organisations;
+
+export const updateOrganisation = (id: string, patch: AdminOrganisationPatch) =>
+  api<AdminOrganisation>(`/api/admin/organisations/${encodeURIComponent(id)}`, { method: "PATCH", body: patch });
+
+/** Only for an organisation with no working admin. */
+export const makeOrganisationAdmin = (id: string, userId: string) =>
+  api<AdminOrganisation>(`/api/admin/organisations/${encodeURIComponent(id)}/admins`, {
+    method: "POST",
+    body: { user_id: userId },
+  });
