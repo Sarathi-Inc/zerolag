@@ -430,8 +430,18 @@ with an approver in the organisation. A person's own connection wins; only their
 employees use a shared one, called as its owner, never with "Always allow" or the auto-limit;
 drafts ask the person, act cards go to the approver, who never sees the results; withdrawing
 expires waiting cards and stops waiting work; secrets and config never show in shared views,
-`/v1` or `/mcp`. Plan 5 is in progress separately. Budget and platform admin come in a later
-plan.
+`/v1` or `/mcp`. Plan 5 (budget, admin page, handing over) built 2026-12-22, not merged yet:
+organisation daily and monthly totals (null = no organisation limit), set only by the platform admin,
+who also sees each organisation's spend and can make an enabled member admin when every admin is
+disabled; each person's share is their daily cap, which an organisation admin can lower, clear or raise
+up to the daily total; refusals go person daily, person monthly, organisation daily, organisation
+monthly, and the organisation's never show amounts; organisation spend is current members' usage since
+they joined, in its time zone; the organisation page shows shares and today's spend totals only; 20
+invites per organisation per 24 hours; and an organisation admin hands a member's or former member's
+org-shared agents, AI employees (a lead brings its team) and skills to a current member, leaving the
+giver's conversations, memory, approvals, app connections, traces and usage behind (the knowledge
+graph stays with the old account). Migrations 0082–0083. Parked for later: letting a
+platform-approved organisation's invites open invite-only sign-up.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default

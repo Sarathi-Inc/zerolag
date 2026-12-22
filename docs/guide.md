@@ -135,6 +135,8 @@ Studio. There they invite people, add or remove admins, set each account's daily
 limit, and disable or re-enable accounts, with no restart. `ZEROLAG_SIGNUP_EMAILS` only seeds the
 invite list once per address at startup; after that the Admin page is the source of truth.
 Only founding admins can change spending limits; other admins can invite, promote and disable.
+The **Organisations** tab lists every organisation with its spend and its daily and monthly totals
+(empty = no organisation limit), which only the platform admin sets; see "Budget" under Organisation.
 `ZEROLAG_DEFAULT_MONTHLY_CAP_USD` sets the default monthly limit (blank = none), and limit messages
 name `ZEROLAG_ADMIN_CONTACT_EMAIL` (blank = the first founding admin) as the person to ask.
 
@@ -412,6 +414,31 @@ sign-up, a new person also needs the usual sign-up invite; an organisation invit
 **Leaving and removal.** Someone who leaves, or is removed, gets an organisation of their own and
 keeps their things.
 
+**Invites.** An organisation can create at most 20 invites in any 24 hours; the 21st gets "Your
+organisation has sent 20 invites today. Try again tomorrow."
+
+**Budget.** An organisation can have a daily and a monthly total. Empty (null) means no organisation
+limit, so only each person's share applies; adding a member never shrinks anyone. Only the Zerolag
+platform admin sets the totals (Settings, Admin, Organisations); an organisation admin can't. When
+plan 5 shipped, a one-person organisation took its member's daily and monthly caps as its totals, and
+those totals clear to "no limit" when a second member joins. Each person's **share** is their daily
+cap: an organisation admin can lower it, clear it back to the default, or raise it up to the
+organisation's daily total (the platform default when there is no total). The monthly per-person limit
+stays with the platform admin. A call is checked against the person's daily limit, then their monthly
+limit, then the organisation's daily total, then its monthly total. The organisation's refusals say
+"Your organisation has used its daily budget. It renews at {when}. An admin of your organisation can
+ask Zerolag to raise it." (or "monthly budget"); they never show amounts, and co-editors and people
+using a shared agent see the same sentence. While an organisation limit applies, the Usage card shows
+nothing remaining. Organisation spend is its current members' usage since they joined, counted in the
+organisation's time zone (its first admin's; UTC when none), so someone who leaves mid-day stops
+counting at once. Code: `proxy/limits.py`.
+
+**Admin page.** Admins see a **Budget** card (today and this month against the totals, or "No
+organisation limit. Each person's share applies.") and, next to each person, their share and today's
+spend total. Never a breakdown by agent, thread or tool, and nothing about private work. The platform
+admin's Organisations list shows each organisation's spend and totals, and flags one whose admins are
+all disabled, with **Make admin** for one of its enabled members.
+
 **Handing over.** An admin can hand the agents, AI employees and skills a person shared with the
 organisation (a member about to be removed, or someone who already left) to a current member, who
 owns and pays for them from then on. A lead AI employee brings its team. The agent's plan, versions,
@@ -422,6 +449,17 @@ keeps its key and address and is redeployed on the same build. A skill whose nam
 already uses becomes `<name>-from-<person>`; colleagues' agents that pinned it keep finding it. Known
 limit: the agent's knowledge graph rows (graph mode, off by default) keep the previous account, so
 its documents keep working in text search only. Code: `orgs/handover.py`.
+In the Studio, **Remove** first offers **Hand over** when the person has things shared with the
+organisation (tick what moves, choose the colleague; "Remove without handing over" skips it), and
+admins see **Things left by former members** for people who already left. Success says "Handed over
+to <email>." Apps use the receiver's own connections; outside-access keys are revoked; usage and
+standing permissions stay with the previous owner. Feedback, saved tests and improvements move with
+the agent and may quote the previous owner's conversations with it. After a second handover of the
+same skill, an older pin may stop resolving. Refusals: "<email> isn't a member of your
+organisation.", "Nothing of theirs is shared with your organisation.", "<title> is being built or
+changed right now. Try again in a minute." (while the agent is built or changed) and "Wait for its
+deploy to finish, then hand it over." A former member's thing that is shared in their current
+organisation can't be taken, and a share reaches people only while its owner still owns the thing.
 
 **Departments.** Admins create, rename and remove departments and choose who is in each. **Everyone**
 always includes the whole organisation and can't be renamed or removed. You share an AI employee

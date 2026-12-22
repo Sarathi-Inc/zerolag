@@ -11,6 +11,7 @@ import { NameSection } from "./name-section";
 import { PeopleSection } from "./people-section";
 import { DepartmentsSection } from "./departments-section";
 import { BudgetSection } from "./budget-section";
+import { FormerMembersSection } from "./former-members-section";
 
 /** Runs a change, shows the API's sentence when it fails, and reloads the organisation when it works. */
 export function useAct(reload: () => Promise<void>) {
@@ -42,6 +43,7 @@ export function OrganisationView({ org, selfId, reload }: { org: Organisation; s
       {isAdmin && org.budget ? <BudgetSection budget={org.budget} /> : null}
       <PeopleSection org={org} selfId={selfId} isAdmin={isAdmin} reload={reload} />
       <DepartmentsSection org={org} isAdmin={isAdmin} reload={reload} />
+      {isAdmin ? <FormerMembersSection org={org} reload={reload} /> : null}
       {org.members.length > 1 && (
         <div>
           <Button variant="secondary" onClick={() => setLeaving(true)}>

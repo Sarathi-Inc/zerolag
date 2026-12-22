@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { ApiError, api } from "./api";
 
 /** Typed client for /api/organisation. Shapes follow the API's JSON. */
 
@@ -145,3 +145,84 @@ export async function removeAndReload(userId: string, reload: () => Promise<void
   await removeMember(userId);
   await reload();
 }
+
+/** Handing over: what a member or former member owns that is shared with the organisation. */
+export interface HandoverAgent {
+  id: string;
+  title: string;
+  kind: "agent" | "employee";
+  /** a lead AI employee's team members, who move with it */
+  team_members: string[];
+}
+export interface HandoverCandidates {
+  agents: HandoverAgent[];
+  skills: { id: string; name: string }[];
+}
+export interface FormerMember {
+  user_id: string;
+  email: string;
+  things: number;
+}
+export interface HandoverResult {
+  message: string;
+  project_ids: string[];
+  skill_ids: string[];
+}
+
+export const HAND_OVER = "Hand over";
+export const FORMER_MEMBERS = "Things left by former members";
+export const handedOver = (email: string) => `Handed over to ${email}.`;
+
+/** One row in the handover dialog. */
+export interface HandoverItem {
+  key: string;
+  type: "agent" | "skill";
+  id: string;
+  label: string;
+  /** "AI employee", "Agent" or "Skill" */
+  kind: string;
+  /** "Brings its team: …" for a lead with members */
+  detail?: string;
+}
+
+/** The dialog's list: agents and AI employees (a lead with the team it brings), then skills. */
+export function handoverItems(c: HandoverCandidates): HandoverItem[] {
+  return [
+    ...c.agents.map((a) => ({
+      key: `agent:${a.id}`,
+      type: "agent" as const,
+      id: a.id,
+      label: a.title,
+      kind: a.kind === "employee" ? "AI employee" : "Agent",
+      detail: a.team_members.length ? `Brings its team: ${a.team_members.join(", ")}` : undefined,
+    })),
+    ...c.skills.map((s) => ({ key: `skill:${s.id}`, type: "skill" as const, id: s.id, label: s.name, kind: "Skill" })),
+  ];
+}
+
+/** Who can receive: current members other than the giver. The API also refuses disabled people. */
+export const receiverOptions = (org: Organisation, giverId: string) => org.members.filter((m) => m.user_id !== giverId);
+
+/** The POST body for the chosen rows. */
+export function handoverBody(items: HandoverItem[], chosen: Set<string>, toUserId: string) {
+  const picked = items.filter((i) => chosen.has(i.key));
+  return {
+    to_user_id: toUserId,
+    project_ids: picked.filter((i) => i.type === "agent").map((i) => i.id),
+    skill_ids: picked.filter((i) => i.type === "skill").map((i) => i.id),
+  };
+}
+
+export const getFormerMembers = () => api<FormerMember[]>(`${B}/former-members`);
+/** What the person has that can be handed over; null when nothing of theirs is shared (404). */
+export async function getHandover(userId: string): Promise<HandoverCandidates | null> {
+  try {
+    const c = await api<HandoverCandidates>(`${member(userId)}/handover`);
+    return c.agents.length || c.skills.length ? c : null;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+export const handOver = (userId: string, body: ReturnType<typeof handoverBody>) =>
+  api<HandoverResult>(`${member(userId)}/handover`, { method: "POST", body });

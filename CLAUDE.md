@@ -49,8 +49,9 @@ only the rules and the map.
   (wikis) deployed 2026-12-22: collections at three levels (yours, a department's, the company's) with
   named editors, and every search reading only what the person may see. Plan 4 built 2026-12-22, not
   merged: sharing memory facts (read-only, to colleagues' Delegate and AI employees) and app
-  connections (Read only / Draft / Act, act cards to an approver). Plan 5 in progress separately;
-  budget and the rest follow.
+  connections (Read only / Draft / Act, act cards to an approver). Plan 5 built 2026-12-22, not
+  merged: organisation budget (totals set by the platform admin, people's shares by organisation admins),
+  the organisation admin page, and handing over a leaver's shared things. The rest follows.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

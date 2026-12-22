@@ -9,6 +9,8 @@ import {
   parseShare,
   setMemberShare,
   removeAndReload,
+  getHandover,
+  type HandoverCandidates,
   setMemberRole,
   withdrawInvite,
   type OrgMember,
@@ -22,6 +24,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { useAct } from "./organisation-view";
 import { SECTION_H } from "./name-section";
+import { HandoverDialog } from "./handover-dialog";
 
 const SELECT =
   "h-10 rounded-input border border-input bg-surface px-2 text-[14px] text-text focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none";
@@ -117,6 +120,19 @@ export function PeopleSection({
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<OrgRole>("member");
   const [removing, setRemoving] = useState<OrgMember | null>(null);
+  const [giving, setGiving] = useState<{ member: OrgMember; candidates: HandoverCandidates } | null>(null);
+
+  /** Remove offers Hand over first when the person has things shared with the organisation. */
+  async function startRemove(m: OrgMember) {
+    let candidates: HandoverCandidates | null = null;
+    try {
+      candidates = await getHandover(m.user_id);
+    } catch {
+      candidates = null;
+    }
+    if (candidates) setGiving({ member: m, candidates });
+    else setRemoving(m);
+  }
 
   async function invite() {
     const ok = await act(() => inviteMember(email.trim(), role));
@@ -158,7 +174,7 @@ export function PeopleSection({
                   onChange={(r) => void act(() => setMemberRole(m.user_id, r))}
                 />
                 {m.user_id !== selfId ? (
-                  <Button variant="secondary" size="sm" onClick={() => setRemoving(m)}>
+                  <Button variant="secondary" size="sm" onClick={() => void startRemove(m)}>
                     Remove
                   </Button>
                 ) : null}
@@ -207,6 +223,28 @@ export function PeopleSection({
             </ul>
           ) : null}
         </>
+      ) : null}
+
+      {giving ? (
+        <HandoverDialog
+          key={giving.member.user_id}
+          open
+          onOpenChange={(o) => !o && setGiving(null)}
+          org={org}
+          giver={giving.member}
+          candidates={giving.candidates}
+          skipLabel="Remove without handing over"
+          onSkip={() => {
+            const m = giving.member;
+            setGiving(null);
+            setRemoving(m);
+          }}
+          onDone={async () => {
+            const m = giving.member;
+            await reload();
+            setRemoving(m);
+          }}
+        />
       ) : null}
 
       <ConfirmDialog

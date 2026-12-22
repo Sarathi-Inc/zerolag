@@ -19,12 +19,12 @@
 
 **Parallel work.** Plan 4 (memory and connection sharing) runs in another session on `feat/l10-plan4`. It uses migrations 0076–0079 on its branch and changes `connections/`, `memory/`, `home/routes.py` approvals, `orgs/shares.py` (kinds `memory`, `connection`, `approver_id`) and `orgs/access.py`.
 - Keep this plan's changes to `orgs/shares.py` and `orgs/access.py` small and additive: new functions only, no edits to existing ones unless a task names them.
-- Number migrations from main's head (`0078`). Whoever merges second renumbers.
+- Number migrations from main's head. Plan 4 merged first, so this plan's migrations are `0082` and `0083`.
 - Merge `main` into this branch whenever it moves.
 
 ## Global Constraints
 
-- Branch `feat/l10-plan5` from main `25e33441`. The first migration is `0078`.
+- Branch `feat/l10-plan5` from main `25e33441`. The first migration is `0082` (renumbered after plan 4 merged).
 - `orgs/access.py` remains the only place access is decided. Organisation-admin checks reuse `orgs.service._admin` / the existing admin dependency.
 - **Limits order** in `limit_refusal`: disabled → person daily → person monthly → organisation daily → organisation monthly. `spend_refusal` keeps its later checks (agents' share, helper allowance, token cap) unchanged.
 - **Who counts:** usage counts against `owner_id` on usage/tool events (the person who ran it). A deployed agent's public traffic counts against its owner, as today. A personal token's cap stays `min(token cap, person's share)`, as today.
@@ -62,7 +62,7 @@
 ### Task 1: Organisation totals and their enforcement
 
 **Files:**
-- Create: `services/zerolag/migrations/versions/0078_org_budget.py`
+- Create: `services/zerolag/migrations/versions/0082_org_budget.py`
 - Modify: `services/zerolag/zerolag/orgs/models.py` (`Organisation.daily_cap_usd`, `monthly_cap_usd` `Numeric(12, 6)` nullable, `timezone` String nullable)
 - Modify: `services/zerolag/zerolag/orgs/service.py` (`create_personal_org` sets `timezone`)
 - Modify: `services/zerolag/zerolag/proxy/limits.py`
@@ -165,7 +165,7 @@ Expected: PASS.
 - Create: `services/zerolag/zerolag/orgs/handover.py` (service)
 - Modify: `services/zerolag/zerolag/orgs/routes.py` (routes)
 - Modify: `services/zerolag/zerolag/skills/library.py` (pin resolution via previous owner)
-- Create: migration `0079_skill_previous_owner.py` (`skills.previous_owner_id` String nullable, indexed)
+- Create: migration `0083_skill_previous_owner.py` (`skills.previous_owner_id` String nullable, indexed)
 - Test: `services/zerolag/tests/test_handover.py`
 
 **Interfaces:**
