@@ -546,6 +546,7 @@ async def run_build(
                     candidate=candidate,
                     actor=actor,
                     actor_id=actor_id,
+                    payer_id=payer_id,
                 )
             )
         finally:
@@ -567,6 +568,7 @@ async def run_build(
             candidate=candidate,
             actor=actor,
             actor_id=actor_id,
+            payer_id=payer_id,
         )
     finally:
         _running.discard(project_id)
@@ -614,12 +616,14 @@ async def _finish(
     candidate: bool = False,
     actor: str = "owner",
     actor_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
     the agent's next version in the same transaction, then any improvement proposal made on
     the old version closes; a candidate records its own outcome only. A new plan version
     starts writing the agent's Hidden and Core tests when it has none, and is checked against
-    the saved tests (a warning) when it replaces a built version."""
+    the saved tests (a warning) when it replaces a built version. `payer_id`: the co-editor
+    whose build it is; that check and test writing are on their account too."""
     new_version = plan_version = False
     owner_id = ""
     checked: int | None = None  # the new version's number, when its check is pending
@@ -694,20 +698,39 @@ async def _finish(
     if checked is not None and app.state.settings.rebuild_check_on_build:
         # one task: the agent's tests are written first (when due), then the check runs; both
         # need the agent's one run slot, so they never race for it
-        _start_check(app, project_id, owner_id, checked, pools_first=plan_version)
+        _start_check(
+            app, project_id, owner_id, checked, pools_first=plan_version, payer_id=payer_id
+        )
     elif plan_version:
-        _after_plan_version(app, project_id, owner_id)
+        _after_plan_version(app, project_id, owner_id, payer_id)
+
+
+def _payer_kw(payer_id: str | None) -> dict[str, str]:
+    """`payer_id` as a keyword only when set (a co-editor's work; the owner's passes none)."""
+    return {} if payer_id is None else {"payer_id": payer_id}
 
 
 def _start_check(
-    app: FastAPI, project_id: str, owner_id: str, number: int, *, pools_first: bool
+    app: FastAPI,
+    project_id: str,
+    owner_id: str,
+    number: int,
+    *,
+    pools_first: bool,
+    payer_id: str | None = None,
 ) -> None:
     """Check the rebuild against the saved tests in the background, after writing the agent's
     Hidden and Core tests when that is due. Never raises."""
     from zerolag.versions import rebuild_check  # it runs the agent, which imports the build
 
     try:
-        rebuild_check.start(app, project_id, number, owner_id=owner_id if pools_first else None)
+        rebuild_check.start(
+            app,
+            project_id,
+            number,
+            owner_id=owner_id if pools_first else None,
+            **_payer_kw(payer_id),
+        )
     except Exception:
         log.exception("could not start the rebuild check of project %s", project_id)
 
@@ -725,13 +748,15 @@ async def _checkable(s: Any, project_id: str, base: AgentVersion) -> bool:
     return bool(await saved_cases.list_rows(s, project_id))
 
 
-def _after_plan_version(app: FastAPI, project_id: str, owner_id: str) -> None:
+def _after_plan_version(
+    app: FastAPI, project_id: str, owner_id: str, payer_id: str | None = None
+) -> None:
     """A new plan version: write the agent's Hidden and Core tests in the background (Level 8)
     when it has none. Never raises."""
     from zerolag.autonomy import pools  # pools run the agent, which imports the build
 
     try:
-        pools.after_plan_version(app, project_id, owner_id)
+        pools.after_plan_version(app, project_id, owner_id, **_payer_kw(payer_id))
     except Exception:
         log.exception("could not start writing tests for project %s", project_id)
 

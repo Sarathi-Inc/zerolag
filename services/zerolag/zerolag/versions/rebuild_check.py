@@ -54,23 +54,42 @@ async def mark_pending(db: AsyncSession, version: AgentVersion, base_number: int
     version.check_ciphertext = None
 
 
-def start(app: Any, project_id: str, version_number: int, *, owner_id: str | None = None) -> None:
+def start(
+    app: Any,
+    project_id: str,
+    version_number: int,
+    *,
+    owner_id: str | None = None,
+    payer_id: str | None = None,
+) -> None:
     """Run the check in the background (it stays `pending` when the run slot is busy). With
     `owner_id`, the agent's Hidden and Core tests are written first when that is due (a new
-    plan version): both need the agent's one run slot, so they run one after the other."""
-    task = asyncio.create_task(_pools_then_check(app, project_id, version_number, owner_id))
+    plan version): both need the agent's one run slot, so they run one after the other.
+    `payer_id`: the co-editor whose rebuild it is; both are on their account (a check the
+    watcher starts later, after a busy slot or a restart, is the owner's)."""
+    task = asyncio.create_task(
+        _pools_then_check(app, project_id, version_number, owner_id, payer_id)
+    )
     _tasks.add(task)  # a strong reference while it runs
     task.add_done_callback(_tasks.discard)
 
 
+def _payer_kw(payer_id: str | None) -> dict[str, str]:
+    return {} if payer_id is None else {"payer_id": payer_id}
+
+
 async def _pools_then_check(
-    app: Any, project_id: str, version_number: int, owner_id: str | None
+    app: Any,
+    project_id: str,
+    version_number: int,
+    owner_id: str | None,
+    payer_id: str | None = None,
 ) -> None:
     if owner_id is not None:
         from zerolag.autonomy import pools  # pools run the agent, which imports the build
 
-        await pools.generate_if_due(app, project_id, owner_id)  # never raises
-    await run_check(app, project_id, version_number)
+        await pools.generate_if_due(app, project_id, owner_id, **_payer_kw(payer_id))
+    await run_check(app, project_id, version_number, payer_id)
 
 
 async def wait_idle() -> None:
@@ -144,9 +163,12 @@ def compare(base: list[dict[str, Any]], new: list[dict[str, Any]]) -> dict[str, 
     }
 
 
-async def run_check(app: Any, project_id: str, version_number: int) -> None:
+async def run_check(
+    app: Any, project_id: str, version_number: int, payer_id: str | None = None
+) -> None:
     """Check version `version_number` against its base when it is `pending` and the agent's
-    run slot is free. Never raises; a failure records `failed` with no detail."""
+    run slot is free (`payer_id`: the co-editor whose rebuild it is). Never raises; a failure
+    records `failed` with no detail."""
     try:
         async with app.state.sessionmaker() as db:
             version = await _version(db, project_id, version_number)
@@ -159,12 +181,14 @@ async def run_check(app: Any, project_id: str, version_number: int) -> None:
         log.exception("could not start the rebuild check of project %s", project_id)
         return
     try:
-        await _check_held(app, project_id, version_id)
+        await _check_held(app, project_id, version_id, payer_id)
     finally:
         runs.release(project_id)
 
 
-async def _check_held(app: Any, project_id: str, version_id: str) -> None:
+async def _check_held(
+    app: Any, project_id: str, version_id: str, payer_id: str | None = None
+) -> None:
     try:
         async with app.state.sessionmaker() as db:
             version = await db.get(AgentVersion, version_id)
@@ -182,8 +206,9 @@ async def _check_held(app: Any, project_id: str, version_id: str) -> None:
         if new_build is None or base_build is None:
             await _set(app, version_id, "failed")
             return
-        on_base = await run_saved(app, project_id, owner_id, base_build)
-        on_new = await run_saved(app, project_id, owner_id, new_build)
+        paid = _payer_kw(payer_id)
+        on_base = await run_saved(app, project_id, owner_id, base_build, **paid)
+        on_new = await run_saved(app, project_id, owner_id, new_build, **paid)
         sealed = seal(compare(on_base, on_new), app.state.settings)
     except asyncio.CancelledError:  # a shutdown: the watcher starts it again
         await asyncio.shield(_quiet_set(app, version_id, "pending"))

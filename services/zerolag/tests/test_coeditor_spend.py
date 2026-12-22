@@ -327,3 +327,73 @@ async def test_editor_build_stops_on_their_own_limit(app, kdb, upstream_mock):
     assert (build.status, build.error) == ("build_failed", COEDITOR_LIMIT_MESSAGE)
     seen = (await editor.get(f"/api/projects/{pid}")).json()["build"]["error"]
     assert seen == COEDITOR_LIMIT_MESSAGE
+
+
+async def test_editor_rebuild_check_and_test_writing_charged_to_editor(app, kdb, monkeypatch):
+    """A co-editor's rebuild is theirs all the way: the saved-test check on both versions and
+    the agent's Hidden and Core tests written first are on their account, never the owner's."""
+    from types import SimpleNamespace
+
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from test_level8_rebuild_check import FILES, _agent, _version, versions_store_rows
+
+    from zerolag.autonomy import pools
+    from zerolag.autonomy.models import AgentAutonomy
+    from zerolag.builder.models import Project
+    from zerolag.generate import build as build_mod
+    from zerolag.generate.models import BuildFile
+    from zerolag.versions import rebuild_check
+
+    app.state.settings = app.state.settings.model_copy(
+        update={
+            "zerolag_secret_key": SecretStr(Fernet.generate_key().decode()),
+            "rebuild_check_on_build": True,
+            "pools_on_plan": True,
+        }
+    )
+    owner, _oid, pid = await _agent(app, cases=1)
+    await pools.wait_idle()
+    async with app.state.sessionmaker() as s:
+        for row in await versions_store_rows(s, pid):
+            if row.pool != "learn":
+                await s.delete(row)
+        auto = await s.get(AgentAutonomy, pid)
+        if auto is not None:
+            auto.pools_status, auto.pools_error = "none", None
+        await s.commit()
+    _editor, eid = await _coedit(app, owner, pid)
+    async with app.state.sessionmaker() as s:
+        before = {t.id for t in await s.scalars(select(ModelToken))}
+
+    def caller(app_, plaintext):  # the test writer answers with no cases
+        async def call(*_a, **_k):
+            return SimpleNamespace(content=[{"type": "text", "text": "[]"}])
+
+        return call
+
+    monkeypatch.setattr(app.state, "assistant_model_caller", caller)
+    seen: list[tuple] = []
+
+    async def fake(app_, payer, *a, **k):
+        seen.append((payer, k["judge"].args[1]))
+        return []
+
+    monkeypatch.setattr(runs, "run_cases", fake)
+    async with app.state.sessionmaker() as s:
+        project = await s.get(Project, pid)
+        b = Build(project_id=pid, owner_id=project.owner_id, prd_version=1, status="building")
+        s.add(b)
+        await s.flush()
+        s.add_all(BuildFile(build_id=b.id, path=k, content=v) for k, v in FILES.items())
+        await s.commit()
+        bid = b.id
+    await build_mod._finish(app, pid, bid, None, "ready", None, payer_id=eid)
+    await rebuild_check.wait_idle()
+    await pools.wait_idle()
+    assert (await _version(app, pid, 2)).check_status == "done"
+    assert seen == [(eid, eid), (eid, eid)]  # the check ran both versions on the co-editor
+    async with app.state.sessionmaker() as s:
+        issued = [t for t in await s.scalars(select(ModelToken)) if t.id not in before]
+    assert issued, "the test writer issued no token"
+    assert {t.owner_id for t in issued} == {eid}
