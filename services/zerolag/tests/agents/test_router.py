@@ -5,12 +5,14 @@ two agent-call helpers, with the load ceilings on model-running requests."""
 # ruff: noqa: F401, F811
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx
 import httpx2
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import delete, select, update
 from test_generate_runner import Upstream
 
@@ -329,3 +331,129 @@ async def test_check_scopes_are_exempt_and_registered_only(app, settings):
     assert await app.state.target.status(name) == "running"
     del app.state.native_checks[name]
     assert await app.state.target.status(name) == "missing"
+
+
+async def test_wrong_key_at_ceiling_is_401(app, settings):
+    """At the ceiling a caller without the agent's key still gets the agent's own 401."""
+    app.state.settings = settings.model_copy(update={"agent_runs_per_owner_max": 1})
+    model = HeldModel()
+    use_fake_model(app, model)
+    agent = await deploy_native(app)
+    async with public_client(app) as pub:
+        held = asyncio.create_task(pub.post(agent.runs, json=ASK, headers=agent.auth))
+        await _until(lambda: model.waiting == 1)
+        for headers in ({"Authorization": "Bearer zla_wrong"}, {}, {"Authorization": "zla_x"}):
+            r = await pub.post(agent.runs, json=ASK, headers=headers)
+            assert r.status_code == 401, (headers, r.text)
+            assert r.json() == {
+                "detail": "Send your agent API key as 'Authorization: Bearer <key>'."
+            }
+        r = await pub.post(agent.runs, json=ASK, headers=agent.auth)
+        assert (r.status_code, r.json()) == (429, TOO_MANY)
+        model.release.set()
+        assert (await held).status_code == 200
+    assert app.state.native_runs.total == 0 and app.state.native_runs.owners == {}
+
+
+# --- failures -------------------------------------------------------------------------------
+
+
+NOT_RUNNING = {"detail": "This agent isn't running right now."}
+
+
+async def test_unexpected_error_is_plain_503(app, monkeypatch):
+    use_fake_model(app, FakeModel())
+    agent = await deploy_native(app)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database down: postgresql://zerolag:secret@db")
+
+    async with public_client(app) as pub:
+        with monkeypatch.context() as m:
+            m.setattr(native_router, "resolve", broken)
+            r = await pub.post(agent.runs, json=ASK, headers=agent.auth)
+        assert (r.status_code, r.json()) == (503, NOT_RUNNING)
+        assert "secret" not in r.text
+
+        # An agent app whose lifespan won't start: the same sentence, nothing cached.
+        real = native_router.create_agent_app
+
+        def no_start(*args, **kwargs):
+            agent_app = real(*args, **kwargs)
+
+            @asynccontextmanager
+            async def failing(_app):
+                raise RuntimeError("the MCP session manager wouldn't start")
+                yield
+
+            agent_app.router.lifespan_context = failing
+            return agent_app
+
+        with monkeypatch.context() as m:
+            m.setattr(native_router, "create_agent_app", no_start)
+            r = await pub.post(agent.runs, json=ASK, headers=agent.auth)
+        assert (r.status_code, r.json()) == (503, NOT_RUNNING)
+        assert app.state.native_apps == {}
+        assert app.state.native_runs.total == 0
+
+        # The agent answers normally again afterwards.
+        assert (await pub.post(agent.runs, json=ASK, headers=agent.auth)).status_code == 200
+
+
+async def test_cancelled_creator_closes_lifespan(app, monkeypatch):
+    """A request cancelled while its agent app is still starting leaves no lifespan open."""
+    use_fake_model(app, FakeModel())
+    agent = await deploy_native(app)
+    entered, gate, exited = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    real = native_router.create_agent_app
+
+    def slow(*args, **kwargs):
+        agent_app = real(*args, **kwargs)
+
+        @asynccontextmanager
+        async def lifespan(_app):
+            entered.set()
+            await gate.wait()
+            try:
+                yield
+            finally:
+                exited.set()
+
+        agent_app.router.lifespan_context = lifespan
+        return agent_app
+
+    monkeypatch.setattr(native_router, "create_agent_app", slow)
+    call = asyncio.create_task(
+        agents.call_agent(app, agent.name, agent.key, "POST", "/v1/runs", ASK)
+    )
+    await asyncio.wait_for(entered.wait(), 5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    gate.set()
+    await asyncio.wait_for(exited.wait(), 5)  # the lifespan ended on its own
+    assert app.state.native_apps == {}
+    assert app.state.native_runs.total == 0
+
+
+async def test_close_reraises_cancellation():
+    """Closing an app passes on a cancellation of the closer; the lifespan still ends."""
+    gate, exited = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            await gate.wait()
+            exited.set()
+
+    entry = await native_router._open_app(FastAPI(lifespan=lifespan))
+    closer = asyncio.create_task(native_router._close(entry))
+    await asyncio.sleep(0.01)
+    closer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closer
+    gate.set()
+    await asyncio.wait_for(exited.wait(), 5)
+    await entry.task

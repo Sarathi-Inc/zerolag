@@ -42,7 +42,7 @@ from zerolag.agents.scope import AgentScope, parse
 from zerolag.builder.client import BASE_URL
 from zerolag.proxy.tokens import hash_token
 from zerolag.runtime.models import AgentRuntime
-from zerolag.runtime.proxy import NOT_DEPLOYED_MESSAGE
+from zerolag.runtime.proxy import NOT_DEPLOYED_MESSAGE, NOT_RUNNING_MESSAGE
 
 log = logging.getLogger(__name__)
 
@@ -204,17 +204,28 @@ async def _open_app(agent: FastAPI) -> _Entry:
                 raise
 
     task = asyncio.create_task(hold(), name="native-agent-lifespan")
-    await started.wait()
+    try:
+        await started.wait()
+    except BaseException:
+        stop.set()  # the caller went away: the lifespan ends as soon as it has started
+        raise
     if failed:
         raise failed[0]
     return _Entry(agent, stop, task)
 
 
 async def _close(entry: _Entry) -> None:
+    """End the app's lifespan. Whoever awaits this may be cancelled: that is passed on (the
+    lifespan still ends, `stop` is set)."""
     entry.stop.set()
     try:
-        await entry.task
-    except BaseException:
+        await asyncio.shield(entry.task)  # a cancelled closer never cuts the lifespan's exit
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+        log.warning("a native agent app's lifespan was cancelled")
+    except Exception:
         log.exception("a native agent app didn't close cleanly")
 
 
@@ -233,9 +244,9 @@ async def _app_for(app: FastAPI, r: Resolved) -> _Entry:
             entry = cache.get(key)
             if entry is None:
                 entry = await _make(app, r)
-                for old_key in [k for k in cache if k[0] == key[0]]:
+                cache[key] = entry  # first: a cancelled caller never leaves it unowned
+                for old_key in [k for k in cache if k[0] == key[0] and k != key]:
                     await _retire(cache.pop(old_key))  # an older build or secret of this agent
-                cache[key] = entry
                 for old_key in [k for k, e in cache.items() if e.in_flight == 0 and k != key]:
                     if len(cache) <= APPS_MAX:
                         break
@@ -331,6 +342,22 @@ def _counted(method: str, path: str) -> bool:
     return method == "POST" and _COUNTED.fullmatch(path) is not None
 
 
+def _holds_key(scope: Scope, key_hash: str) -> bool:
+    """Whether the request carries this agent's key the way the agent reads it (the first
+    Authorization header, `Bearer <key>`): only such a request counts against a ceiling, so
+    a wrong or missing key still gets the agent's own 401."""
+    for name, value in scope["headers"]:
+        if name == b"authorization":
+            if not value.startswith(b"Bearer ") or len(value) == len(b"Bearer "):
+                return False
+            try:
+                key = value[len(b"Bearer ") :].decode("ascii")
+            except UnicodeDecodeError:
+                return False
+            return _key_check(key_hash)(key)
+    return False
+
+
 # --- the router -----------------------------------------------------------------------------
 
 
@@ -394,35 +421,61 @@ def build_router(app: FastAPI) -> ASGIApp:
                 return
             await check(inner, receive, send)
             return
+        started = False
+
+        async def tracked(message: Any) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
         try:
-            resolved = await resolve(app, agent_scope)
+            await _serve(app, agent_scope, agent_path, inner, receive, tracked)
+        except Exception:
+            # The cause goes to the server log only; the caller gets the plain sentence a
+            # container that can't answer gets (or, once the agent has answered, its answer).
+            log.exception("the native agent at %s couldn't answer", agent_scope.name())
+            if not started:
+                await _answer(send, 503, NOT_RUNNING_MESSAGE)
+
+    return router
+
+
+async def _serve(
+    app: FastAPI,
+    agent_scope: AgentScope,
+    agent_path: str,
+    inner: Scope,
+    receive: Receive,
+    send: Send,
+) -> None:
+    try:
+        resolved = await resolve(app, agent_scope)
+    except Unreadable:
+        await _answer(send, 409, UNREADABLE_MESSAGE)
+        return
+    if resolved is None:
+        await _answer(send, 404, NOT_DEPLOYED_MESSAGE)
+        return
+    release: Callable[[], None] | None = None
+    if _counted(inner["method"], agent_path) and _holds_key(inner, resolved.key_hash):
+        settings = app.state.settings
+        release = app.state.native_runs.take(
+            resolved.payer_id, settings.agent_runs_per_owner_max, settings.agent_runs_max
+        )
+        if release is None:
+            await _answer(send, 429, TOO_MANY_MESSAGE)
+            return
+    try:
+        try:
+            entry = await _app_for(app, resolved)
         except Unreadable:
             await _answer(send, 409, UNREADABLE_MESSAGE)
             return
-        if resolved is None:
-            await _answer(send, 404, NOT_DEPLOYED_MESSAGE)
-            return
-        release: Callable[[], None] | None = None
-        if _counted(scope["method"], agent_path):
-            settings = app.state.settings
-            release = app.state.native_runs.take(
-                resolved.payer_id, settings.agent_runs_per_owner_max, settings.agent_runs_max
-            )
-            if release is None:
-                await _answer(send, 429, TOO_MANY_MESSAGE)
-                return
         try:
-            try:
-                entry = await _app_for(app, resolved)
-            except Unreadable:
-                await _answer(send, 409, UNREADABLE_MESSAGE)
-                return
-            try:
-                await entry.app(inner, receive, send)
-            finally:
-                await _done(entry)
+            await entry.app(inner, receive, send)
         finally:
-            if release is not None:
-                release()
-
-    return router
+            await _done(entry)
+    finally:
+        if release is not None:
+            release()
