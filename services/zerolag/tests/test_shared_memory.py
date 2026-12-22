@@ -540,3 +540,19 @@ async def test_shared_list_route(mapp, people):
     # Withdrawn: gone on the next read.
     assert (await _put(priya_c, mid, "only_me")).status_code == 200
     assert (await rahul_c.get("/api/memory/shared")).json()["shared"] == []
+
+
+async def test_memory_list_marks_shareable_and_shared(mapp, people):
+    priya_c, priya = await people("priya@x.io")
+    mine = await _fact(mapp, priya)
+    inferred = await _fact(mapp, priya, "Inferred one", basis="inferred")
+
+    def rows(body):
+        return {m["id"]: m for m in body["memories"]}
+
+    body = (await priya_c.get("/api/memory")).json()
+    assert (rows(body)[mine]["shareable"], rows(body)[mine]["shared"]) == (True, False)
+    assert (rows(body)[inferred]["shareable"], rows(body)[inferred]["shared"]) == (False, False)
+    assert (await _put(priya_c, mine, "organisation")).status_code == 200
+    body = (await priya_c.get("/api/memory")).json()
+    assert rows(body)[mine]["shared"] is True and rows(body)[inferred]["shared"] is False

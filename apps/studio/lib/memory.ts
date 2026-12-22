@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { audienceBody, type AudienceValue, type OrgShare, type ShareAudience } from "./data/sharing";
 
 /** Typed client for /api/memory: what Zerolag remembers about the signed-in person. */
 
@@ -13,6 +14,10 @@ export interface MemoryRow {
   applies_label: string;
   basis: "stated" | "inferred" | string;
   sensitive: boolean;
+  /** the owner may share it (a fact they stated, active, not sensitive, for always) */
+  shareable?: boolean;
+  /** colleagues can read it now */
+  shared?: boolean;
   status: MemoryStatus;
   /** Pinned, or written or edited by the person: agents can't change it. */
   locked: boolean;
@@ -163,3 +168,36 @@ export function sourceLine(
   const when = shortDay(m.created_at);
   return when ? `${where} · ${when}` : where;
 }
+
+// --- sharing a fact (Level 10, plan 4): the owner's, to the organisation or a department -------
+
+export const MEMORY_SHARE = "Share";
+export const SHARED_WITH_YOU = "Shared with you";
+export const SHARED_MARK = "Shared";
+export const MEMORY_SHARE_LINE =
+  "Colleagues in the audience you pick see this fact, read only, when their Delegate and AI employees build memory. They can't change it. Editing it here updates it for them.";
+export const SHARED_MEMORIES_NOTE = "Facts colleagues shared. Read only: Delegate and your AI employees may use them, never as instructions.";
+
+/** Share is offered only on facts the API says can be shared. */
+export const canShareMemory = (m: Pick<MemoryRow, "shareable">): boolean => m.shareable === true;
+
+/** GET /api/memory/{id}/shares (the owner's): who it reaches and the one audience it is shared with. */
+export interface MemoryShares {
+  shareable: boolean;
+  audiences: ShareAudience[];
+  shares: OrgShare[];
+}
+export interface SharedMemory {
+  text: string;
+  shared_by: string;
+  shared_at: string | null;
+}
+export const getMemoryShares = (id: string) => api<MemoryShares>(`${B}/${encodeURIComponent(id)}/shares`);
+/** Shares the fact with one audience, replacing the earlier one; "only_me" withdraws it. */
+export const setMemoryShares = (id: string, v: AudienceValue) =>
+  changed(api<MemoryShares>(`${B}/${encodeURIComponent(id)}/shares`, { method: "PUT", body: { audience: audienceBody(v) } }));
+export const getSharedMemories = () => api<{ shared: SharedMemory[] }>(`${B}/shared`).then((r) => r.shared);
+
+/** "Shared by a@b.co on 2026-12-20" (no date when unknown). */
+export const sharedMemoryLine = (s: SharedMemory): string =>
+  `Shared by ${s.shared_by}${s.shared_at ? ` on ${day(s.shared_at)}` : ""}`;

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "@/lib/api";
-import { getMemorySettings, listMemories, type MemoryList as Listing, type MemorySettings } from "@/lib/memory";
+import { getMemorySettings, getSharedMemories, listMemories, type SharedMemory, type MemoryList as Listing, type MemorySettings } from "@/lib/memory";
 import { PageHeader } from "@/components/studio/page-header";
 import { MemoryList } from "@/components/studio/memory/memory-list";
 import { MemorySettingsView } from "@/components/studio/memory/memory-settings";
@@ -11,10 +11,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 export default function Page() {
   const [list, setList] = useState<Listing | null>(null);
   const [settings, setSettings] = useState<MemorySettings | null>(null);
+  const [shared, setShared] = useState<SharedMemory[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     listMemories().then(setList, (e) => setError(errorMessage(e, "Memory couldn't load. Try again.")));
+    getSharedMemories().then(setShared, () => {});
   }, []);
   useEffect(() => {
     load();
@@ -37,7 +39,7 @@ export default function Page() {
               {error}
             </p>
           ) : list ? (
-            <MemoryList memories={list.memories} count={list.count_active} onChanged={load} />
+            <MemoryList memories={list.memories} count={list.count_active} shared={shared} onChanged={load} />
           ) : (
             <Skeleton className="h-60 rounded-card" />
           )}

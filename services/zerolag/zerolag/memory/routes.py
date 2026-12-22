@@ -112,6 +112,20 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
         )
         for memory_id, agent_id, at in found.all():
             uses.setdefault(memory_id, []).append((agent_id, at))
+    shared: set[str] = set()
+    if ids:
+        shared = set(
+            (
+                await db.scalars(
+                    select(Share.thing_id).where(
+                        Share.kind == "memory",
+                        Share.owner_id == owner.id,
+                        Share.thing_id.in_(ids),
+                        Share.audience_kind.in_(AUDIENCES),
+                    )
+                )
+            ).all()
+        )
     wanted = {r.source_agent_id for r in rows if r.source_agent_id}
     wanted |= {r.applies_to.split(":", 1)[1] for r in rows if r.applies_to.startswith("agent:")}
     wanted |= {a for lst in uses.values() for a, _ in lst if a}
@@ -169,6 +183,9 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
                 "applies_label": label,
                 "basis": r.basis,
                 "sensitive": r.sensitive,
+                # Whether Share is offered, and whether colleagues can read it now.
+                "shareable": store.shareable(r),
+                "shared": r.id in shared,
                 "status": r.status,
                 "locked": r.locked,
                 # Pinned by the person on something an agent saved; written or edited
