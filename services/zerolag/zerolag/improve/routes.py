@@ -36,9 +36,10 @@ from zerolag.proxy.limits import for_collaborator, json_for_collaborator
 from zerolag.proxy.tokens import token_kw
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import (
+    OWNER_ONLY,
     Agent,
     AgentAccess,
-    OwnerAgent,
+    actor_id_of,
     actor_of,
     employee_helper,
     helper_job_ids,
@@ -204,6 +205,7 @@ async def _json(
                 settings,
                 viewer is None or feedback_store.whole_for(item, viewer.role, viewer.user.id),
                 viewer is None or viewer.role == "owner",
+                viewer.user.id if viewer is not None else None,
             )
             for item in items
         ]
@@ -457,13 +459,16 @@ async def approve_improvement(
     iid: str,
     _user: CurrentUser,
     _json_body: Json,
-    access: OwnerAgent,
+    access: Agent,
     request: Request,
     body: ApproveBody | None = None,
 ) -> dict[str, Any]:
     """Make the candidate the agent's next version, redeploy it when the agent is deployed,
     and move the feedback it fixes to live. An AI employee's next version is its base plan
-    version with the new rules; it is never deployed (`improve.release`)."""
+    version with the new rules; it is never deployed (`improve.release`). The owner or a
+    co-editor puts it live; an outside collaborator can't."""
+    if access.role == "collaborator":
+        raise HTTPException(status_code=403, detail=OWNER_ONLY)
     scope, project, project_id = access.scope, access.project, access.project.id
     app, db = request.app, scope.db
     row = await _improvement(scope, project, iid)  # another agent's proposal is a 404
@@ -473,9 +478,10 @@ async def approve_improvement(
         notice = await release_mod.release(
             app,
             iid,
-            actor_of(access),  # "token" for the owner's personal token
+            actor_of(access),  # "token" for the owner's personal token, "editor" a co-editor
             bool(body and body.accept_warnings),
             sentence=(body.sentence.strip() if body and body.sentence else None) or None,
+            actor_id=actor_id_of(access),
         )
     except start_mod.Refused as e:
         raise HTTPException(status_code=e.status, detail=e.sentence) from None

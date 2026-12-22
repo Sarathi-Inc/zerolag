@@ -25,6 +25,7 @@ from zerolag.generate.runner import (
     StartFailed,
     run_cases,
 )
+from zerolag.proxy.limits import for_coeditor
 from zerolag.proxy.tokens import run_acting_for
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
@@ -142,12 +143,14 @@ def start(
     build_id: str | None,
     actor_user_id: str | None = None,
     personal_token_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """Run in the background; the caller holds the slot, which the run releases.
     `actor_user_id`: the collaborator who started it (its spend counts toward the agent's
     helper allowance); `personal_token_id`: the personal token that did (its spend counts
-    toward the token's cap)."""
-    work = _run(app, run_id, project_id, owner_id, build_id, actor_user_id)
+    toward the token's cap); `payer_id`: the co-editor who did (it is spent on their own
+    account and caps)."""
+    work = _run(app, run_id, project_id, owner_id, build_id, actor_user_id, payer_id)
     task = asyncio.create_task(run_acting_for(personal_token_id, work))
     _tasks.add(task)  # a strong reference while it runs
     task.add_done_callback(_tasks.discard)
@@ -195,6 +198,7 @@ async def run_saved(
     case_ids: list[str] | None = None,
     rules: str | None = None,
     actor_user_id: str | None = None,
+    payer_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run the agent's saved cases (all, or the given ids) on a build, with the judge; the
     results carry their `caseId` and `pool`. With no build (an AI employee), replay them on the
@@ -202,9 +206,13 @@ async def run_saved(
     only before the cases run. Raises ConnectionsError, CapReached, StartFailed,
     SearchUnavailable, or TimeoutError with the plain sentence when the run's own deadline
     passes. Each result carries its quality score (graded against the agent's job), cost and
-    time. `actor_user_id`: the collaborator who started the run (on the run's token)."""
+    time. `actor_user_id`: the collaborator who started the run (on the run's token);
+    `payer_id`: the co-editor who started it (its tokens are theirs; None: the owner's)."""
     if build_id is None:
-        return await _replay_saved(app, project_id, owner_id, case_ids, rules, actor_user_id)
+        return await _replay_saved(
+            app, project_id, owner_id, case_ids, rules, actor_user_id, payer_id
+        )
+    payer = payer_id or owner_id
     async with app.state.sessionmaker() as db:
         job = await _job(db, project_id)
         loaded = await saved.load_cases(db, app, project_id)
@@ -217,7 +225,7 @@ async def run_saved(
         async with asyncio.timeout(lifetime.total_seconds()):
             results = await run_cases(
                 app,
-                owner_id,
+                payer,
                 files,
                 [c for _, c, _ in loaded],
                 lambda _result: None,
@@ -226,7 +234,7 @@ async def run_saved(
                 judge=partial(
                     judge_check,
                     app,
-                    owner_id,
+                    payer,
                     project_id=project_id,
                     actor_user_id=actor_user_id,
                 ),
@@ -234,7 +242,7 @@ async def run_saved(
                 scorer=partial(
                     score_reply,
                     app,
-                    owner_id,
+                    payer,
                     job,
                     project_id=project_id,
                     actor_user_id=actor_user_id,
@@ -288,6 +296,7 @@ async def _replay_saved(
     case_ids: list[str] | None,
     rules: str | None,
     actor_user_id: str | None = None,
+    payer_id: str | None = None,
 ) -> list[dict[str, Any]]:
     async with app.state.sessionmaker() as db:
         version = await versions_store.current_version(db, project_id)
@@ -313,12 +322,13 @@ async def _replay_saved(
                 scorer=partial(
                     score_reply,
                     app,
-                    owner_id,
+                    payer_id or owner_id,
                     job,
                     project_id=project_id,
                     actor_user_id=actor_user_id,
                 ),
                 actor_user_id=actor_user_id,
+                payer_id=payer_id,
             )
     except TimeoutError:
         minutes = math.ceil(lifetime.total_seconds() / 60)
@@ -333,9 +343,12 @@ async def _run(
     owner_id: str,
     build_id: str | None,
     actor_user_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     try:
-        shown = await run_saved(app, project_id, owner_id, build_id, actor_user_id=actor_user_id)
+        shown = await run_saved(
+            app, project_id, owner_id, build_id, actor_user_id=actor_user_id, payer_id=payer_id
+        )
         await _finish(
             app,
             run_id,
@@ -347,7 +360,10 @@ async def _run(
     except ConnectionsError as e:
         await _finish(app, run_id, "failed", error=str(e))
     except (CapReached, StartFailed, SearchUnavailable, NoVersion) as e:
-        await _finish(app, run_id, "failed", error=str(e) or FAILED)
+        error = str(e) or FAILED
+        if payer_id is not None:  # the co-editor's own limit: no amount for either to read
+            error = for_coeditor(error) or FAILED
+        await _finish(app, run_id, "failed", error=error)
     except TimeoutError as e:
         await _finish(app, run_id, "failed", error=str(e) or FAILED)
     except asyncio.CancelledError:  # a shutdown: end the row, then let the cancel go on

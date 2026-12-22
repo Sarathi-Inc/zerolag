@@ -55,7 +55,7 @@ from zerolag.generate.runner import (
 from zerolag.generate.task_runner import _shown as _task_shown
 from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
-from zerolag.proxy.limits import limit_message
+from zerolag.proxy.limits import for_coeditor, limit_message
 from zerolag.proxy.tokens import (
     BUILDER_TOKEN_TTL,
     TASK_BUILD_TOKEN_TTL,
@@ -298,6 +298,7 @@ async def start_build(
     spawn: bool = True,
     personal_token_id: str | None = None,
     actor_id: str | None = None,
+    payer_id: str | None = None,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
@@ -309,7 +310,9 @@ async def start_build(
     change builds. With `spawn` False the caller runs the build itself: it must await
     `run_build` for the returned build at once (a team build does, member by member).
     `personal_token_id`: the personal token that started it (its model tokens carry it).
-    `actor_id`: the co-editor or collaborator who started it (named on its Changes line)."""
+    `actor_id`: the co-editor or collaborator who started it (named on its Changes line).
+    `payer_id`: the co-editor who started it: its model calls and test cases are spent on
+    their own account and caps (None: the owner's)."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -341,6 +344,8 @@ async def start_build(
     kw: dict[str, Any] = {"actor": actor, "actor_user_id": actor_user_id}
     if actor_id is not None:  # passed only when set
         kw["actor_id"] = actor_id
+    if payer_id is not None:  # passed only when set
+        kw["payer_id"] = payer_id
     if personal_token_id is not None:  # passed only when set
         kw["personal_token_id"] = personal_token_id
     # what the build starts after it (its Hidden and Core tests, the saved-test check) counts
@@ -469,6 +474,8 @@ class _State:
     actor_user_id: str | None = None
     # The personal token that started the build: its model tokens carry it.
     personal_token_id: str | None = None
+    # The co-editor who started the build: its model tokens are theirs (None: the owner's).
+    payer_id: str | None = None
 
     def set(self, index: int, status: str) -> None:
         self.stages = copy.deepcopy(self.stages)
@@ -498,10 +505,11 @@ async def run_build(
     actor_user_id: str | None = None,
     personal_token_id: str | None = None,
     actor_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """The background build. Never raises (except cancellation, after recording it). A
     candidate stores its files and outcome only: no version, no project status. `actor` is
-    recorded on the version it makes."""
+    recorded on the version it makes; `payer_id` as for `start_build`."""
     state: _State | None = None
     status, error = "build_failed", ERROR_MESSAGE
     deadline: asyncio.Timeout | None = None
@@ -509,6 +517,7 @@ async def run_build(
         state = await _load(app, project_id, build_id)
         state.actor_user_id = actor_user_id
         state.personal_token_id = personal_token_id
+        state.payer_id = payer_id
         async with asyncio.timeout(build_timeout(state.prd.template)) as deadline:
             if slots is None:
                 await _generate(app, state)
@@ -544,6 +553,8 @@ async def run_build(
         raise
     except Exception:
         log.exception("build %s failed for project %s", build_id, project_id)
+    if payer_id is not None:  # the co-editor's own limit: no amount for either to read
+        error = for_coeditor(error)
     try:
         await _finish(
             app,
@@ -766,7 +777,7 @@ async def _generate(app: FastAPI, state: _State) -> None:
             builder_client(
                 app,
                 db,
-                state.owner_id,
+                state.payer_id or state.owner_id,
                 long_running=state.prd.template == "task",
                 agent_id=state.project_id if state.actor_user_id is not None else None,
                 actor_user_id=state.actor_user_id,
@@ -818,7 +829,9 @@ async def _generate(app: FastAPI, state: _State) -> None:
                 else:  # an empty reply: ask again without an empty assistant turn
                     messages[-1] = _with_nudge(messages[-1])
     except anthropic.RateLimitError as exc:
-        raise _Stop(helper_refusal(exc) or await _cap_or_error(app, state.owner_id)) from None
+        raise _Stop(
+            helper_refusal(exc) or await _cap_or_error(app, state.payer_id or state.owner_id)
+        ) from None
     except anthropic.APIError:
         log.warning("build model call failed for build %s", state.build_id, exc_info=True)
         raise _Stop(ERROR_MESSAGE) from None
@@ -988,7 +1001,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     try:
         results = await run(
             app,
-            state.owner_id,
+            state.payer_id or state.owner_id,
             files,
             [cases[i] for i in positions],
             on_case,

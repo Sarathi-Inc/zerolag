@@ -144,14 +144,22 @@ async def release(
     accept_warnings: bool,
     *,
     sentence: str | None = None,
+    actor_id: str | None = None,
 ) -> str | None:
     """Release the proposal (see the module). `sentence` replaces the proposal's own (the
     owner may edit it). Returns what happens next for an AI employee (its shadow or canary),
-    else None. Raises `Refused`."""
-    if actor not in (*RELEASERS, "token"):  # a caller's bug, never a person's choice
+    else None. Raises `Refused`. `actor` "editor": a co-editor put it live (`actor_id`, named
+    on its Changes line); the deploy history keeps it on the owner's side, as a token's."""
+    if actor not in (*RELEASERS, "token", "editor"):  # a caller's bug, never a person's choice
         raise ValueError(f"unknown releaser {actor!r}")
     settings = app.state.settings
-    by_itself = {"actor": actor, "reason": RELEASED_BY_ITSELF if actor == "agent" else None}
+    by_itself: dict[str, Any] = {
+        "actor": actor,
+        "reason": RELEASED_BY_ITSELF if actor == "agent" else None,
+    }
+    if actor_id is not None:  # passed only when set
+        by_itself["actor_id"] = actor_id
+    live_actor = "owner" if actor == "editor" else actor  # who moved it, in the deploy history
     async with app.state.sessionmaker() as db:
         found = await db.get(Improvement, improvement_id)
         if found is None:
@@ -208,11 +216,11 @@ async def release(
                 # outside), or takes the next few while Zerolag watches them
                 plan = await load_plan(db, project.id, base.prd_version)
                 notice = await shadow.release(
-                    db, app, project, current, version, plan, row.id, row.gate_passed, actor
+                    db, app, project, current, version, plan, row.id, row.gate_passed, live_actor
                 )
             else:  # no watcher (no DBOS): its jobs use the new rules from now
                 await history.record_live(
-                    db, project.id, project.owner_id, version.number, None, actor
+                    db, project.id, project.owner_id, version.number, None, live_actor
                 )
             await db.commit()
             await write_back(app, ids)
@@ -234,7 +242,7 @@ async def release(
     await preview.stop_preview(app, project_id)  # the next Test message starts on this build
     if deployed:
         # "owner" is the default (the owner's redeploy is called as it always was)
-        moved_by = {} if actor == "owner" else {"actor": actor}
+        moved_by = {} if live_actor == "owner" else {"actor": live_actor}
         try:
             await deploy._start_deploy(app, project_id, False, build_id=build_id, **moved_by)
         except deploy._NotReady:

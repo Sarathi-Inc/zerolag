@@ -86,10 +86,16 @@ async def rate_run(
         raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
     await db.commit()  # hold no connection while the agent answers
     correction = (body.correction or "").strip() or None
+    own_run: dict[str, Any] | None = None  # a co-editor's own AI employee run, whole
     if template == "employee":
         try:
             person = access.user.id if editor else owner_id  # only their own job, read whole
             job = await employee_feedback.read_job(app, pid, person, body.run_id)
+            found = (
+                await employee_feedback.failing_step(app, pid, person, body.run_id)
+                if editor and job is not None
+                else None
+            )
         except employee_feedback.NotFinished:
             raise HTTPException(status_code=409, detail=employee_feedback.FINISHED_ONLY) from None
         except ConnectionsError as e:  # its plain sentence
@@ -99,6 +105,12 @@ async def rate_run(
         if job is None:
             raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
         content = {"correction": correction, **job, "userId": None}
+        if editor:
+            # The co-editor's own run (their apps, their mail): the owner and everyone else
+            # read only the comment and the step, as with someone using it; they read it whole.
+            step = (found or {}).get("step")
+            own_run = {**content, "step": step}
+            content = {"correction": correction, "step": step, "userId": None}
     else:
         try:
             read = await activity.read_run(app, pid, body.run_id, body.origin)
@@ -118,6 +130,7 @@ async def rate_run(
         }
     try:
         sealed = store.seal_content(content, settings)
+        rater_sealed = store.seal_content(own_run, settings) if own_run is not None else None
     except ConnectionsError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     project = await scope.get(Project, project_id)
@@ -140,12 +153,14 @@ async def rate_run(
             run_id=body.run_id,
             rating=body.rating,
             content_ciphertext=sealed,
+            rater_ciphertext=rater_sealed,
         )
         db.add(item)
         resort = body.rating == "down"
     else:
         # A second rating on the same run replaces the first. A case already made from it stays.
         item.rating, item.content_ciphertext = body.rating, sealed
+        item.rater_ciphertext = rater_sealed
         if item.case_id is None:
             item.origin = body.origin
             store.reset_unsorted(item)  # up or down, the old label no longer fits
@@ -247,7 +262,9 @@ def _json(access: AgentAccess, item: FeedbackItem, settings: Any) -> dict[str, A
     """The item as `access` sees it: a co-editor or a collaborator never reads the owner's
     spending limit, and a co-editor sees a run they didn't rate only as its correction and
     step (`store.whole_for`). Raises ConnectionsError."""
-    out = store.item_json(item, settings, _whole(access, item), access.role == "owner")
+    out = store.item_json(
+        item, settings, _whole(access, item), access.role == "owner", access.user.id
+    )
     return json_for_collaborator(out) if not_owner(access) else out
 
 
@@ -352,7 +369,7 @@ async def accept_feedback(
     project, plan = await _inbox_project(access)
     item = await _item(access, project, fid)
     db, settings = scope.db, request.app.state.settings
-    if item.source == "user" or not _whole(access, item):
+    if store.private_run(item) or not _whole(access, item):
         # only a comment and a step (for a co-editor, a run they didn't rate): nothing to
         # replay or check
         raise HTTPException(status_code=409, detail=NO_CONVERSATION)

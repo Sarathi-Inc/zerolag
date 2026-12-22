@@ -165,8 +165,12 @@ SHARES = [
     ("POST", "/api/agents/{pid}/coeditors", {"email": "x@example.com"}),
     ("GET", "/api/projects/{pid}/sharing", None),
 ]
+# Approving an improvement puts a change live: a co-editor's to do (below).
+_EDITOR_MAY = {("POST", "/api/projects/{pid}/improvements/{iid}/approve")}
 EDITOR_404 = (
-    OWNER_ONLY + SHARES + [(m, f"/api/projects/{{pid}}{p}", b) for m, p, b in HIDDEN_ROUTES]
+    [r for r in OWNER_ONLY if (r[0], r[1]) not in _EDITOR_MAY]
+    + SHARES
+    + [(m, f"/api/projects/{{pid}}{p}", b) for m, p, b in HIDDEN_ROUTES]
 )
 
 
@@ -444,4 +448,108 @@ async def test_each_coeditors_changes_name_them(app, kdb, _key):
         added = [(c["actor"], c["actorEmail"]) for c in changes if c["kind"] == "case_added"]
         assert sorted(added, key=str) == sorted(
             [("editor", emails["one"]), ("editor", emails["two"]), ("owner", None)], key=str
+        )
+
+
+async def test_changes_name_people_only_for_owner_and_editors(app, kdb, _key):
+    """An outside collaborator is outside the organisation: the Changes lines they read name
+    no one, while the owner and co-editors read the co-editor's email."""
+    seed = await _learning(app, _coedit)
+    owner, editor, pid = seed["owner"], seed["helper"], seed["pid"]
+    helper, _hid = await _join(app, owner, pid)
+    r = await editor.post(f"/api/projects/{pid}/cases", json={"case": {**NEW_CASE, "input": "x"}})
+    assert r.status_code == 201, r.text
+    email = (await editor.get("/api/auth/me")).json()["email"]
+
+    async def named(viewer) -> list:
+        changes = (await viewer.get(f"/api/projects/{pid}/changes")).json()["changes"]
+        return [(c["actor"], c["actorEmail"]) for c in changes if c["kind"] == "case_added"]
+
+    assert await named(owner) == [("editor", email)]
+    assert await named(editor) == [("editor", email)]
+    assert await named(helper) == [("editor", None)]
+
+
+# --- putting changes live, and a co-editor's own runs -------------------------------------------
+
+
+async def test_editor_may_approve_improvements_collaborator_may_not(app, kdb, upstream_mock, _key):
+    """Approving an improvement puts a change live: a co-editor may (they get the owner's
+    answer), an outside collaborator still may not."""
+    seed = await _learning(app, _coedit)
+    owner, editor, pid, iid = seed["owner"], seed["helper"], seed["pid"], seed["iid"]
+    helper, _hid = await _join(app, owner, pid)
+    url = f"/api/projects/{pid}/improvements/{iid}/approve"
+    as_owner = await owner.post(url, json={})
+    as_editor = await editor.post(url, json={})
+    assert as_owner.status_code == 409, as_owner.text  # the seeded one isn't in review
+    assert (as_editor.status_code, as_editor.json()) == (409, as_owner.json())
+    r = await helper.post(url, json={})
+    assert (r.status_code, r.json()) == (403, {"detail": "Only the agent's owner can do that."})
+
+
+async def test_release_takes_a_coeditor_as_releaser(app):
+    """ "editor" is a releaser (an outside collaborator never is)."""
+    from zerolag.improve import release as release_mod
+
+    with pytest.raises(ValueError):
+        await release_mod.release(app, "imp_x", "collaborator", False)
+    with pytest.raises(release_mod.Refused):  # an editor is a releaser: refused for the row
+        await release_mod.release(app, "imp_missing", "editor", False, actor_id="u")
+
+
+async def test_owner_sees_redacted_form_of_editors_own_employee_run(app, kdb, _key, monkeypatch):
+    """A co-editor rates their own AI employee run: they read it whole; the owner (and the
+    learning) only its comment and the step; it can't become a test."""
+    from test_employees import _employee
+
+    from zerolag.feedback import routes as feedback_routes
+
+    owner, oid = await _login(app)
+    pid = (await _employee(app, oid)).project_id
+    editor, eid = await _coedit(app, owner, pid)
+    step = {"tool": "app_run", "app": "gmail", "action": "send", "status": "failed", "error": "x"}
+    asked: list[str] = []
+
+    async def read_job(app_, project_id, person_id, job_id):
+        asked.append(person_id)
+        return {
+            "input": "Reply to Rahul about my salary",
+            "history": [],
+            "output": "Sent",
+            "routine": None,
+            "recorded": [],
+        }
+
+    async def failing_step(app_, project_id, person_id, job_id):
+        asked.append(person_id)
+        return {"step": step}
+
+    monkeypatch.setattr(feedback_routes.employee_feedback, "read_job", read_job)
+    monkeypatch.setattr(feedback_routes.employee_feedback, "failing_step", failing_step)
+    r = await editor.post(
+        f"/api/projects/{pid}/feedback",
+        json={"runId": "job_1", "rating": "down", "correction": "Never send", "from": "chat"},
+    )
+    assert r.status_code == 201, r.text
+    assert asked == [eid, eid]  # only their own job is read
+    assert r.json()["input"] == "Reply to Rahul about my salary"
+    fid = r.json()["id"]
+    mine = {i["id"]: i for i in (await editor.get(f"/api/projects/{pid}/feedback")).json()["items"]}
+    assert mine[fid]["input"] == "Reply to Rahul about my salary"
+    theirs = (await owner.get(f"/api/projects/{pid}/feedback")).json()["items"]
+    seen = {i["id"]: i for i in theirs}[fid]
+    assert (seen["correction"], seen["step"]) == ("Never send", step)
+    assert seen["input"] is None and seen["output"] is None and seen["runId"] is None
+    assert "salary" not in json.dumps(theirs)
+    # the stored content (what learning reads) is only the comment and the step
+    async with app.state.sessionmaker() as s:
+        item = await s.get(FeedbackItem, fid)
+        content = feedback_store.content_of(item, app.state.settings)
+    assert content == {"correction": "Never send", "step": step, "userId": None}
+    for who in (owner, editor):
+        r = await who.post(f"/api/projects/{pid}/feedback/{fid}/accept", json={})
+        assert (r.status_code, r.json()["detail"]) == (
+            409,
+            "This feedback has no conversation to test with.",
         )

@@ -32,6 +32,7 @@ from zerolag.sharing.access import (
     actor_of,
     employee_helper,
     not_owner,
+    payer_id_of,
 )
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
@@ -65,7 +66,11 @@ class RevertBody(BaseModel):
     version: int = Field(ge=1)
 
 
-async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[str, Any]:
+async def _changes(
+    scope: OwnerScope, project: Project, settings: Any, *, names: bool = True
+) -> dict[str, Any]:
+    """`names`: the Changes lines name the co-editor or collaborator who made each (their
+    email), for the owner and co-editors; an outside collaborator reads no one's email."""
     db = scope.db
     versions = list(
         await db.scalars(
@@ -107,7 +112,7 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
             entry["improvement"] = improvements.get(v.number)
         out_versions.append(entry)
     changes = await store.list_changes(db, project.id)
-    people = [c.actor_id for c in changes if c.actor_id is not None]
+    people = [c.actor_id for c in changes if c.actor_id is not None] if names else []
     emails = (
         dict((await db.execute(select(User.id, User.email).where(User.id.in_(people)))).all())
         if people
@@ -140,7 +145,13 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
 
 @router.get("/{project_id}/changes")
 async def get_changes(access: Agent, request: Request) -> dict[str, Any]:
-    return await _changes(access.scope, access.project, request.app.state.settings)
+    # an outside collaborator is outside the owner's organisation: no colleague's email
+    return await _changes(
+        access.scope,
+        access.project,
+        request.app.state.settings,
+        names=access.role != "collaborator",
+    )
 
 
 @router.post("/{project_id}/changes/revert")
@@ -389,6 +400,7 @@ async def start_run(
         build_id,
         actor,
         **token_kw(access.personal_token_id),
+        payer_id=payer_id_of(access),
     )
     return {"id": run.id}
 

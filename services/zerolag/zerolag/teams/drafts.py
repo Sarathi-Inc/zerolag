@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
 from zerolag.builder.change import latest_approved
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import TeamPlan
@@ -16,11 +17,13 @@ from zerolag.handoffs.members import (
     _member_of,
     members_for,
 )
+from zerolag.orgs.access import can
 from zerolag.teams import (
     MEMBER_NOT_FOUND,
     MEMBER_TEMPLATES,
     NESTED_TEAM,
     NO_SUCH_DRAFT,
+    OWNER_ADDS_MEMBERS,
     TASK_MEMBER,
 )
 
@@ -64,9 +67,22 @@ async def check_team(
     lead_project_id: str,
     team: TeamPlan,
     reach: set[str] | None = None,
+    *,
+    editor: User | None = None,
+    kept: set[str] | frozenset[str] = frozenset(),
 ) -> str | None:
     """Why the team can't be used as planned (a plain sentence), or None. With `reach` (a
-    personal token's agents), an agent out of it is not found."""
+    personal token's agents), an agent out of it is not found. With `editor` (a co-editor's
+    plan or approval), an agent the team didn't have (`kept`) must be one they can edit
+    themselves: never another of the owner's agents (asked first, so the answer says nothing
+    of whether it exists)."""
+    if editor is not None:
+        for member in team.members:
+            agent_id = member.agent_id
+            if agent_id is None or agent_id in kept:
+                continue
+            if not await can(db, editor, "edit", "agent", owner_id, agent_id):
+                return OWNER_ADDS_MEMBERS
     usable = {m.project_id for m in await usable_agents(db, owner_id, lead_project_id, reach)}
     for member in team.members:
         agent_id = member.agent_id

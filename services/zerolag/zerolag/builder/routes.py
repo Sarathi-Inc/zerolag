@@ -32,6 +32,7 @@ from zerolag.builder.tools import (
     OWNER_MAKES_EMPLOYEES,
     collaborator_refusal,
     latest_version,
+    owner_named_agents,
     unshared_names,
 )
 from zerolag.employees.identity import activate
@@ -61,6 +62,7 @@ from zerolag.sharing.access import (
     actor_of,
     actor_user_id_of,
     not_owner,
+    payer_id_of,
 )
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.teams.build import (
@@ -212,9 +214,11 @@ async def _turn(
     text: str,
     author_email: str | None = None,
     actor_user_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
-    """`author_email`: a collaborator's turn (their email is kept on their message);
-    `actor_user_id`: that collaborator (their turn counts toward the helper allowance).
+    """`author_email`: a collaborator's or co-editor's turn (their email is kept on their
+    message); `actor_user_id`: that collaborator (their turn counts toward the helper
+    allowance); `payer_id`: that co-editor (their turn is spent on their own account).
     Refused while a personal token's turn of the project is queued or running."""
     if await turns.token_turn_open(scope.db, project.id):
         raise HTTPException(status_code=409, detail=turns.BUSY)
@@ -228,6 +232,7 @@ async def _turn(
             collaborator=author_email is not None,
             author_email=author_email,
             actor_user_id=actor_user_id,
+            payer_id=payer_id,
         )
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -467,7 +472,15 @@ async def send_message(
     # A co-editor's or a collaborator's turn: their email is kept on their message, and the
     # builder never shows them the owner's other things (`collaborator` semantics).
     author = access.user.email if not_owner(access) else None
-    await _turn(request, access.scope, project, body.text, author, actor_user_id_of(access))
+    await _turn(
+        request,
+        access.scope,
+        project,
+        body.text,
+        author,
+        actor_user_id_of(access),
+        payer_id_of(access),
+    )
     return await agent_view(access, request.app.state.settings, project)
 
 
@@ -528,6 +541,7 @@ async def approve_project(
                 actor=actor_of(access),
                 actor_user_id=actor_user_id_of(access),
                 actor_id=actor_id_of(access),
+                payer_id=payer_id_of(access),
                 keep_status=True,
                 **token_kw(access.personal_token_id),
             )
@@ -565,8 +579,15 @@ async def approve_project(
         # activates the lead, in the background.
         await _retitle(db, project)
         try:
+            editor = access.person if access.role == "editor" else None
             await approve_team(
-                request.app, db, project, latest, **token_kw(access.personal_token_id)
+                request.app,
+                db,
+                project,
+                latest,
+                **token_kw(access.personal_token_id),
+                editor=editor,
+                kept=await owner_named_agents(db, project.id) if editor else frozenset(),
             )
         except TeamRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -607,6 +628,7 @@ async def approve_project(
             actor=actor_of(access),
             actor_user_id=actor_user_id_of(access),
             actor_id=actor_id_of(access),
+            payer_id=payer_id_of(access),
             **token_kw(access.personal_token_id),
         )
     except BuildConflict as exc:

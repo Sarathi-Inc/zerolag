@@ -23,6 +23,7 @@ from zerolag.orgs.access import can, is_collaborator, share_level
 from zerolag.scoped import OwnerScope
 
 Role = Literal["owner", "editor", "collaborator"]
+OWNER_ONLY = "Only the agent's owner can do that."
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ async def owner_only_access(access: Annotated[AgentAccess, Depends(agent_access)
     if access.role == "editor":  # owner-only things aren't there for a co-editor
         raise HTTPException(status_code=404, detail="Not found")
     if access.role != "owner":
-        raise HTTPException(status_code=403, detail="Only the agent's owner can do that.")
+        raise HTTPException(status_code=403, detail=OWNER_ONLY)
     return access
 
 
@@ -91,6 +92,15 @@ def actor_user_id_of(access: AgentAccess) -> str | None:
     """The collaborator who did it (their spend counts toward the agent's helper allowance),
     or None for the owner."""
     return access.user.id if access.role == "collaborator" else None
+
+
+def payer_id_of(access: AgentAccess) -> str | None:
+    """The co-editor who pays for what they start here (their builder turns, builds, saved
+    test runs and preview sessions run on their own account and caps), or None: the owner's
+    account pays (the owner's own work, and an outside collaborator's, on the helper
+    allowance)."""
+    assert access.person is not None
+    return access.person.id if access.role == "editor" else None
 
 
 TOKEN = "token"  # the actor of what a personal token did: never the owner's own

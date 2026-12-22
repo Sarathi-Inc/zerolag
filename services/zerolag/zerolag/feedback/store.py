@@ -82,6 +82,13 @@ def content_of(item: FeedbackItem, settings: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def private_run(item: FeedbackItem) -> bool:
+    """The rated run is someone's own, kept from everyone else: a "user" item, or a co-editor's
+    rating of their own AI employee run (`rater_ciphertext`). Its content is only the comment
+    and the step: nothing to replay, no case drafted or made from it."""
+    return item.source == "user" or item.rater_ciphertext is not None
+
+
 def draft_of(item: FeedbackItem, settings: Any) -> dict[str, Any] | None:
     if item.draft_ciphertext is None:
         return None
@@ -116,15 +123,23 @@ USER_NOTE_SHARED = (
 
 
 def item_json(
-    item: FeedbackItem, settings: Any, whole: bool = True, owner: bool = True
+    item: FeedbackItem,
+    settings: Any,
+    whole: bool = True,
+    owner: bool = True,
+    viewer_id: str | None = None,
 ) -> dict[str, Any]:
     """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one.
     A "user" item (someone using a shared AI employee) has no conversation: it carries the
     note and the step that went wrong instead, and never says who rated it. Not `whole` (a
     co-editor's view of a run they didn't rate, `whole_for`): only the correction and the
     step, never the run's input, answer, conversation, draft case, case, label reason or id.
-    `owner`: shown to the agent's owner (a "user" item's note says "your")."""
+    `owner`: shown to the agent's owner (a "user" item's note says "your"). `viewer_id`: who
+    reads it: the co-editor who rated their own AI employee run reads the run whole."""
     content = content_of(item, settings)
+    if item.rater_ciphertext is not None and viewer_id is not None and viewer_id == item.rater_id:
+        rater = open_sealed(item.rater_ciphertext, settings)
+        content = rater if isinstance(rater, dict) else content
     out = {
         "id": item.id,
         "source": item.source,
@@ -166,7 +181,11 @@ def item_json(
 
 def whole_for(item: FeedbackItem, role: str, person_id: str) -> bool:
     """Whether someone working on the agent sees the item whole: the owner (and an outside
-    collaborator, as before co-editors) always; a co-editor only an item they rated."""
+    collaborator, as before co-editors) always; a co-editor only an item they rated. A
+    co-editor's own AI employee run is whole only for them (the owner reads its comment and
+    step)."""
+    if item.rater_ciphertext is not None:
+        return item.rater_id == person_id
     return role != "editor" or item.rater_id == person_id
 
 

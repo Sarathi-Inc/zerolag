@@ -39,7 +39,7 @@ from zerolag.builder.tools import (
 )
 from zerolag.models_catalog.routing import resolve_model_name
 from zerolag.outside import tokens
-from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
+from zerolag.proxy.limits import COEDITOR_LIMIT_MESSAGE, OWNER_LIMIT_MESSAGE, limit_message
 from zerolag.teams import MAX_NEW_MEMBERS
 from zerolag.teams.drafts import drafts_of
 
@@ -106,6 +106,7 @@ async def run_turn(
     actor_user_id: str | None = None,
     via: str | None = None,
     personal_token_id: str | None = None,
+    payer_id: str | None = None,
 ) -> Project:
     """`on_message` makes further changes to the project that are committed together with
     the person's message (before the builder is called). `collaborator`: the person is a
@@ -116,7 +117,9 @@ async def run_turn(
     where the message came from (a personal token's turn), kept on the person's message for
     the Studio to show; the model never sees it. `personal_token_id`: the token whose turn
     this is (its spend counts on that token; with a limited reach, the turn sees and puts in a
-    team only the agents it reaches, and the members it drafts join that reach)."""
+    team only the agents it reaches, and the members it drafts join that reach). `payer_id`: a
+    co-editor's turn (with `collaborator`): it is spent on their own account and caps, in their
+    time zone, and puts in a team only agents they can edit themselves."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -154,6 +157,7 @@ async def run_turn(
                     actor_user_id,
                     personal_token_id,
                     drafted,
+                    payer_id,
                 )
                 await db.commit()
             except Exception:
@@ -364,6 +368,7 @@ async def _run(
     actor_user_id: str | None = None,
     personal_token_id: str | None = None,
     drafted_keys: list[str] | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """Unexpected exceptions propagate to `run_turn`, which handles them. The keys of the
     members drafted in this turn go into `drafted_keys`."""
@@ -377,12 +382,15 @@ async def _run(
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     owner = await db.get(User, project.owner_id)
+    # A co-editor's turn: their account pays, their time zone, their reach for a team.
+    editor = await db.get(User, payer_id) if payer_id is not None else None
+    person = editor or owner
     built_template = None
     if await is_built_agent(db, project):
         approved = await latest_approved(db, project.id)
         built_template = approved.data["template"] if approved else None
     system = system_prompt(
-        caps, timezone=(owner.timezone if owner else None) or "UTC", built_template=built_template
+        caps, timezone=(person.timezone if person else None) or "UTC", built_template=built_template
     )
     model = app.state.settings.builder_model
     extras = _request_extras(app, model)
@@ -393,7 +401,7 @@ async def _run(
         async with builder_client(
             app,
             db,
-            project.owner_id,
+            payer_id or project.owner_id,
             agent_id=project.id if actor_user_id is not None else None,
             actor_user_id=actor_user_id,
             personal_token_id=personal_token_id,
@@ -445,6 +453,7 @@ async def _run(
                             app=app,
                             collaborator=collaborator,
                             reach=reach,
+                            editor=editor,
                         )
                         if (
                             b.name == "submit_member_plan"
@@ -480,6 +489,10 @@ async def _run(
     except anthropic.RateLimitError as exc:
         if (refused := helper_refusal(exc)) is not None:
             message = refused  # the collaborator's own limit, shown as it is
+        elif payer_id is not None:  # the co-editor's own limit: no amount for either to read
+            message = await _cap_message(app, db, payer_id)
+            if message != ERROR_MESSAGE:
+                message = COEDITOR_LIMIT_MESSAGE
         else:
             message = await _cap_message(app, db, project.owner_id)
             if collaborator and message != ERROR_MESSAGE:  # the owner's limit stays theirs

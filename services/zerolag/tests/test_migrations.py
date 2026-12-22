@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0070"]
+    assert script.get_heads() == ["0071"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 71)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 72)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1577,3 +1577,53 @@ def test_0070_editor_actor_and_person_shares_at_edit() -> None:
     with pytest.raises(ProgrammingError, match="ck_feedback_items_source"):
         asyncio.run(run("UPDATE feedback_items SET source = 'editor'"))
     command.upgrade(cfg, "head")
+
+
+def test_0071_a_coeditors_own_employee_run_keeps_a_raters_copy() -> None:
+    """0071: a feedback item can hold the rater's whole copy beside its content (a co-editor's
+    own AI employee run); the downgrade drops the copy and keeps the item."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "head")
+    for uid in ("u1", "u2"):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, kind, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 'agent', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO feedback_items (id, project_id, owner_id, source, origin, run_id, "
+            "rating, content_ciphertext, rater_ciphertext, label, status, created_at, "
+            "updated_at, rater_id) VALUES ('fbi_1', 'p1', 'u1', 'editor', 'chat', 'r1', 'down', "
+            "'shared', 'whole', 'fix', 'received', now(), now(), 'u2')"
+        )
+    )
+    command.downgrade(cfg, "0070")
+    assert asyncio.run(run("SELECT id, content_ciphertext FROM feedback_items")) == [
+        ("fbi_1", "shared")
+    ]
+    command.upgrade(cfg, "head")
+    assert asyncio.run(run("SELECT rater_ciphertext FROM feedback_items")) == [(None,)]
