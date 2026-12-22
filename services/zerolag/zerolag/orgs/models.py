@@ -98,23 +98,35 @@ class OrgInvite(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
+# Kept in step with migration 0076 and `orgs.access.LEVELS`.
+SHARE_KINDS_CHECK = "kind IN ('agent','skill','memory','connection')"
+SHARE_LEVELS_CHECK = (
+    "(kind IN ('agent','skill') AND level IN ('use','edit'))"
+    " OR (kind = 'memory' AND level = 'use')"
+    " OR (kind = 'connection' AND level IN ('read','draft','act'))"
+)
+
+
 class Share(Base):
-    """An owner's thing shared with an organisation (Everyone), one of its departments, or one
-    colleague (`person`: a co-editor, always at edit level). Reaches only people in the
-    owner's own organisation: see `orgs.access`."""
+    """An owner's thing (an agent, a skill, a memory fact or an app connection) shared with an
+    organisation (Everyone), one of its departments, or one colleague (`person`: a co-editor of
+    an agent or a skill, always at edit level). Levels are per kind (`orgs.access.LEVELS`). A
+    connection share may name who approves its actions (`approver_id`). Reaches only people in
+    the owner's own organisation: see `orgs.access`."""
 
     __tablename__ = "shares"
     __table_args__ = (
-        CheckConstraint("kind IN ('agent','skill')", name="ck_shares_kind"),
+        CheckConstraint(SHARE_KINDS_CHECK, name="ck_shares_kind"),
         CheckConstraint(
             "audience_kind IN ('organisation','department','person')",
             name="ck_shares_audience_kind",
         ),
-        CheckConstraint("level IN ('use','edit')", name="ck_shares_level"),
-        # A co-editor is always at edit level.
+        CheckConstraint(SHARE_LEVELS_CHECK, name="ck_shares_level"),
+        # A co-editor is always at edit level (so memory and connection have no person shares).
         CheckConstraint(
             "audience_kind <> 'person' OR level = 'edit'", name="ck_shares_person_edit"
         ),
+        CheckConstraint("approver_id IS NULL OR kind = 'connection'", name="ck_shares_approver"),
         UniqueConstraint(
             "kind", "thing_id", "audience_kind", "audience_id", name="uq_shares_thing_audience"
         ),
@@ -129,4 +141,8 @@ class Share(Base):
     audience_id: Mapped[str] = mapped_column(String)
     level: Mapped[str] = mapped_column(String, default="use")
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # Connection shares only: who approves actions (NULL: the owner).
+    approver_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

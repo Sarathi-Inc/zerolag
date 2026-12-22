@@ -1,14 +1,17 @@
-"""Sharing a thing you own with your organisation, one of its departments, or one colleague
-by name (a co-editor: an agent shared at edit level with a `person` audience). Who a share
-reaches is decided in `orgs.access`; this module only creates, lists and withdraws them."""
+"""Sharing a thing you own (an agent, a skill, a memory fact or an app connection) with your
+organisation, one of its departments, or one colleague by name (a co-editor: an agent or a
+skill shared at edit level with a `person` audience). Who a share reaches is decided in
+`orgs.access`; this module only creates, lists and withdraws them."""
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
+from zerolag.connections.models import Connection
+from zerolag.memory.models import Memory
 from zerolag.orgs import service
-from zerolag.orgs.access import same_organisation
+from zerolag.orgs.access import LEVELS, same_organisation
 from zerolag.orgs.models import Department, DepartmentMember, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
 from zerolag.skills.models import Skill
@@ -17,6 +20,7 @@ MAX_COEDITORS = 10
 NOT_IN_ORG = "Only people in your organisation can be co-editors."
 TOO_MANY_COEDITORS = "An agent can have up to 10 co-editors."
 TOO_MANY_SKILL_COEDITORS = "A skill can have up to 10 co-editors."
+APPROVER_NOT_IN_ORG = "The approver must be in your organisation."
 
 
 async def _owns(db: AsyncSession, by: User, kind: str, thing_id: str) -> bool:
@@ -26,6 +30,12 @@ async def _owns(db: AsyncSession, by: User, kind: str, thing_id: str) -> bool:
     if kind == "skill":
         s = await db.get(Skill, thing_id)
         return s is not None and s.owner_id == by.id
+    if kind == "memory":
+        m = await db.get(Memory, thing_id)
+        return m is not None and m.owner_id == by.id
+    if kind == "connection":
+        c = await db.get(Connection, thing_id)
+        return c is not None and c.owner_id == by.id
     return False
 
 
@@ -37,12 +47,22 @@ async def share(
     audience_kind: str,
     audience_id: str,
     level: str = "use",
+    approver_id: str | None = None,
 ) -> Share:
-    if level not in ("use", "edit") or not await _owns(db, by, kind, thing_id):
+    """Share at one of the kind's levels (`orgs.access.LEVELS`). A connection share may name
+    who approves its actions: someone in the owner's organisation (naming the owner, or no
+    one, means the owner). Sharing again sets the level and the approver anew."""
+    if level not in LEVELS.get(kind, ()) or not await _owns(db, by, kind, thing_id):
         raise OrgError(404, NOT_FOUND)
+    if approver_id is not None and kind != "connection":
+        raise OrgError(404, NOT_FOUND)
+    if approver_id == by.id:
+        approver_id = None
     m = await service.membership(db, by.id)
     if audience_kind == "person":
         return await _share_with_person(db, by, kind, thing_id, audience_id, level)
+    if approver_id is not None and not await same_organisation(db, by.id, approver_id):
+        raise OrgError(422, APPROVER_NOT_IN_ORG)
     if audience_kind == "organisation":
         ok = audience_id == m.org_id
     elif audience_kind == "department":
@@ -70,11 +90,13 @@ async def share(
             audience_kind=audience_kind,
             audience_id=audience_id,
             level=level,
+            approver_id=approver_id,
             created_by=by.id,
         )
         db.add(row)
     else:
         row.level = level
+        row.approver_id = approver_id
     await db.flush()
     return row
 

@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0075"]
+    assert script.get_heads() == ["0076"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 76)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 77)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1735,4 +1735,79 @@ def test_0075_payer_on_plan_versions_and_builds() -> None:
         )
     )
     assert cols == []
+    command.upgrade(cfg, "head")
+
+
+def test_0076_memory_and_connection_shares() -> None:
+    """0076: a share may name a memory fact (use only) or an app connection (read, draft or
+    act, with an optional approver, connections only); person shares stay agent and skill at
+    edit. A deleted approver becomes NULL (the owner). The downgrade drops the new shares."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def insert(sid: str, kind: str, audience: str, level: str, approver: str = "NULL") -> None:
+        asyncio.run(
+            run(
+                "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+                f"level, created_by, created_at, approver_id) VALUES ('{sid}', '{kind}', "
+                f"'t_{sid}', 'u1', '{audience}', 'o1', '{level}', 'u1', now(), {approver})"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+    for uid in ("u1", "u2"):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now())"
+            )
+        )
+    insert("m1", "memory", "organisation", "use")
+    for level in ("read", "draft", "act"):
+        insert(f"c_{level}", "connection", "department", level, "'u2'")
+    insert("a1", "agent", "organisation", "use")
+    insert("k1", "skill", "organisation", "edit")
+    for sid, kind, audience, level, approver, check in (
+        ("x1", "memory", "organisation", "edit", "NULL", "ck_shares_level"),
+        ("x2", "connection", "organisation", "use", "NULL", "ck_shares_level"),
+        ("x3", "agent", "organisation", "act", "NULL", "ck_shares_level"),
+        ("x4", "agent", "organisation", "use", "'u2'", "ck_shares_approver"),
+        ("x5", "memory", "person", "use", "NULL", "ck_shares_person_edit"),
+        ("x6", "connection", "person", "act", "NULL", "ck_shares_person_edit"),
+        ("x7", "wiki", "organisation", "use", "NULL", "ck_shares_kind"),
+    ):
+        with pytest.raises(ProgrammingError, match=check):
+            insert(sid, kind, audience, level, approver)
+    asyncio.run(run("DELETE FROM users WHERE id = 'u2'"))
+    assert asyncio.run(run("SELECT DISTINCT approver_id FROM shares")) == [(None,)]
+    command.downgrade(cfg, "0075")
+    assert asyncio.run(run("SELECT id FROM shares ORDER BY id")) == [("a1",), ("k1",)]
+    cols = asyncio.run(
+        run(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'shares' "
+            "AND column_name = 'approver_id'"
+        )
+    )
+    assert cols == []
+    with pytest.raises(ProgrammingError, match="ck_shares_kind"):
+        asyncio.run(
+            run(
+                "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+                "level, created_by, created_at) VALUES ('m2', 'memory', 't', 'u1', "
+                "'organisation', 'o1', 'use', 'u1', now())"
+            )
+        )
     command.upgrade(cfg, "head")
