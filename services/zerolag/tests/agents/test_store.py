@@ -1,8 +1,12 @@
 """The scoped store: runs, conversations and users, kept apart by project, env and session."""
 
+import uuid
+
 import pytest
+from sqlalchemy import func, select
 
 from zerolag.accounts.models import User
+from zerolag.agents.models import NativeFeedback, NativeMemory
 from zerolag.agents.scope import AgentScope, is_native, parse
 from zerolag.agents.store import ALL_USERS, ConversationNotFound, Store, delete_scope, run_dict
 from zerolag.agents.version import RUNTIME_VERSION
@@ -157,6 +161,64 @@ async def test_delete_scope_refuses_deployed(app) -> None:
     assert (await preview.page(10, None, ALL_USERS))[0] == []
     assert len((await keep.page(10, None, ALL_USERS))[0]) == 1
     assert len((await deployed.page(10, None, ALL_USERS))[0]) == 1
+
+
+async def _memory_and_feedback(store: Store, user_id: str | None) -> None:
+    async with store.sessions() as s:
+        for n in range(2):
+            s.add(
+                NativeMemory(
+                    **store.scope_values(),
+                    id=f"m{uuid.uuid4().hex[:10]}",
+                    user_id=user_id or "",
+                    text=f"fact {n}",
+                    status="active",
+                )
+            )
+        s.add(
+            NativeFeedback(
+                **store.scope_values(),
+                id=f"fbk_{uuid.uuid4().hex[:12]}",
+                run_id="run_x",
+                user_id=user_id,
+                user_key=user_id or "",
+                rating="up",
+            )
+        )
+        await s.commit()
+
+
+async def _count(store: Store, model) -> int:
+    async with store.sessions() as s:
+        return (
+            await s.execute(select(func.count()).select_from(model).where(*store._in_scope(model)))
+        ).scalar_one()
+
+
+async def test_delete_user_removes_memory_and_feedback(app) -> None:
+    pid = await _project(app)
+    store = Store(app.state.sessionmaker, AgentScope(pid, "deployed"), None)
+    preview = Store(app.state.sessionmaker, AgentScope(pid, "preview", "s"), None)
+    await _memory_and_feedback(store, "alice")
+    await _memory_and_feedback(store, "bob")
+    await _memory_and_feedback(preview, "alice")
+    assert await store.delete_user("alice") == 3  # two facts and one rating
+    assert await _count(store, NativeMemory) == 2 and await _count(store, NativeFeedback) == 1
+    assert await _count(preview, NativeMemory) == 2 and await _count(preview, NativeFeedback) == 1
+
+
+async def test_delete_scope_removes_memory_and_feedback(app) -> None:
+    pid = await _project(app)
+    gone = Store(app.state.sessionmaker, AgentScope(pid, "check", "s1"), None)
+    keep = Store(app.state.sessionmaker, AgentScope(pid, "check", "s2"), None)
+    deployed = Store(app.state.sessionmaker, AgentScope(pid, "deployed"), None)
+    for store in (gone, keep, deployed):
+        await _memory_and_feedback(store, "alice")
+    await delete_scope(app.state.sessionmaker, gone.scope)
+    assert await _count(gone, NativeMemory) == 0 and await _count(gone, NativeFeedback) == 0
+    for store in (keep, deployed):
+        assert await _count(store, NativeMemory) == 2
+        assert await _count(store, NativeFeedback) == 1
 
 
 async def test_run_records_build_and_runtime_version(app) -> None:

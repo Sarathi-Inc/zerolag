@@ -3,15 +3,18 @@
 Ported from the skeleton's app/runs.py (chat and io). Each message is one run. A chat run
 in a conversation sends the earlier turns that succeeded along with it; an io run stands
 alone, and a JSON io agent's reply is checked (`output.check_json`). A run may call the
-agent's tools (`tools.run_loop`). Every run is recorded in its scope, with its tool calls,
-whatever happens; a bad input is refused before anything runs.
+agent's tools (`tools.run_loop`). A chat agent with memory, called for a named user, also
+gets that user's facts in its prompt and the `remember` and `forget` tools (`memory`).
+Every run is recorded in its scope, with its tool calls, whatever happens; a bad input is
+refused before anything runs.
 """
 
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Any
 
-from zerolag.agents import output
+from zerolag.agents import memory, output
 from zerolag.agents.caller import current_user
 from zerolag.agents.config import AgentConfig
 from zerolag.agents.model import Model, ModelError
@@ -23,7 +26,13 @@ from zerolag.agents.store import (
     check_input,
     new_run_id,
 )
-from zerolag.agents.tools import RunState, ToolAdapter, run_loop, system_suffix
+from zerolag.agents.tools import (
+    SYSTEM_SUFFIX,
+    RunState,
+    ToolAdapter,
+    run_loop,
+    system_suffix,
+)
 
 log = logging.getLogger("zerolag.agents.runs")
 
@@ -47,7 +56,15 @@ class Runner:
             else ""
         )
         self.system = config.prompt + system_suffix(self.tools) + json_part
-        # Task 5 adds chat memory (the system prompt's "about the user" block and its tools).
+        # None: memory is off (always, for an io agent)
+        self.memory = memory.MemoryConfig.from_dict(config.memory) if self.chat else None
+
+    async def _sweep(self) -> None:
+        assert self.memory is not None
+        try:
+            await memory.maybe_sweep(self.store, self.memory, datetime.now(UTC))
+        except Exception:
+            log.exception("The memory sweep failed")
 
     async def get(self, run_id: str, user_id: UserFilter) -> NativeRun | None:
         return await self.store.get(run_id, user_id)
@@ -76,6 +93,14 @@ class Runner:
         `conversation_id` is only recorded, for callers that track their own."""
         check_input(input)
         user_id = current_user()
+        system: str = self.system
+        tools: Any = self.tools
+        if self.memory is not None:
+            await self._sweep()
+            if user_id is not None:
+                about = await memory.block(self.store, user_id, self.memory)
+                tools = memory.MemoryTools(self.tools, self.store, user_id)
+                system = f"{self.config.prompt}{SYSTEM_SUFFIX}{self.tools.skills_text}\n\n{about}"
         messages: list[dict[str, Any]] = []
         if self.chat and conversation_id:
             messages = await self.store.history(conversation_id, user_id)
@@ -86,7 +111,7 @@ class Runner:
         text: str | None = None
         error: str | None = None
         try:
-            text = await run_loop(self.model, self.system, messages, self.tools, run_id, state)
+            text = await run_loop(self.model, system, messages, tools, run_id, state)
             if not self.chat and self.config.output_format == "json":
                 text, error = output.check_json(
                     text, state.usage.truncated, self.config.output_schema

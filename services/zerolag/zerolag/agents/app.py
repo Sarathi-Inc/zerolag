@@ -4,19 +4,23 @@ over an `AgentConfig` and an `AgentScope` instead of a rendered package and its 
 The model and the tool gateway are reached through the clients the caller hands in, whose
 base URLs say where (Zerolag's in-process gateway: `<base>/v1/messages` for the model,
 `<base>/tools/{name}` for tools); both calls carry the agent's model token. Nothing here
-touches the filesystem, and the app has no lifespan work: runs need only the sessionmaker.
+touches the filesystem. Run the app's lifespan before serving: it runs the MCP session
+manager (which can run once per app); runs need only the sessionmaker.
 """
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 
 import httpx2
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from zerolag.agents import api, skills
+from zerolag.agents import api, feedback, memory, skills
+from zerolag.agents.a2a import build_a2a
 from zerolag.agents.auth import BearerAuth
 from zerolag.agents.caller import CallerMiddleware
 from zerolag.agents.config import AgentConfig
+from zerolag.agents.mcp_server import build_mcp
 from zerolag.agents.model import Model
 from zerolag.agents.runs import Runner
 from zerolag.agents.scope import AgentScope
@@ -53,10 +57,17 @@ def create_agent_app(
         skill_files=config.skills,
     )
     runner = Runner(config, Store(sessionmaker, scope, build_id), model, tools)
+    mcp, mcp_routes = build_mcp(runner, config.name, config.job)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with mcp.session_manager.run():
+            yield
 
     app = FastAPI(
         title=config.name,
         description=config.job,
+        lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -66,8 +77,10 @@ def create_agent_app(
     app.state.scope = scope
     app.state.public_url = public_url
     app.include_router(api.router_for(config.template))
-    # Task 5 mounts memory and feedback (routers) and MCP (/mcp) and A2A (/a2a) here, with
-    # the MCP session manager as the app's lifespan.
+    app.include_router(feedback.router())
+    if runner.chat:
+        app.include_router(memory.router())
+    app.router.routes.extend([*mcp_routes, *build_a2a(runner, config, public_url)])
     app.add_middleware(CallerMiddleware)  # added first: runs after the key check
     app.add_middleware(BearerAuth, key_check=agent_key_check)
     return app

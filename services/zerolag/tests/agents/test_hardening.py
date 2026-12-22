@@ -1,5 +1,5 @@
 """Hardening, ported from templates/{chat,io}/tests/test_hardening.py. MCP, A2A and the agent
-card are Task 5's, so "every surface" here is REST. The output-schema checks ran the
+card are in test_mcp_a2a.py, so "every surface" here is REST. The output-schema checks ran the
 skeleton's app/schema.py in a subprocess; here they run `zerolag.agents.output.check`
 in-process (the patterns are vetted before anything is compiled)."""
 

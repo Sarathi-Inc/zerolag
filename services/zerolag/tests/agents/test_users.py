@@ -1,5 +1,5 @@
 """Callers' users (`X-User-Id`), ported from templates/{chat,io}/tests/test_users.py. The
-SQLite column-upgrade test is gone (Alembic owns the schema); MCP and A2A are Task 5's."""
+SQLite column-upgrade test is gone (Alembic owns the schema); MCP and A2A are in test_mcp_a2a.py."""
 
 import pytest
 

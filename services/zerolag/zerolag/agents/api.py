@@ -1,5 +1,5 @@
 """The REST API (ported from the chat and io skeletons' app/api.py): single runs and the run
-history for both; conversations for chat. Memory and feedback routes are Task 5's."""
+history for both; conversations for chat. Memory and feedback routes live in memory.py and feedback.py."""
 
 from typing import Annotated, Any
 

@@ -27,6 +27,7 @@ from fakes import (
     FakeGateway,
     FakeModel,
     Reply,
+    a2a_message,
 )
 
 from zerolag.accounts.models import User
@@ -50,6 +51,27 @@ class NativeAgent:
     config: agent_config.AgentConfig
     gateway: FakeGateway = field(default_factory=FakeGateway)
     auth: dict[str, str] = field(default_factory=lambda: {"Authorization": f"Bearer {AGENT_KEY}"})
+
+    @asynccontextmanager
+    async def mcp(self) -> AsyncIterator[Any]:
+        """An MCP client session over streamable HTTP against the app."""
+        from mcp import Client
+        from mcp.client.streamable_http import streamable_http_client
+
+        http = httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=self.app),
+            base_url="http://agent.test",
+            headers=self.auth,
+        )
+        async with (
+            http,
+            Client(streamable_http_client("http://agent.test/mcp", http_client=http)) as c,
+        ):
+            yield c
+
+    async def a2a(self, text: str, context_id: str | None = None) -> dict[str, Any]:
+        r = await self.client.post("/a2a", json=a2a_message(text, context_id), headers=self.auth)
+        return r.json()
 
     async def runs(self) -> list[dict[str, Any]]:
         return (await self.client.get("/v1/runs", headers=self.auth)).json()["runs"]
@@ -146,9 +168,12 @@ def make_native_agent(app: Any, template_name: str) -> Callable[..., Any]:
                 build_id=BUILD_ID,
                 public_url=public_url,
             )
-            async with httpx2.AsyncClient(
-                transport=httpx2.ASGITransport(app=agent_app), base_url="http://agent.test"
-            ) as client:
+            async with (
+                agent_app.router.lifespan_context(agent_app),
+                httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=agent_app), base_url="http://agent.test"
+                ) as client,
+            ):
                 yield NativeAgent(
                     app=agent_app,
                     client=client,

@@ -1,6 +1,6 @@
 """The tool-use loop and the gateway tool adapter, ported from
 templates/{chat,io}/tests/test_tools_loop.py (the same file in both templates). The
-agent.yaml, SQLite-column, MCP and A2A tests are gone (no files; MCP and A2A are Task 5's).
+agent.yaml, SQLite-column, MCP and A2A tests are gone (no files; MCP and A2A are in test_mcp_a2a.py).
 
 The model is a fake that scripts `tool_use` turns; the Zerolag tool gateway is a fake too.
 """
