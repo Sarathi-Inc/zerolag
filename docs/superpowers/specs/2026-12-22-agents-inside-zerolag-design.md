@@ -43,8 +43,12 @@ integration keeps working unchanged (same addresses, same keys, same request and
    against limits, unknown outcome instead of a second call for non-repeatable tools, webhooks
    with retries.
 5. **Deploy = point the agent at a ready version.** No image, no container, no health wait.
-6. **Every reader of agent data reads tables**, not HTTP: activity (Runs page, `/v1` and `/mcp`
+6. **No reader of agent data talks to a container**: activity (Runs page, `/v1` and `/mcp`
    activity calls), feedback inbox, self-evolving collect and watch, hand-offs, evals, Try/Test.
+   *(Plan 1 call, 2026-12-22)*: in plans 1–2 they keep calling the agent's own API, now served
+   in-process by the native runtime, so their checks (sanitising, secret-echo guard, 2b's access
+   rules) stay untouched, and the feedback sync keeps its schedule but reads in-process. Reading
+   the tables directly, and dropping the sync, is a clean-up for plan 3.
 7. **Migrate every existing deployed agent's data**, then remove the containers, volumes, images,
    the Docker socket and network, and every download and standalone path.
 
@@ -113,9 +117,9 @@ New tables, each with `project_id` (the agent) and an `env` column (`deployed` |
 
 - `agent_runs` (today's `runs`, plus `project_id`, `build_id`, `env`); `agent_conversations`.
 - `agent_memories` (per end user; today's `memories`) — the end user is `(project_id, user_id)`.
-- Feedback: agents write straight into Zerolag's existing `FeedbackItem` store instead of a
-  per-agent table, so the 5-minute sync (`feedback/sync.py`) goes away. Corrections that write
-  into an end user's memory become a direct insert.
+- Feedback: `agent_feedback` (today's per-agent `feedback` table) keeps the public feedback API
+  exact; the existing sync copies it into `FeedbackItem` in-process. Writing straight into
+  `FeedbackItem` and dropping the sync is plan 3's clean-up (see goal 6).
 - Task agents: `agent_tasks`, `agent_task_events`, `agent_task_items`, `agent_task_turns`,
   `agent_task_notes`, `agent_webhook_deliveries` (today's `taskstore.py` tables, plus
   `project_id`, `build_id`, `env`).
