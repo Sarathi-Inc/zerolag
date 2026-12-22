@@ -16,6 +16,9 @@ import { SharedAgentTry } from "@/components/studio/shared-agent-try";
 import { canShareForUse } from "@/components/studio/agent-header";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
+// the page's Make a copy button moves to the copy once made
+vi.mock("next/navigation", async (original) => ({ ...(await original<object>()), useRouter: () => ({ push: vi.fn() }) }));
+
 function stubFetch(body: unknown, status = 200) {
   const f = vi.fn(async () => new Response(JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", f);

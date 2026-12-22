@@ -23,6 +23,7 @@ import {
   type EmployeeState,
 } from "@/lib/roster";
 import { cn } from "@/lib/utils";
+import { MakeCopyButton } from "./make-copy";
 import { StatusChip, type Status } from "./status-chip";
 
 export function relativeTime(iso: string, now = Date.now()): string {
@@ -329,13 +330,14 @@ export function InProgressRow({ project }: { project: ProjectSummary }) {
   );
 }
 
-/** An agent someone shared with me: its name, who shared it and its state. Opens its workspace. */
+/** An agent someone shared with me: its name, who shared it and its state. Opens its workspace;
+ *  Make a copy beside it (not for an outside collaborator: a copy would leave the organisation). */
 export function SharedRosterRow({ project }: { project: SharedProject }) {
   return (
-    <li>
+    <li className="flex items-center">
       <Link
         href={`/agents/${project.id}`}
-        className="flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-surface-muted/60 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset min-[900px]:px-5"
+        className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-surface-muted/60 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset min-[900px]:px-5"
       >
         <Avatar name={project.title} tone={project.isEmployee ? "employee" : "deployed"} />
         <span className="min-w-0 flex-1">
@@ -351,6 +353,11 @@ export function SharedRosterRow({ project }: { project: SharedProject }) {
         <ProjectStatusChip status={project.status} />
         <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
       </Link>
+      {project.access === "use" || project.access === "edit" ? (
+        <div className="shrink-0 pr-4 min-[900px]:pr-5">
+          <MakeCopyButton projectId={project.id} size="sm" />
+        </div>
+      ) : null}
     </li>
   );
 }

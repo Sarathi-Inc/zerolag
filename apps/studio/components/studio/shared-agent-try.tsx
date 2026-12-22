@@ -5,6 +5,7 @@ import type { SharedProject } from "@/lib/data";
 import { BackToAgents } from "@/components/studio/agent-header";
 import { Avatar } from "@/components/studio/agent-row";
 import { Session } from "@/components/studio/project-test";
+import { MakeCopyButton } from "@/components/studio/make-copy";
 
 /** The page of a chat or io agent shared with the person for use: who shared it, then its Try
  *  page only (their own test session, on their account). No tabs: its build, runs, learning and
@@ -20,6 +21,7 @@ export function SharedAgentTry({ project }: { project: SharedProject }) {
           <h1 className="min-w-0 truncate text-2xl leading-9 font-semibold text-text md:text-[28px]">{project.title}</h1>
           <p className="mt-1 text-[14px] text-muted">{`Shared by ${project.ownerEmail}`}</p>
         </div>
+        <MakeCopyButton projectId={project.id} />
       </header>
       {page ? (
         <Session projectId={project.id} name={project.title} template={page.template} hasMemory={page.hasMemory} shared />

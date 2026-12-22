@@ -242,3 +242,42 @@ export const getShares = (projectId: string) => api<Shares>(agentShares(projectI
 export const setShareAudience = (projectId: string, v: AudienceValue) =>
   api<Shares>(agentShares(projectId), { method: "PUT", body: { audience: audienceBody(v) } });
 export const withdrawShare = (shareId: string) => api<void>(`/api/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
+
+// --- Make a copy (Level 10, 2c): your own copy of an agent you own or that is shared with you ---
+
+export const MAKE_A_COPY = "Make a copy";
+export const COPY_FAILED = "Zerolag couldn't make a copy — try again.";
+
+/** The sentence after a copy: what it left behind, if anything. */
+export const copiedMessage = (notCopied: string[]) => (notCopied.length ? `Copied. Not copied: ${notCopied.join(", ")}.` : "Copied.");
+
+/** POST /api/agents/{id}/copy: the new agent (the person's own) and what wasn't copied. */
+export const copyAgent = (projectId: string) =>
+  api<{ id: string; notCopied: string[] }>(`/api/agents/${encodeURIComponent(projectId)}/copy`, { method: "POST", body: {} });
+
+/** Who may copy it: the owner, a co-editor, or someone it is shared with for use (not an outside
+ *  collaborator: a copy would take it out of the organisation). */
+export const canCopy = (role: ProjectAccess["role"] | "use") => role !== "collaborator";
+
+/** A copier that makes one copy: a second call while one is on its way, or after it was made
+ *  (the page is moving to the copy), does nothing; a double click must not make, and pay for,
+ *  two copies. After a failure it may be tried again. `done` gets the new agent's id and the
+ *  sentence to show; `failed` the error. */
+export function oneCopyAtATime(
+  copy: (projectId: string) => Promise<{ id: string; notCopied: string[] }>,
+  done: (id: string, message: string) => void,
+  failed: (e: unknown) => void,
+): (projectId: string) => Promise<void> {
+  let busy = false;
+  return async (projectId) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await copy(projectId);
+      done(r.id, copiedMessage(r.notCopied));
+    } catch (e) {
+      busy = false;
+      failed(e);
+    }
+  };
+}

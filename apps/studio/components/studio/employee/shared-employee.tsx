@@ -31,6 +31,7 @@ import { Avatar, EmployeeBadge } from "@/components/studio/agent-row";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { StatusChip } from "@/components/studio/status-chip";
 import { ThreadView } from "@/components/studio/employee/employee-chat";
+import { MakeCopyButton } from "@/components/studio/make-copy";
 
 /** How often the person's view of it (routines, runs, still shared) is read again. */
 const POLL_MS = 15_000;
@@ -41,7 +42,18 @@ const threadHref = (projectId: string, threadId: string) =>
 /** The page of an AI employee shared with the person for use: who shared it and that it works in
  *  their own apps, then their chat (`chat`) and their routines and runs (`side`). No tabs: its
  *  role, learning and sharing are the owner's. */
-export function SharedEmployeeFrame({ detail, chat, side }: { detail: EmployeeDetail; chat: ReactNode; side: ReactNode }) {
+export function SharedEmployeeFrame({
+  detail,
+  chat,
+  side,
+  projectId,
+}: {
+  detail: EmployeeDetail;
+  chat: ReactNode;
+  side: ReactNode;
+  /** offers Make a copy (the person's own copy of it) */
+  projectId?: string;
+}) {
   const paused = detail.status === "paused";
   return (
     <div className="flex flex-col gap-6">
@@ -56,6 +68,7 @@ export function SharedEmployeeFrame({ detail, chat, side }: { detail: EmployeeDe
           </div>
           <p className="mt-1 text-[14px] text-muted">{sharedBanner(detail.owner_email ?? "")}</p>
         </div>
+        {projectId ? <MakeCopyButton projectId={projectId} /> : null}
       </header>
       {paused ? (
         <p role="status" className="rounded-card border border-border bg-surface-muted px-4 py-3 text-[15px] text-text">
@@ -254,7 +267,7 @@ function SharedEmployeeLive({ projectId, initial, bare = false }: { projectId: s
           <aside className="flex w-full shrink-0 flex-col gap-6 lg:w-72">{side}</aside>
         </div>
       ) : (
-        <SharedEmployeeFrame detail={detail} chat={chat} side={side} />
+        <SharedEmployeeFrame detail={detail} chat={chat} side={side} projectId={projectId} />
       )}
       <ConfirmDialog
         open={asking}

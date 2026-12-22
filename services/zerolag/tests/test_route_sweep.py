@@ -5,6 +5,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from test_runtime_preview import agents  # noqa: F401  (fixture: the shared chat agent sweep)
 
 from zerolag.config import Settings
 
@@ -2114,3 +2115,311 @@ async def test_route_sweep_v1_routes_take_a_personal_token(app):
                 assert r.status_code == 401, (method, path, headers, r.status_code)
     finally:
         await c.aclose()
+
+
+# --- shared skills (Level 10 plan 2c, Task 2) --------------------------------------------------
+# B, A's colleague, has A's skill shared with them: at `use` (A's organisation, for use) or at
+# `edit` (B is a co-editor of it). Skill routes on it that answer B with something other than
+# 404: (status, reason). Sharing it and its co-editors stay A's (404, as for anyone, also B's own
+# co-editor share by its id); deleting it is A's (403, a plain sentence). A's other skill, not
+# shared, is 404 on every route.
+_LIBRARY = "a shared skill is in the person's library"
+SKILL_USE_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("GET", "/api/skills/{name}"): (200, f"reading it; {_LIBRARY}"),
+    ("GET", "/api/skills/{name}/versions/{version}"): (200, f"an earlier version; {_LIBRARY}"),
+    ("PUT", "/api/skills/{name}"): (403, "changing it needs an edit share"),
+    ("DELETE", "/api/skills/{name}"): (403, "deleting it is the owner's"),
+    ("POST", "/api/skills/{name}/copy"): (201, "copying it into their own library"),
+    ("POST", "/api/skills/{name}/check-update"): (403, "checking its link is editing"),
+    ("PUT", "/api/skills/{name}/delegate"): (200, "turning it on for their own Delegate"),
+    ("POST", "/api/skills/{name}/accept"): (200, "the version their own Delegate uses"),
+}
+SKILL_EDIT_ALLOWED: dict[tuple[str, str], tuple[int, str]] = SKILL_USE_ALLOWED | {
+    ("PUT", "/api/skills/{name}"): (200, "a new version, waiting for the owner's Delegate"),
+    ("POST", "/api/skills/{name}/check-update"): (422, "editing; it wasn't imported from a link"),
+    ("DELETE", "/api/skills/{name}/coeditors/me"): (
+        204,
+        "a co-editor leaves (Leave); the sweep makes B a co-editor again after it",
+    ),
+}
+SHARED_SKILL = "shared-steps-7f3"
+SHARED_SKILL_BODY = "Shared steps 7f3"
+OTHER_SKILL_BODY = "A-private-skill-body-7f3"
+
+
+async def _skill_shared_with(a: httpx.AsyncClient, b: httpx.AsyncClient, level: str) -> dict:
+    """A's skill shared with B at `level`, A's other skill (not shared) and another agent of
+    A's. Returns the ids, and the values B's answers must never carry."""
+    await _join_org(a, b, "b@example.com")
+    r = await a.post(
+        "/api/skills",
+        json={"name": SHARED_SKILL, "description": "d", "body": SHARED_SKILL_BODY, "files": {}},
+    )
+    assert r.status_code == 201, r.text
+    r = await a.post(
+        "/api/skills",
+        json={"name": A_SKILL, "description": "d", "body": OTHER_SKILL_BODY, "files": {}},
+    )
+    assert r.status_code == 201, r.text
+    if level == "use":
+        r = await a.put(f"/api/skills/{SHARED_SKILL}/shares", json={"audience": "organisation"})
+        assert r.status_code == 200, r.text
+        share_id = r.json()["shares"][0]["id"]
+    else:
+        r = await a.post(f"/api/skills/{SHARED_SKILL}/coeditors", json={"email": "b@example.com"})
+        assert r.status_code == 201, r.text
+        share_id = r.json()["coeditors"][0]["share_id"]
+    other_agent, _ = await _create_project(a)
+    never = {
+        "other skill": A_SKILL,
+        "other skill body": OTHER_SKILL_BODY,
+        "other agent": other_agent,
+    }
+    return {"share_id": share_id, "version": "1"}, never
+
+
+async def _shared_skill_intact(a: httpx.AsyncClient, share_id: str, level: str) -> None:
+    """A's two skills are A's, the shared one still shared the same way, and A's Delegate still
+    uses A's own version (a co-editor's version waits for A)."""
+    d = (await a.get(f"/api/skills/{SHARED_SKILL}")).json()
+    assert (d["level"], d["delegate_version"]) == ("owner", 1)
+    assert d["versions"][-1]["version"] == 1 and d["body"] in (SHARED_SKILL_BODY, "b")
+    other = (await a.get(f"/api/skills/{A_SKILL}")).json()
+    assert (other["level"], other["body"], other["version"]) == ("owner", OTHER_SKILL_BODY, 1)
+    shares = (await a.get(f"/api/skills/{SHARED_SKILL}/shares")).json()
+    held = shares["shares"] if level == "use" else shares["coeditors"]
+    assert [s.get("id") or s.get("share_id") for s in held] == [share_id]
+
+
+@pytest.mark.parametrize("level", ["use", "edit"])
+async def test_route_sweep_isolation_shared_skill(app, kdb, level):
+    """B reaches A's skill shared with them at their level only: every skill route on it
+    answers as SKILL_USE_ALLOWED / SKILL_EDIT_ALLOWED says (else 404), every skill route on A's
+    other skill is 404, and no answer of B's (nor any of B's lists) carries A's other skill,
+    its text, or A's other agents."""
+    allowed = SKILL_USE_ALLOWED if level == "use" else SKILL_EDIT_ALLOWED
+    routes = [k for k in ISOLATION_CASES if k[1].startswith("/api/skills/{name}")]
+    assert set(allowed) <= set(routes)
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    wrong: list[str] = []
+    try:
+        ids, never = await _skill_shared_with(a, b, level)
+        mine = (await b.get("/api/skills")).json()
+        shared = [s for s in mine if s["name"] == SHARED_SKILL]
+        assert [(s["level"], s["shared_by"]) for s in shared] == [(level, "a@example.com")]
+        for method, path in routes:
+            for name, want in ((SHARED_SKILL, None), (A_SKILL, 404)):
+                url = _fill(path, dict(ids, name=name))
+                r = await b.request(method, url, **_attempt(method, path))
+                expected = want or allowed.get((method, path), (404, ""))[0]
+                if r.status_code != expected:
+                    wrong.append(f"{method} {url} -> {r.status_code}, not {expected}: {r.text}")
+                leaked = [k for k, v in never.items() if v in r.text]
+                if r.is_success and leaked:
+                    wrong.append(f"{method} {url} shows A's {leaked}")
+                if (method, path) == ("DELETE", "/api/skills/{name}/coeditors/me") and (
+                    r.status_code == 204
+                ):
+                    r = await a.post(
+                        f"/api/skills/{SHARED_SKILL}/coeditors", json={"email": "b@example.com"}
+                    )
+                    assert r.status_code == 201, r.text
+                    ids["share_id"] = r.json()["coeditors"][0]["share_id"]
+                await _shared_skill_intact(a, ids["share_id"], level)
+        for method, path in _api_routes(app):
+            if method == "GET" and "{" not in path and not path.startswith("/api/admin/"):
+                r = await b.get(path)
+                leaked = [k for k, v in never.items() if v in r.text]
+                if leaked:
+                    wrong.append(f"GET {path} shows A's {leaked}")
+        assert not wrong, "\n".join(wrong)
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+# --- a built chat agent shared for use (Level 10 plan 2c, Task 3) -------------------------------
+# B, A's colleague, has A's built chat agent shared with them for use: its Try page is B's own
+# test session (their container, key, token and cost), and B may copy it. Routes on it that answer
+# B with something other than 404 or 403: (status, reason). A co-editor's own session answers
+# these the same way. A stranger and a colleague without a share get 404 on every route on it.
+# Before each test-session route B's own session is (re)started, so each answer is the route's.
+_OWN = "B's own test session of it (plan 2c, Task 3)"
+TRY_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("POST", "/api/projects/{project_id}/preview"): (200, f"starting {_OWN}"),
+    ("GET", "/api/projects/{project_id}/preview"): (200, _OWN),
+    ("DELETE", "/api/projects/{project_id}/preview"): (200, f"ending {_OWN}"),
+    ("POST", "/api/projects/{project_id}/preview/runs"): (200, f"a run in {_OWN}"),
+    ("POST", "/api/projects/{project_id}/preview/conversations"): (201, f"a chat in {_OWN}"),
+    ("DELETE", "/api/projects/{project_id}/preview/memory"): (204, f"clearing {_OWN}'s memory"),
+    ("POST", "/api/agents/{project_id}/copy"): SHARED_USE_ALLOWED[
+        ("POST", "/api/agents/{project_id}/copy")
+    ],
+}
+# As on a shared AI employee (plan 2a), for a use share only: B's own always-allow rules (none of
+# A's) and the owner's auto-approve limit, read-only, since approvals from B's session are B's.
+TRY_USE_ALLOWED = TRY_ALLOWED | {
+    k: SHARED_USE_ALLOWED[k]
+    for k in (
+        ("GET", "/api/agents/{agent_id}/permissions"),
+        ("GET", "/api/agents/{agent_id}/auto-limit"),
+    )
+}
+TRY_ROUTES = {
+    k for k in ISOLATION_CASES if k[1].startswith("/api/projects/{project_id}/preview")
+} | {("POST", "/api/agents/{project_id}/copy")}
+TRY_BODIES: dict[tuple[str, str], dict] = {
+    ("POST", "/api/projects/{project_id}/preview/runs"): {"json": {"input": "hi"}},
+    ("POST", "/api/projects/{project_id}/preview/conversations/{conversation_id}/messages"): {
+        "json": {"message": "hi"}
+    },
+}
+
+
+async def _tried(a: httpx.AsyncClient) -> tuple[dict[str, str], dict[str, str]]:
+    """A's built chat agent with A's own test session in use (a run and a chat), and another
+    agent of A's. Returns A's ids by path parameter, and the values B's answers never carry."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+    from test_runtime_preview import _ready_project
+
+    from zerolag.builder.models import PrdVersion
+    from zerolag.connections.models import StandingPermission
+
+    app = a._transport.app  # type: ignore[attr-defined]
+    owner = (await a.get("/api/auth/me")).json()["id"]
+    pid, _bid = await _ready_project(app, owner)
+    async with app.state.sessionmaker() as s:  # an approved plan (a copy is made from it)
+        plan = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        plan.approved_at = datetime.now(UTC)
+        rule = StandingPermission(owner_id=owner, agent_id=pid, app="gmail", action="SEND")
+        s.add(rule)
+        await s.commit()
+        rule_id = rule.id
+    assert (await a.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+    r = await a.post(f"/api/projects/{pid}/preview/runs", json={"input": "A-private-input-7f3"})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    r = await a.post(f"/api/projects/{pid}/preview/conversations", json={})
+    assert r.status_code == 201, r.text
+    conversation_id = r.json()["conversation_id"]
+    other_agent, _ = await _create_project(a)
+    ids = {
+        "project_id": pid,
+        "agent_id": pid,
+        "employee_id": pid,
+        "run_id": run_id,
+        "task_id": run_id,
+        "conversation_id": conversation_id,
+    }
+    never = {
+        "A's test session key": app.state.preview_keys[(pid, owner)],
+        "A's run": run_id,
+        "A's chat": conversation_id,
+        "A's run input": "A-private-input-7f3",
+        "A's prompt": "A refund bot",
+        "A's always-allow rule": rule_id,
+        "other agent": other_agent,
+    }
+    return ids, never
+
+
+async def _a_session_intact(a: httpx.AsyncClient, ids: dict[str, str], key: str) -> None:
+    """A's own test session runs on, with its key, and still answers A's run."""
+    app = a._transport.app  # type: ignore[attr-defined]
+    pid = ids["project_id"]
+    owner = (await a.get("/api/auth/me")).json()["id"]
+    assert (await a.get(f"/api/projects/{pid}/preview")).json()["status"] == "running"
+    assert app.state.preview_keys[(pid, owner)] == key
+    r = await a.get(f"/api/projects/{pid}/preview/runs/{ids['run_id']}")
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("who", ["stranger", "colleague", "use", "editor"])
+async def test_route_sweep_isolation_shared_chat_agent(
+    app,
+    kdb,
+    upstream_mock,
+    fake_target,
+    agents,  # noqa: F811
+    who,
+):
+    """Every parametrised route on A's built chat agent, with A's own test session in use:
+    a stranger and a colleague without a share find nothing (404); someone it is shared with
+    for use reaches only their own test session and a copy (TRY_USE_ALLOWED, everything else 404
+    or 403); a co-editor's test session and copy answer the same. None of B's answers carries A's
+    session key, A's runs or chats in it, A's prompt or A's other agents, and A's session runs
+    on throughout."""
+    from test_generate_build import settle
+    from test_generate_runner import Upstream as AgentUpstream
+
+    from zerolag.orgs import shares as org_shares
+
+    AgentUpstream(upstream_mock)
+    assert set(TRY_ALLOWED) <= TRY_ROUTES <= set(ISOLATION_CASES)
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    wrong: list[str] = []
+    try:
+        if who != "stranger":
+            await _join_org(a, b, "b@example.com")
+        ids, never = await _tried(a)
+        pid = ids["project_id"]
+        key = never["A's test session key"]
+        if who == "use":
+            r = await a.put(f"/api/agents/{pid}/shares", json={"audience": "organisation"})
+            assert r.status_code == 200, r.text
+        elif who == "editor":
+            r = await a.post(f"/api/agents/{pid}/coeditors", json={"email": "b@example.com"})
+            assert r.status_code == 201, r.text
+        on_agent = [
+            (m, p)
+            for m, p in ISOLATION_CASES
+            if any(f"{{{k}}}" in p for k in ("project_id", "agent_id", "employee_id"))
+        ]
+        # a co-editor works on the agent (the co-editor sweep covers those routes): here only
+        # their own test session and copy
+        routes = sorted(TRY_ROUTES) if who == "editor" else on_agent
+        for method, path in routes:
+            values = {p[1:-1]: ids.get(p[1:-1], "x") for p in _PARAM.findall(path)}
+            url = _fill(path, values)
+            if (
+                who in ("use", "editor")
+                and (method, path) in TRY_ROUTES
+                and ((method, path) != ("POST", "/api/projects/{project_id}/preview"))
+            ):
+                r = await b.post(f"/api/projects/{pid}/preview", json={})
+                assert r.status_code == 200, r.text
+            attempt = TRY_BODIES.get((method, path)) or _attempt(method, path)
+            r = await b.request(method, url, **attempt)
+            allowed = {"use": TRY_USE_ALLOWED, "editor": TRY_ALLOWED}.get(who, {})
+            want = allowed.get((method, path))
+            if want is None and who in ("stranger", "colleague") and r.status_code != 404:
+                wrong.append(f"{method} {url} -> {r.status_code}, not 404")
+            elif want is None and r.status_code not in (403, 404):
+                wrong.append(f"{method} {url} -> {r.status_code}, not 403/404: {r.text[:200]}")
+            elif want is not None and r.status_code != want[0]:
+                wrong.append(f"{method} {url} -> {r.status_code}, not {want[0]}: {r.text[:200]}")
+            leaked = [k for k, v in never.items() if v in r.text]
+            if r.is_success and leaked:
+                wrong.append(f"{method} {url} shows A's {leaked}")
+            await _a_session_intact(a, ids, key)
+        await settle()  # a copy's build ends here
+        for method, path in _api_routes(app):
+            if method == "GET" and "{" not in path and not path.startswith("/api/admin/"):
+                r = await b.get(path)
+                leaked = [k for k, v in never.items() if v in r.text]
+                if leaked:
+                    wrong.append(f"GET {path} shows A's {leaked}")
+        assert not wrong, "\n".join(wrong)
+        async with app.state.sessionmaker() as s:  # the share is as A left it
+            rows = await org_shares.shares_of(s, "agent", pid, ("organisation", "person"))
+            assert [(x.audience_kind, x.level) for x in rows] == {
+                "use": [("organisation", "use")],
+                "editor": [("person", "edit")],
+            }.get(who, [])
+    finally:
+        await a.aclose()
+        await b.aclose()

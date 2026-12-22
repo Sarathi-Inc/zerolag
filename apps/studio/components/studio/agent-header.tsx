@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { leaveProject, setAgentStatus, type Agent, type ProjectAccess, type ProjectAgent } from "@/lib/data";
+import { canCopy, leaveProject, setAgentStatus, type Agent, type ProjectAccess, type ProjectAgent } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,6 +41,7 @@ import { StatusChip } from "./status-chip";
 import { ProjectStatusChip } from "./agent-row";
 import { ConfirmDialog } from "./confirm-dialog";
 import { useSession } from "./session";
+import { MakeCopyButton } from "./make-copy";
 import { ShareDialog } from "./share-dialog";
 
 export function BackToAgents() {
@@ -188,6 +189,7 @@ export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: 
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2 pl-12 lg:pl-0">
         <SharingActions access={access} onShare={() => setSharing(true)} onLeave={() => setLeaving(true)} />
+        {canCopy(access?.role ?? "owner") ? <MakeCopyButton projectId={project.draft.id} /> : null}
         <Button variant="secondary" asChild>
           <Link href={`/agents/new/${agent.id}`}>
             <MessageSquare aria-hidden="true" /> Open conversation
