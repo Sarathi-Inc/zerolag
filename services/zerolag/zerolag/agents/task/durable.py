@@ -1,0 +1,725 @@
+"""Task agents' durable execution on Zerolag's one DBOS instance (`assistant.runtime`): a port
+of the task template's `durable.py` without its own DBOS, queues or builds.
+
+- Workflows and steps are declared with this module's `@workflow` and `@step` (names
+  `agents.task.<function name>`). They only record the function with the runtime
+  (`register_workflow`, `register_step`); `jobs.launch` wraps them afresh and registers them
+  before `DBOS.launch()`, so DBOS recovers them. Import the declaring modules before launch
+  (`jobs.launch` imports this one). A step called outside a workflow simply runs.
+- A workflow's only argument is the task id (an item's: the task id and its index). Steps
+  resolve everything else with `task_ctx(app, task_id)` from the task's row, so a redeploy
+  never changes a running task and nothing secret sits in DBOS's journal.
+- No DBOS queues: `admission.admit` decides in SQL when a queued task starts (`start`).
+  Batch items run as child workflows with ids `{task_id}:item{i}`, at most `window` of one
+  task and `agent_items_max` in all at once (`run_children`).
+- Recovery is DBOS's own for workflows of this `APP_VERSION`, plus `recover`'s startup pass.
+  A change that breaks task workflows bumps `APP_VERSION`: older unfinished tasks end
+  `interrupted` (no forking onto a new version, unlike the template).
+- `restart_task` cancels a task's workflow and forks it from its first unfinished step:
+  what an API restart does, without one (Try's "Simulate a restart", the build checks).
+"""
+
+import asyncio
+import contextvars
+import inspect
+import logging
+import re
+from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+
+from zerolag.agents.models import NativeTask, NativeWebhookDelivery
+from zerolag.agents.scope import AgentScope
+from zerolag.agents.task import messages
+from zerolag.agents.task.store import ITEM_DONE, TERMINAL, Task, TaskItem, TaskStore
+from zerolag.assistant import runtime as jobs
+
+log = logging.getLogger(__name__)
+
+PREFIX = "agents.task."
+# The workflow each task shape runs (the research and batch workflows register these names).
+SHAPE_WORKFLOWS: dict[str, str] = {
+    "research": "agents.task.research",
+    "batch": "agents.task.batch",
+}
+WEBHOOK_WORKFLOW = "agents.task.deliver_webhook"  # (task_id, event)
+# The webhook retries' waits: an ending older than their sum is never sent.
+WEBHOOK_BACKOFF_S = (30, 120, 600, 3600, 6 * 3600, 24 * 3600)
+EXPIRY = timedelta(hours=24)  # a task's whole life, waits for approvals excluded
+WAITING = ("PENDING", "ENQUEUED")  # DBOS statuses of a workflow that hasn't finished
+BROKEN = ("ERROR", "MAX_RECOVERY_ATTEMPTS_EXCEEDED")  # it ended without ending its task
+DEFAULT_CONCURRENCY = 3
+DEFAULT_ITEM_CONCURRENCY = 4
+_ITEM_ID = re.compile(r":item\d+$")
+_RESTART_ID = re.compile(r"@r(\d+)$")
+STOP_WAIT_S = 10.0  # how long a restart waits for the cancelled workflow to stop here
+
+# Test hook: replaces DBOS's durable sleep (`sleep`).
+sleeper: Callable[[float], Awaitable[None]] | None = None
+
+_running: dict[str, asyncio.Task[Any]] = {}  # workflow id -> its task, in this process
+_item_slots: set[str] = set()  # batch items started and not yet seen to end
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _utc(t: datetime) -> datetime:
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+# --- declaring ------------------------------------------------------------------------------
+
+
+def _check_async(fn: Callable[..., Any]) -> None:
+    if not inspect.iscoroutinefunction(fn):
+        raise TypeError(f"{fn.__qualname__} must be an async function.")
+
+
+def _same_names(to: Callable[..., Any], fn: Callable[..., Any]) -> None:
+    # No functools.wraps: DBOS follows __wrapped__ and would find a previous launch's state.
+    to.__name__ = fn.__name__
+    to.__qualname__ = fn.__qualname__
+    to.__module__ = fn.__module__
+    to.__doc__ = fn.__doc__
+
+
+def workflow[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
+    """Declare a workflow (`agents.task.<name>`). Its body must be deterministic: it only
+    calls steps, `sleep` and `run_children`."""
+    _check_async(fn)
+
+    async def body(*args: Any, **kwargs: Any) -> Any:
+        wid = jobs_workflow_id()
+        task = asyncio.current_task()
+        if wid is not None and task is not None:
+            _running[wid] = task
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            if wid is not None:
+                if _running.get(wid) is task:
+                    del _running[wid]
+                if _ITEM_ID.search(wid):
+                    _item_slots.discard(wid)
+
+    _same_names(body, fn)
+    jobs.register_workflow(PREFIX + fn.__name__, body)
+    return fn
+
+
+def step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
+    """Declare a step (`agents.task.<name>`). DBOS keeps its output, so it must be small
+    (IDs, counts, a short status). Called outside a workflow, or before launch, it simply
+    runs."""
+    _check_async(fn)
+    name = PREFIX + fn.__name__
+    jobs.register_step(name, fn)
+
+    async def call(*args: Any, **kwargs: Any) -> Any:
+        live = jobs.live(name)
+        if live is None or jobs_workflow_id() is None:
+            return await fn(*args, **kwargs)
+        return await live(*args, **kwargs)
+
+    _same_names(call, fn)
+    return call  # type: ignore[return-value]
+
+
+def jobs_workflow_id() -> str | None:
+    """The id of the DBOS workflow running here, if any."""
+    if not _launched():
+        return None
+    from dbos import DBOS
+
+    return DBOS.workflow_id
+
+
+def _launched() -> bool:
+    return jobs.current_app() is not None
+
+
+def app() -> Any:
+    """The app whose DBOS runs the task workflows (steps reach Zerolag through it)."""
+    found = jobs.current_app()
+    if found is None:
+        raise RuntimeError("Task agents' durable execution isn't running.")
+    return found
+
+
+def current_attempt() -> int:
+    """The attempt number (from 1) of the step that is running: above 1 only while DBOS
+    retries a step that has retries turned on. Outside a step it is 1. A step re-run after
+    a restart starts again at 1: DBOS records a step only when it ends."""
+    if not _launched():
+        return 1
+    from dbos import DBOS
+
+    status = DBOS.step_status
+    if status is None or status.current_attempt is None:
+        return 1
+    return status.current_attempt + 1
+
+
+async def sleep(seconds: float) -> None:
+    """Inside a workflow: wait `seconds`, durably (a restart carries on with the rest of the
+    wait, not a new one). Tests may set `sleeper` to shorten the wait."""
+    from dbos import DBOS
+
+    if sleeper is not None:
+        await sleeper(seconds)
+    else:
+        await DBOS.sleep_async(seconds)
+
+
+def _live(name: str) -> Any:
+    live = jobs.live(name)
+    if live is None:
+        if name not in jobs._WORKFLOWS:
+            raise LookupError(f"There is no workflow called {name}.")
+        raise RuntimeError("Task agents' durable execution isn't running.")
+    return live
+
+
+# --- the task's context ---------------------------------------------------------------------
+
+
+@dataclass
+class TaskCtx:
+    """What a task's steps work with, resolved from its row (`task_ctx`). Later parts of the
+    runtime fill `model` and `tools`."""
+
+    task_id: str
+    scope: AgentScope
+    owner_id: str
+    build_id: str | None
+    store: TaskStore
+    config: Any = None  # the build's AgentConfig (None: the task has no build)
+    model_token: str | None = field(default=None, repr=False)
+    public_url: str | None = None
+    webhook_secret: str | None = field(default=None, repr=False)
+    model: Any = None
+    tools: Any = None
+
+
+@dataclass(frozen=True)
+class CheckSecrets:
+    """A build check's task scope: what `task_ctx` reads for it (no row holds them)."""
+
+    model_token: str | None = field(default=None, repr=False)
+    webhook_secret: str | None = field(default=None, repr=False)
+
+
+def register_check(app: Any, scope: AgentScope, secrets: CheckSecrets) -> None:
+    app.state.__dict__.setdefault("native_task_checks", {})[scope.name()] = secrets
+
+
+def forget_check(app: Any, scope: AgentScope) -> None:
+    app.state.__dict__.setdefault("native_task_checks", {}).pop(scope.name(), None)
+
+
+def scope_of(task: Task) -> AgentScope:
+    return AgentScope(task.project_id, task.env, task.session)  # type: ignore[arg-type]
+
+
+def store_of(app: Any, task: Task) -> TaskStore:
+    return TaskStore(app.state.sessionmaker, scope_of(task), task.build_id)
+
+
+async def _row(app: Any, task_id: str) -> tuple[Task, str] | None:
+    """The task (any scope: task ids are unique) and its project's owner."""
+    from zerolag.builder.models import Project
+
+    async with app.state.sessionmaker() as db:
+        row = (
+            await db.execute(
+                select(NativeTask, Project.owner_id)
+                .join(Project, Project.id == NativeTask.project_id)
+                .where(NativeTask.id == task_id)
+            )
+        ).first()
+    return (row[0], row[1]) if row is not None else None
+
+
+async def task_ctx(app: Any, task_id: str) -> TaskCtx:
+    """The context of the task with this id. Raises LookupError for no such task, and the
+    router's `Unreadable` when a sealed token or secret won't open (the secret key
+    changed)."""
+    from zerolag.agents import config as agent_config
+    from zerolag.agents import router
+    from zerolag.runtime.models import AgentRuntime
+
+    found = await _row(app, task_id)
+    if found is None:
+        raise LookupError(messages.TASK_NOT_FOUND)
+    task, owner_id = found
+    scope = scope_of(task)
+    ctx = TaskCtx(task.id, scope, owner_id, task.build_id, store_of(app, task))
+    if task.build_id:
+        ctx.config = await agent_config.for_build(app, task.build_id)
+    if scope.env == "deployed":
+        async with app.state.sessionmaker() as db:
+            rt = await db.scalar(
+                select(AgentRuntime).where(AgentRuntime.project_id == scope.project_id)
+            )
+        if rt is not None:
+            if rt.agent_token_sealed:
+                ctx.model_token = router.open_sealed(app, rt.agent_token_sealed)
+            if rt.webhook_secret_sealed:
+                ctx.webhook_secret = router.open_sealed(app, rt.webhook_secret_sealed)
+            if rt.slug:
+                ctx.public_url = app.state.settings.agent_public_url(rt.slug)
+    elif scope.env == "preview":
+        session = router.preview_session(app, scope)
+        if session is not None:
+            ctx.model_token = session[0].model_token
+    else:
+        secrets = app.state.__dict__.get("native_task_checks", {}).get(scope.name())
+        if secrets is not None:
+            ctx.model_token = secrets.model_token
+            ctx.webhook_secret = secrets.webhook_secret
+    return ctx
+
+
+def item_window(task: Task) -> int:
+    """How many of a batch task's items run at once: its agent's `item_concurrency` (1-8),
+    as taken when the task was made."""
+    value = (task.plan_snapshot or {}).get("item_concurrency", DEFAULT_ITEM_CONCURRENCY)
+    return min(max(int(value), 1), 8)
+
+
+def concurrency(task: Task) -> int:
+    """How many of its agent's tasks run at once (1-10), as taken when it was made."""
+    value = (task.plan_snapshot or {}).get("concurrency", DEFAULT_CONCURRENCY)
+    return min(max(int(value), 1), 10)
+
+
+# --- starting, children, webhooks -----------------------------------------------------------
+
+
+async def _top_level[T](make: Callable[[], Coroutine[Any, Any, T]]) -> T:
+    """Run `make()` outside any workflow or step: DBOS refuses to start a workflow from inside
+    a step (the ending paths run in steps); an empty context makes it a top-level start."""
+    return await asyncio.create_task(make(), context=contextvars.Context())
+
+
+async def _start_workflow(task_id: str, name: str) -> None:
+    from dbos import DBOS, SetWorkflowID
+
+    live = _live(name)
+
+    async def go() -> None:
+        with SetWorkflowID(task_id):  # starting the same task twice starts it once
+            await DBOS.start_workflow_async(live, task_id)
+
+    await _top_level(go)
+
+
+async def start(app: Any, ctx: TaskCtx, task_id: str, workflow_name: str) -> str:
+    """Start the named workflow for the task (admission decided it may run). Its id (the task
+    id) is stored first, so the task counts as running at once; a stop before the start is
+    finished by `recover`. A task started already is never started a second time."""
+    _live(workflow_name)
+    task = await ctx.store.get(task_id)
+    if task is None:
+        raise LookupError(messages.TASK_NOT_FOUND)
+    if task.workflow_id:
+        return task.workflow_id
+    await ctx.store.set_workflow(task_id, task_id, jobs.APP_VERSION)
+    await _start_workflow(task_id, workflow_name)
+    return task_id
+
+
+async def run_children(workflow_name: str, task_id: str, count: int, window: int) -> None:
+    """Inside a workflow: run `workflow_name(task_id, i)` for each i below `count` as child
+    workflows `{task_id}:item{i}`, at most `window` of them at once (in order: item i starts
+    once item i - window has ended) and at most `agent_items_max` across all tasks; then wait
+    for them all. A child that fails or is cancelled is waited for like any other (its
+    outcome is in the task store). The ids depend on the task only, so a resumed or forked
+    parent re-attaches to the same children and starts none twice."""
+    from dbos import DBOS, SetWorkflowID
+
+    live = _live(workflow_name)
+    window = max(1, window)
+    cap = max(1, app().state.settings.agent_items_max)
+    handles: list[Any] = []
+    ids: list[str] = []
+    waited = 0
+    try:
+        for i in range(count):
+            if i >= window:
+                await _wait_child(handles[i - window], ids[i - window])
+                waited = i - window + 1
+            child = f"{task_id}:item{i}"
+            while len(_item_slots) >= cap and child not in _item_slots:
+                await asyncio.sleep(0.05)  # not journaled: the order of steps stays the same
+            _item_slots.add(child)
+            ids.append(child)
+            with SetWorkflowID(child):
+                handles.append(await DBOS.start_workflow_async(live, task_id, i))
+        for j in range(waited, count):
+            await _wait_child(handles[j], ids[j])
+    finally:
+        for child in ids:
+            _item_slots.discard(child)
+
+
+async def _wait_child(handle: Any, child: str) -> None:
+    try:
+        await handle.get_result()
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001, S110  (its outcome is in the task store)
+        pass
+    finally:
+        _item_slots.discard(child)
+
+
+async def start_webhook(app: Any, ctx: TaskCtx, task_id: str, event: str) -> None:
+    """Start the webhook delivery for a task that has just ended with status `event`, when it
+    has a webhook URL. Every path that ends a task calls this; the workflow's id
+    (`{task_id}:webhook:{event}`) makes a second call start nothing new."""
+    from dbos import DBOS, SetWorkflowID
+
+    task = await ctx.store.get(task_id)
+    if task is None or not task.webhook_url:
+        return
+    wid = f"{task_id}:webhook:{event}"
+    if await DBOS.get_workflow_status_async(wid) is not None:
+        return
+    live = _live(WEBHOOK_WORKFLOW)
+
+    async def go() -> None:
+        with SetWorkflowID(wid):
+            await DBOS.start_workflow_async(live, task_id, event)
+
+    await _top_level(go)
+
+
+async def cancel(app: Any, task_id: str) -> None:
+    """Cancel the task's workflow and its items. DBOS interrupts the step that is running, so
+    its work may be cut off mid-way, and no further step starts. Cancelling twice, a finished
+    workflow, or a task never started is fine. Callers that end the task set its status
+    first, so a stop in between never leaves `recover` a cancelled task to carry on."""
+    from dbos import DBOS
+
+    found = await _row(app, task_id)
+    if found is None or not found[0].workflow_id:
+        return
+    wid = found[0].workflow_id
+    if await DBOS.get_workflow_status_async(wid) is None:
+        return
+    await DBOS.cancel_workflow_async(wid, cancel_children=True)
+
+
+# --- restart from checkpoint ----------------------------------------------------------------
+
+
+def _restart_id(task_id: str, workflow_id: str) -> str:
+    """The id a restart of `workflow_id` forks to: `{task}@r1`, then `@r2`, ... Fixed, so a
+    restart cut short is finished (or adopted) by `recover`, never forked twice."""
+    m = _RESTART_ID.search(workflow_id)
+    return f"{task_id}@r{int(m.group(1)) + 1 if m else 1}"
+
+
+async def _first_unfinished_step(workflow_id: str) -> int:
+    """Where a fork starts, from DBOS's own record of the steps (which numbers more than our
+    steps, from 1): the first step that hasn't ended, else the one after the last."""
+    from dbos import DBOS
+
+    steps = await DBOS.list_workflow_steps_async(workflow_id)
+    for s in steps:
+        if s["output"] is None and s["error"] is None and not s.get("completed_at_epoch_ms"):
+            return s["function_id"]
+    return max((s["function_id"] for s in steps), default=0) + 1
+
+
+async def _stopped(workflow_id: str) -> None:
+    """Wait (a bounded time) for a cancelled workflow's task in this process to end, so no
+    step of it records anything after the fork reads its steps."""
+    task = _running.get(workflow_id)
+    if task is None or task.done():
+        return
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(asyncio.gather(task, return_exceptions=True)), STOP_WAIT_S
+        )
+    except TimeoutError:
+        log.warning("a cancelled task workflow didn't stop in time")
+
+
+async def _fork(store: TaskStore, task_id: str, old: str, items: list[str]) -> None:
+    """Fork the cancelled workflow `old` from its first unfinished step (adopting a fork a
+    cut-short restart made), resume its cancelled items, and store the fork on the task."""
+    from dbos import DBOS, SetWorkflowID
+
+    new = _restart_id(task_id, old)
+    if await DBOS.get_workflow_status_async(new) is None:
+        start_step = await _first_unfinished_step(old)
+        with SetWorkflowID(new):
+            await DBOS.fork_workflow_async(old, start_step, application_version=jobs.APP_VERSION)
+    for child in items:
+        await DBOS.resume_workflow_async(child)
+    await store.set_workflow(task_id, new, jobs.APP_VERSION)
+
+
+async def _unfinished_items(task_id: str, statuses: tuple[str, ...]) -> list[str]:
+    from dbos import DBOS
+
+    found = await DBOS.list_workflows_async(
+        workflow_id_prefix=f"{task_id}:item",
+        status=list(statuses),
+        load_input=False,
+        load_output=False,
+    )
+    return [w.workflow_id for w in found]
+
+
+async def restart_task(app: Any, task_id: str) -> bool:
+    """Restart a running task from its checkpoint, as an API restart would: cancel its
+    workflow (and its items), then fork it from its first unfinished step and resume the
+    items that hadn't ended. A finished step never runs again; the step cut short runs
+    again. False when the task has ended, never started, or its workflow isn't running."""
+    from dbos import DBOS
+
+    found = await _row(app, task_id)
+    if found is None:
+        return False
+    task = found[0]
+    if task.status in TERMINAL or not task.workflow_id:
+        return False
+    old = task.workflow_id
+    status = await DBOS.get_workflow_status_async(old)
+    if status is None or status.status not in WAITING:
+        return False
+    items = await _unfinished_items(task_id, WAITING)
+    await DBOS.cancel_workflow_async(old, cancel_children=True)
+    await _stopped(old)
+    for child in items:
+        await _stopped(child)
+    await _fork(store_of(app, task), task_id, old, items)
+    return True
+
+
+# --- ending from outside --------------------------------------------------------------------
+
+
+async def end_outside(app: Any, task: Task, status: str, error: str) -> bool:
+    """End a task with `status` from outside its workflow (cancelled, never started, or ended
+    in ERROR), with its final `status` event; a batch's unfinished items become `skipped`
+    and its result counts them; then its webhook. False when it had already ended. Run again
+    on a task it already ended so (a stop between the status and the event), it writes what
+    is missing."""
+    store = store_of(app, task)
+    changed = await store.set_status(task.id, status, error=error)
+    now = await store.get(task.id)
+    if now is None or now.status != status:
+        return changed
+    data = {"status": status, "error": now.error or error}
+    await store.append_event(task.id, "status", data, key="status:end")
+    if task.shape == "batch":
+        await store.end_batch_items(task.id)
+    ctx = TaskCtx(task.id, scope_of(task), "", task.build_id, store)
+    try:
+        await start_webhook(app, ctx, task.id, status)
+    except Exception:
+        log.exception("could not start a task's webhook")
+    return changed
+
+
+async def aged_out(store: TaskStore, task: Task, now: datetime) -> bool:
+    """Older than a day, with the time it spent waiting for approvals left out (like its time
+    limit): it can wait for as long as the approval lasts."""
+    created = _utc(task.created_at)
+    if now - created < EXPIRY:
+        return False
+    waited = await store.waited_s(task.id, now)
+    return now - (created + timedelta(seconds=waited)) >= EXPIRY
+
+
+# --- recovery -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RecoverReport:
+    resumed: int = 0  # this version, still running: DBOS carries on with it itself
+    interrupted: int = 0  # past a day, or of an older APP_VERSION: ended `interrupted`
+    failed: int = 0  # its workflow raised (or kept crashing, or returned early): `failed`
+    restarted: int = 0  # a restart cut short (cancelled, not forked yet): forked now
+    started: int = 0  # its workflow id was stored but the workflow never started
+    queued: int = 0  # never started: admission starts it
+    admitted: int = 0  # started by this pass's admission
+    webhooks_started: int = 0  # endings whose delivery was never started: started now
+    webhooks_cancelled: int = 0  # deliveries of an older APP_VERSION: no build resumes them
+
+
+async def _unfinished(app: Any) -> list[Task]:
+    async with app.state.sessionmaker() as db:
+        q = select(NativeTask).where(NativeTask.status.notin_(TERMINAL)).order_by(NativeTask.seq)
+        return list((await db.scalars(q)).all())
+
+
+async def recover(app: Any) -> RecoverReport:
+    """Run at startup, after `jobs.launch` (the template's startup rules). For every
+    unfinished task, whatever its agent:
+    - past a day (waits excluded): its workflow is cancelled; it ends `interrupted`;
+    - never started: admission starts it (this pass admits once at the end);
+    - its id stored but no workflow (a stop in between): started now;
+    - its workflow ended in ERROR, crashed too often, or returned without ending the task:
+      it ends `failed`;
+    - of an older APP_VERSION: its workflow is cancelled; it ends `interrupted`;
+    - cancelled while running (a restart cut short): forked from its first unfinished step;
+    - else DBOS resumes it.
+    Then ended tasks whose workflow of an older version still waits are cancelled, ended
+    batches' unfinished items become `skipped`, older webhook deliveries are cancelled and
+    endings whose delivery never started (within the retry window) get one."""
+    from zerolag.agents.task import admission  # it starts tasks through this module
+
+    now = _now()
+    counts = dict.fromkeys(RecoverReport.__dataclass_fields__, 0)
+    for task in await _unfinished(app):
+        try:
+            await _recover_one(app, task, now, counts)
+        except Exception:
+            log.exception("could not recover a task")
+    await _settle_ended(app)
+    counts["webhooks_cancelled"] = await _cancel_old_webhooks()
+    counts["webhooks_started"] = await _sweep_webhooks(app, now)
+    counts["admitted"] = await admission.admit(app)
+    return RecoverReport(**counts)
+
+
+async def _recover_one(app: Any, task: Task, now: datetime, counts: dict[str, int]) -> None:
+    from dbos import DBOS
+
+    store = store_of(app, task)
+    wid = task.workflow_id
+    status = await DBOS.get_workflow_status_async(wid) if wid else None
+    if await aged_out(store, task, now):
+        if wid and status is not None and status.status in WAITING:
+            await DBOS.cancel_workflow_async(wid, cancel_children=True)
+        if await end_outside(app, task, "interrupted", messages.EXPIRED):
+            counts["interrupted"] += 1
+        return
+    if not wid:
+        counts["queued"] += 1
+        return
+    if status is None:
+        await _start_workflow(wid, SHAPE_WORKFLOWS[task.shape])
+        counts["started"] += 1
+        return
+    if status.status in BROKEN or status.status == "SUCCESS":
+        if await end_outside(app, task, "failed", messages.UNEXPECTED):
+            counts["failed"] += 1
+        return
+    if (status.app_version or "") != jobs.APP_VERSION:
+        if status.status in WAITING:
+            await DBOS.cancel_workflow_async(wid, cancel_children=True)
+        if await end_outside(app, task, "interrupted", messages.INTERRUPTED_UPDATE):
+            counts["interrupted"] += 1
+        return
+    if status.status == "CANCELLED":
+        items = await _unfinished_items(task.id, ("CANCELLED",))
+        await _fork(store, task.id, wid, items)
+        counts["restarted"] += 1
+        return
+    counts["resumed"] += int(status.status in WAITING)
+
+
+def _task_workflow_names() -> list[str]:
+    return [n for n in jobs._WORKFLOWS if n.startswith(PREFIX) and n != WEBHOOK_WORKFLOW]
+
+
+def _base_id(workflow_id: str) -> str:
+    return workflow_id.partition("@")[0].partition(":")[0]
+
+
+async def _settle_ended(app: Any) -> None:
+    """Ended tasks whose workflow of an older version still waits: cancel it (with its
+    items), since no build resumes it. Then ended batches with unfinished items whose
+    workflow won't settle them (it isn't waiting on this version): their items become
+    `skipped` and the result counts them."""
+    from dbos import DBOS
+
+    names = _task_workflow_names()
+    if names:
+        for old in await DBOS.list_workflows_async(
+            name=names, status=list(WAITING), load_input=False, load_output=False
+        ):
+            if (old.app_version or "") == jobs.APP_VERSION:
+                continue
+            found = await _row(app, _base_id(old.workflow_id))
+            if found is None or found[0].status in TERMINAL:
+                await DBOS.cancel_workflow_async(old.workflow_id, cancel_children=True)
+    open_items = select(TaskItem.task_pk).where(TaskItem.status.notin_(ITEM_DONE))
+    async with app.state.sessionmaker() as db:
+        q = select(NativeTask).where(
+            NativeTask.status.in_(TERMINAL),
+            NativeTask.shape == "batch",
+            NativeTask.seq.in_(open_items),
+        )
+        ended = list((await db.scalars(q)).all())
+    for task in ended:
+        status = (
+            await DBOS.get_workflow_status_async(task.workflow_id) if task.workflow_id else None
+        )
+        if (
+            status is not None
+            and status.status in WAITING
+            and (status.app_version or "") == jobs.APP_VERSION
+        ):
+            continue  # DBOS resumes it here, and its own ending settles the items
+        await store_of(app, task).end_batch_items(task.id)
+
+
+async def _cancel_old_webhooks() -> int:
+    """Webhook deliveries of an older APP_VERSION still waiting: their steps may not replay
+    on this one, so they are cancelled (no forking)."""
+    from dbos import DBOS
+
+    if WEBHOOK_WORKFLOW not in jobs._WORKFLOWS:
+        return 0
+    cancelled = 0
+    for old in await DBOS.list_workflows_async(
+        name=WEBHOOK_WORKFLOW, status=list(WAITING), load_input=False, load_output=False
+    ):
+        if (old.app_version or "") != jobs.APP_VERSION:
+            await DBOS.cancel_workflow_async(old.workflow_id)
+            cancelled += 1
+    return cancelled
+
+
+async def _sweep_webhooks(app: Any, now: datetime) -> int:
+    """Tasks that ended inside the retry window with a webhook URL and no delivery attempt:
+    the API stopped between the ending and starting the delivery. Start it (a no-op when one
+    exists). Older endings are never sent."""
+    from dbos import DBOS
+
+    since = now - timedelta(seconds=sum(WEBHOOK_BACKOFF_S))
+    async with app.state.sessionmaker() as db:
+        q = (
+            select(NativeTask)
+            .where(
+                NativeTask.status.in_(TERMINAL),
+                NativeTask.webhook_url.is_not(None),
+                NativeTask.finished_at >= since,
+                NativeTask.seq.notin_(select(NativeWebhookDelivery.task_pk)),
+            )
+            .order_by(NativeTask.seq)
+        )
+        ended = list((await db.scalars(q)).all())
+    started = 0
+    for task in ended:
+        if await DBOS.get_workflow_status_async(f"{task.id}:webhook:{task.status}") is not None:
+            continue
+        ctx = TaskCtx(task.id, scope_of(task), "", task.build_id, store_of(app, task))
+        try:
+            await start_webhook(app, ctx, task.id, task.status)
+            started += 1
+        except Exception:
+            log.exception("could not start a task's webhook")
+    return started

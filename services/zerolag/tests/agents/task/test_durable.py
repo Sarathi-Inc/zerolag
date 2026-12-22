@@ -1,0 +1,323 @@
+"""Task workflows on Zerolag's DBOS: a port of `templates/task/tests/test_durable.py` where it
+isn't container-specific. Restarts are DBOS shut down and launched again in-process; the
+template's forks onto a newer build are gone (an older `APP_VERSION` ends `interrupted`)."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from dbos import DBOS
+
+from agents.task.conftest import (
+    cancel_everything,
+    finished,
+    make_project,
+    new_task,
+    steps_of,
+    store_for,
+    wait_for,
+)
+from agents.task.durable_support import PROBE
+from zerolag.agents.task import durable, messages
+from zerolag.assistant import runtime as jobs
+
+NOOP = "agents.task.noop_task"
+BATCH = "agents.task.batch_task"
+HOOK = "https://hooks.example.com/hook"
+
+
+def _events_ok(steps: list[int], n: int = 5) -> None:
+    """Every step once, except at most one repeat of the step that was cut short."""
+    assert sorted(set(steps)) == list(range(n)), steps
+    repeats = [s for s in set(steps) if steps.count(s) > 1]
+    assert len(steps) - n <= 1 and len(repeats) <= 1, steps
+    assert steps.count(0) == steps.count(1) == 1, steps  # finished steps not run again
+
+
+async def _store(app):
+    project_id, _ = await make_project(app)
+    return store_for(app, project_id)
+
+
+async def _start(app, store, task_id: str, name: str = NOOP) -> str:
+    return await durable.start(app, await durable.task_ctx(app, task_id), task_id, name)
+
+
+async def _status(wid: str) -> str | None:
+    s = await DBOS.get_workflow_status_async(wid)
+    return s.status if s else None
+
+
+# ---- registration
+
+
+def test_names_are_prefixed_and_registered_with_the_runtime():
+    assert NOOP in jobs._WORKFLOWS and "agents.task.noop_step" in jobs._EXTRA_STEPS
+
+
+def test_a_duplicate_name_from_another_function_is_refused():
+    async def noop_task(task_id):
+        return task_id
+
+    noop_task.__module__ = "somewhere_else"
+    with pytest.raises(ValueError, match="noop_task"):
+        durable.workflow(noop_task)
+
+    async def noop_step(task_id, i):
+        return i
+
+    noop_step.__module__ = "somewhere_else"
+    with pytest.raises(ValueError, match="noop_step"):
+        durable.step(noop_step)
+
+
+def test_current_attempt_outside_a_step_is_one():
+    assert durable.current_attempt() == 1
+
+
+async def test_a_step_outside_a_workflow_just_runs(running):
+    from agents.task.durable_support import double
+
+    assert await double(4) == 8  # DBOS is running, but this isn't inside a workflow
+    await jobs.shutdown()
+    assert await double(5) == 10  # not launched at all
+
+
+# ---- running
+
+
+async def test_a_task_runs_on_zerolags_dbos(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 3, "delay": 0})
+    wid = await _start(app, store, task.id)
+    assert wid == task.id
+    done = await finished(store, task.id)
+    assert done.status == "succeeded"
+    assert done.workflow_id == wid and done.app_version == jobs.APP_VERSION
+    events = await store.events_after(task.id, 0)
+    assert [e.data for e in events] == [{"step": i, "attempt": 1} for i in range(3)]
+    assert await _start(app, store, task.id) == wid  # started already: never a second run
+
+
+async def test_task_ctx_resolves_the_task(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, None)
+    ctx = await durable.task_ctx(app, task.id)
+    assert ctx.scope == store.scope and ctx.task_id == task.id
+    assert ctx.build_id is None and ctx.config is None and ctx.model_token is None
+    assert (await ctx.store.get(task.id)).id == task.id
+    with pytest.raises(LookupError):
+        await durable.task_ctx(app, "task_missing")
+
+
+async def test_task_resumes_after_relaunch(running):
+    """Review Focus 1: DBOS stops mid-step and starts again in the same process; the task
+    carries on from its first unfinished step and no finished step runs again."""
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 5, "delay": 0.3})
+    wid = await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 3))  # step 2 is running
+    await jobs.shutdown()
+    assert (await store.get(task.id)).status == "running"
+    await jobs.launch(app)
+    report = await durable.recover(app)
+    assert report.resumed == 1
+    done = await finished(store, task.id)
+    assert done.status == "succeeded" and done.workflow_id == wid
+    _events_ok(await steps_of(store, task.id))
+    seqs = [e.seq for e in await store.events_after(task.id, 0)]
+    assert seqs == list(range(1, len(seqs) + 1))  # gapless
+
+
+async def _at_least(store, task_id, n):
+    return len(await steps_of(store, task_id)) >= n
+
+
+async def test_restart_task_forks_from_first_unfinished_step(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 5, "delay": 0.3})
+    old = await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 3))  # step 2 is running
+    assert await durable.restart_task(app, task.id) is True
+    assert await _status(old) == "CANCELLED"
+    done = await finished(store, task.id)
+    assert done.status == "succeeded"
+    assert done.workflow_id == f"{task.id}@r1" and done.app_version == jobs.APP_VERSION
+    _events_ok(await steps_of(store, task.id))
+    assert await durable.restart_task(app, task.id) is False  # it has ended
+
+
+async def test_restart_task_twice_and_a_cut_short_restart_is_finished_by_recover(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 6, "delay": 0.3})
+    await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 3))
+    assert await durable.restart_task(app, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 5))
+    # a restart that stopped after cancelling, before forking
+    await DBOS.cancel_workflow_async(f"{task.id}@r1")
+    report = await durable.recover(app)
+    assert report.restarted == 1
+    done = await finished(store, task.id)
+    assert done.status == "succeeded" and done.workflow_id == f"{task.id}@r2"
+    steps = await steps_of(store, task.id)
+    assert sorted(set(steps)) == list(range(6)) and len(steps) <= 6 + 2, steps
+    assert steps.count(0) == steps.count(1) == 1, steps  # each restart re-ran one at most
+
+
+async def test_restart_a_batch_reattaches_to_its_items(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"window": 2, "delay": 0.3}, items=list(range(5)))
+    await _start(app, store, task.id, BATCH)
+
+    async def two_done():
+        return (await store.item_counts(task.id)).get("succeeded", 0) >= 2
+
+    await wait_for(two_done)
+    assert await durable.restart_task(app, task.id)
+    done = await finished(store, task.id)
+    assert done.status == "succeeded"
+    assert (await store.item_counts(task.id)) == {"succeeded": 5}
+    # a finished item never ran again; one cut short ran again at most once
+    assert all(n <= 2 for n in PROBE.item_runs.values()), PROBE.item_runs
+    assert sum(PROBE.item_runs.values()) <= 5 + 2
+
+
+async def test_cancel_is_idempotent(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 20, "delay": 0.1})
+    wid = await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 1))
+    await durable.cancel(app, task.id)
+    await durable.cancel(app, task.id)
+    await wait_for(lambda: _is(wid, "CANCELLED"))
+    await durable.cancel(app, (await new_task(store, None)).id)  # never started
+
+
+async def _is(wid, status):
+    return await _status(wid) == status
+
+
+async def test_expired_task_interrupted_on_recover(running, monkeypatch):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 50, "delay": 0.1})
+    wid = await _start(app, store, task.id)
+    queued = await new_task(store, None)  # never started: expires too
+    later = datetime.now(UTC) + timedelta(hours=25)
+    monkeypatch.setattr(durable, "_now", lambda: later)
+    report = await durable.recover(app)
+    assert report.interrupted == 2
+    for t in (task, queued):
+        got = await store.get(t.id)
+        assert got.status == "interrupted" and got.error == messages.EXPIRED
+        events = await store.events_after(t.id, 0)
+        assert (events[-1].key, events[-1].data) == (
+            "status:end",
+            {"status": "interrupted", "error": messages.EXPIRED},
+        )
+    await wait_for(lambda: _is(wid, "CANCELLED"))
+
+
+async def test_errored_workflow_ends_failed(running, monkeypatch):
+    app = running
+    monkeypatch.setattr(durable, "WEBHOOK_WORKFLOW", "agents.task.fake_webhook")
+    store = await _store(app)
+    task = await new_task(store, {"steps": 3, "fail_at": 1}, webhook_url=HOOK)
+    wid = await _start(app, store, task.id)
+    await wait_for(lambda: _is(wid, "ERROR"))
+    assert (await store.get(task.id)).status == "running"
+    report = await durable.recover(app)
+    assert report.failed == 1
+    done = await store.get(task.id)
+    assert done.status == "failed" and done.error == messages.UNEXPECTED
+    events = await store.events_after(task.id, 0)
+    assert (events[-1].key, events[-1].data["status"]) == ("status:end", "failed")
+    await wait_for(lambda: store.deliveries(task.id))  # its webhook was started
+    assert (await durable.recover(app)).failed == 0  # ended once
+
+
+async def test_old_app_version_ends_interrupted(running, monkeypatch):
+    app = running
+    await jobs.shutdown()
+    monkeypatch.setattr(jobs, "APP_VERSION", "zerolag-jobs-0")
+    await jobs.launch(app)
+    store = await _store(app)
+    task = await new_task(store, {"steps": 5, "delay": 0.3})
+    wid = await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 1))
+    await jobs.shutdown()
+    monkeypatch.undo()
+    await jobs.launch(app)
+    report = await durable.recover(app)
+    assert report.interrupted == 1
+    got = await store.get(task.id)
+    assert got.status == "interrupted" and got.error == messages.INTERRUPTED_UPDATE
+    assert await _status(wid) == "CANCELLED"  # no build resumes it
+    await asyncio.sleep(0.5)
+    assert len(await steps_of(store, task.id)) <= 2  # nothing ran after the update
+
+
+async def test_webhook_sweep_starts_missing_delivery(running, monkeypatch):
+    app = running
+    monkeypatch.setattr(durable, "WEBHOOK_WORKFLOW", "agents.task.fake_webhook")
+    store = await _store(app)
+    lost = await new_task(store, None, webhook_url=HOOK)
+    await store.set_status(lost.id, "succeeded")
+    plain = await new_task(store, None)
+    await store.set_status(plain.id, "succeeded")
+    # 40 hours later the ending is outside the retry window: never sent
+    late = datetime.now(UTC) + timedelta(hours=40)
+    monkeypatch.setattr(durable, "_now", lambda: late)
+    assert (await durable.recover(app)).webhooks_started == 0
+    monkeypatch.setattr(durable, "_now", lambda: datetime.now(UTC))
+    report = await durable.recover(app)
+    assert report.webhooks_started == 1
+    await wait_for(lambda: store.deliveries(lost.id))
+    assert PROBE.webhooks == [(lost.id, "succeeded")]
+    assert await store.deliveries(plain.id) == []
+    assert (await durable.recover(app)).webhooks_started == 0  # it has a row now
+
+
+async def test_start_webhook_from_inside_a_step_starts_once(running, monkeypatch):
+    app = running
+    monkeypatch.setattr(durable, "WEBHOOK_WORKFLOW", "agents.task.fake_webhook")
+    store = await _store(app)
+    task = await new_task(store, None, webhook_url=HOOK)
+    await store.set_status(task.id, "failed")
+    ctx = await durable.task_ctx(app, task.id)
+    await durable.start_webhook(app, ctx, task.id, "failed")
+    await durable.start_webhook(app, ctx, task.id, "failed")
+    await wait_for(lambda: store.deliveries(task.id))
+    await asyncio.sleep(0.2)
+    assert PROBE.webhooks == [(task.id, "failed")]
+    assert await _status(f"{task.id}:webhook:failed") == "SUCCESS"
+
+
+async def test_recover_starts_a_task_whose_workflow_never_started(running, monkeypatch):
+    """The workflow id is stored before the workflow starts: a stop in between leaves a
+    task that counts as running with no workflow; recover starts it."""
+    app = running
+    monkeypatch.setitem(durable.SHAPE_WORKFLOWS, "research", NOOP)
+    store = await _store(app)
+    task = await new_task(store, {"steps": 2, "delay": 0})
+    await store.set_workflow(task.id, task.id, jobs.APP_VERSION)
+    report = await durable.recover(app)
+    assert report.started == 1
+    assert (await finished(store, task.id)).status == "succeeded"
+
+
+async def test_cleanup_helper_leaves_nothing_pending(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 50, "delay": 0.1})
+    await _start(app, store, task.id)
+    await cancel_everything()
+    await wait_for(lambda: _is(task.id, "CANCELLED"))

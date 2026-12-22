@@ -15,6 +15,8 @@ from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
 from zerolag.agents import router as native_router
 from zerolag.agents.target import NativeAwareTarget
+from zerolag.agents.task import admission as task_admission
+from zerolag.agents.task import durable as task_durable
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
 from zerolag.autonomy import pools
@@ -135,6 +137,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         log.exception("could not seed invites")
     await _start_jobs(app)  # the Assistant's durable jobs: unfinished ones resume
+    admitting = await _start_task_agents(app)  # task agents' tasks, on the same DBOS
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
@@ -153,6 +156,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         sweeper.cancel()
         if warm is not None:
             warm.cancel()
+        if admitting is not None:
+            admitting.cancel()
         try:
             await jobs.shutdown()  # unfinished jobs stay pending and resume on the next start
         except Exception:
@@ -212,6 +217,19 @@ async def _start_jobs(app: FastAPI) -> None:
         await jobs.launch(app, ticks=True)  # with AI employees' routines, every minute
     except Exception:
         log.exception("could not start the Assistant's job runtime")
+
+
+async def _start_task_agents(app: FastAPI) -> asyncio.Task | None:
+    """Task agents run on the jobs' DBOS: the startup recovery pass, then admission every
+    2 s (queued tasks start as slots free). Nothing while DBOS isn't running here."""
+    if not jobs.running(app):
+        return None
+    try:
+        report = await task_durable.recover(app)
+        log.info("task agents recovered: %s", report)
+    except Exception:
+        log.exception("could not recover task agents' tasks")
+    return asyncio.create_task(task_admission.run_admission(app))
 
 
 async def _close_owned(app: FastAPI) -> None:
