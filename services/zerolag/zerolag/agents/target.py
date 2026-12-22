@@ -7,7 +7,7 @@ session or registered check, else `missing`; `url` is the router's address for i
 holds the agent's key and model token (`AGENT_API_KEY`, `MODEL_API_KEY`) read from the sealed
 values or the Try session, as a container's environment would, so activity and a redeploy's
 key reuse read them unchanged (a sealed value that won't open is left out); stopping and
-removing are no-ops: there is no container.
+removing are no-ops and `read_file` finds nothing: there is no container.
 """
 
 from typing import Any
@@ -105,6 +105,11 @@ class NativeAwareTarget:
             session, key = found
             return {"AGENT_API_KEY": key, "MODEL_API_KEY": session.model_token}
         return {} if name in app.state.native_checks else None
+
+    async def read_file(self, name: str, path: str) -> bytes | None:
+        if is_native(name):
+            return None  # no container, no files: its data is in Postgres
+        return await self.inner.read_file(name, path)
 
     async def remove_image(self, tag: str) -> None:
         if not is_native(tag):

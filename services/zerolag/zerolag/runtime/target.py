@@ -11,6 +11,8 @@ import io
 import itertools
 import os
 import re
+import tarfile
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,6 +74,10 @@ VOLUME_OTHER_AGENT_MESSAGE = (
 )
 
 Volumes = Mapping[str, str]  # volume name -> absolute path in the container
+
+# `read_file` reads at most this much of one file (a container agent's run history).
+READ_FILE_MAX_BYTES = 512 * 1024 * 1024
+FILE_TOO_LARGE_MESSAGE = "That file in the agent's container is too large to read."
 
 
 class RuntimeUnavailable(Exception):
@@ -219,6 +225,11 @@ class DeployTarget(Protocol):
         A redeploy reads the agent's keys back from it, since Zerolag keeps only hashes."""
         ...
 
+    async def read_file(self, name: str, path: str) -> bytes | None:
+        """One file from a managed container, running or stopped (its volumes included).
+        None when the container or the file doesn't exist; `RunFailed` past 512 MB."""
+        ...
+
     async def remove_image(self, tag: str) -> None:
         """Delete one of Zerolag's agent images (`zerolag-agent/<ref>:<build id>`, labelled
         as Zerolag's). Missing is fine; any other tag raises ValueError and nothing is
@@ -262,6 +273,9 @@ class Unavailable:
         raise RuntimeUnavailable
 
     async def env(self, name: str) -> dict[str, str] | None:
+        raise RuntimeUnavailable
+
+    async def read_file(self, name: str, path: str) -> bytes | None:
         raise RuntimeUnavailable
 
     async def remove_image(self, tag: str) -> None:
@@ -433,6 +447,32 @@ class LocalDocker:
         pairs = ((c.attrs.get("Config") or {}).get("Env")) or []
         return dict(p.split("=", 1) for p in pairs if "=" in p)
 
+    def _read_file(self, client: Any, name: str, path: str) -> bytes | None:
+        c = self._get(client, name)
+        if c is None:
+            return None
+        try:
+            stream, _stat = c.get_archive(path)
+        except docker.errors.NotFound:
+            return None
+        # The daemon answers with a tar of the one file: spooled to disk past 8 MB, capped.
+        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as buf:
+            total = 0
+            for chunk in stream:
+                total += len(chunk)
+                if total > READ_FILE_MAX_BYTES + 1024 * 1024:  # the tar headers' slack
+                    raise RunFailed(FILE_TOO_LARGE_MESSAGE)
+                buf.write(chunk)
+            buf.seek(0)
+            with tarfile.open(fileobj=buf, mode="r:") as tar:
+                member = next((m for m in tar if m.isfile()), None)
+                if member is None:
+                    return None
+                if member.size > READ_FILE_MAX_BYTES:
+                    raise RunFailed(FILE_TOO_LARGE_MESSAGE)
+                f = tar.extractfile(member)
+                return f.read() if f is not None else None
+
     @staticmethod
     def _remove_volume(client: Any, name: str) -> None:
         _check_preview_volume(name)
@@ -497,6 +537,9 @@ class LocalDocker:
     async def env(self, name: str) -> dict[str, str] | None:
         return await self._call(self._env, name)
 
+    async def read_file(self, name: str, path: str) -> bytes | None:
+        return await self._call(self._read_file, name, path)
+
     async def remove_image(self, tag: str) -> None:
         _check_agent_image(tag)  # before touching the daemon
         await self._call(self._remove_image, tag)
@@ -549,6 +592,8 @@ class FakeTarget:
     containers: dict[str, FakeContainer] = field(default_factory=dict)
     volumes: dict[str, dict[str, str]] = field(default_factory=dict)  # name -> labels; kept
     volumes_removed: list[str] = field(default_factory=list)
+    # container name -> {absolute path: content}: what `read_file` finds in it
+    files: dict[str, dict[str, bytes]] = field(default_factory=dict)
     _ids: Any = field(default_factory=lambda: itertools.count(1))
 
     async def build(self, tag: str, files: dict[str, str]) -> str:
@@ -609,6 +654,11 @@ class FakeTarget:
     async def env(self, name: str) -> dict[str, str] | None:
         c = self.containers.get(name)
         return dict(c.env) if c else None
+
+    async def read_file(self, name: str, path: str) -> bytes | None:
+        if name not in self.containers:
+            return None
+        return self.files.get(name, {}).get(path)
 
     async def remove_image(self, tag: str) -> None:
         _check_agent_image(tag)

@@ -102,15 +102,17 @@ async def test_a_use_token_calls_its_agent_and_the_agent_sees_only_its_own_key(
         result = await mcp.call_tool("send_message", {"message": "I want my money back"})
     assert not result.is_error
 
-    # What the container is sent: its own key, never the token.
+    # What the agent is sent (inside Zerolag, through the native router): its own key,
+    # never the token.
     container = Agent()
-    await proxy.shutdown(app)
-    app.state.proxy_http = proxy.make_client(httpx.MockTransport(container.handle))
+    real = app.state.native_http
+    app.state.native_http = proxy.make_client(httpx.MockTransport(container.handle))
     try:
         async with public_client(app) as pub:
             r = await _run(pub, plaintext)
     finally:
-        await proxy.shutdown(app)
+        await app.state.native_http.aclose()
+        app.state.native_http = real
     assert r.status_code == 200
     [sent] = container.seen
     assert sent.headers["authorization"] == f"Bearer {key}"
@@ -178,12 +180,30 @@ async def test_a_use_token_is_refused_on_every_build_and_deploy_call(app, upstre
     await c.aclose()
 
 
-async def test_a_deployment_from_before_sealed_keys_asks_for_a_redeploy(app, upstream_mock, agents):
+async def test_a_deployment_from_before_sealed_keys_asks_for_a_redeploy(
+    app, upstream_mock, agents, fake_target
+):
+    """Keys were sealed only from outside-access plan 3 on, so such a deployment is a
+    container: its key lives in the container's environment and its record holds only the
+    hash. The redeploy (which moves it inside Zerolag) keeps the key and seals it."""
+    from agents.test_legacy import DB_PATH, runs_db
+
     c, owner, pid, out = await deployed(app, upstream_mock)
     _t, plaintext = await _token(app, owner, [pid])
+    rt = await _runtime(app, pid)
+    name = "zl-deployed-refund-helper"
+    env = {
+        "AGENT_API_KEY": out["apiKey"],
+        "MODEL_API_KEY": unseal(rt.agent_token_sealed, app.state.settings),
+    }
+    labels = {"zerolag.owner": owner, "zerolag.project": pid}
+    await fake_target.run(name, "zerolag-agent/refund-helper:x", env, labels, "deployed")
+    fake_target.files[name] = {DB_PATH: runs_db()}
     async with app.state.sessionmaker() as s:
         await s.execute(
-            update(AgentRuntime).where(AgentRuntime.project_id == pid).values(agent_key_sealed=None)
+            update(AgentRuntime)
+            .where(AgentRuntime.project_id == pid)
+            .values(agent_key_sealed=None, agent_token_sealed=None, deployed_container=name)
         )
         await s.commit()
     async with public_client(app) as pub:
@@ -235,17 +255,17 @@ async def test_a_rotated_key_and_a_redeploy_after_undeploy_keep_tokens_working(
 async def test_a_failed_redeploy_keeps_the_running_key_sealed(
     app, upstream_mock, agents, fake_target, monkeypatch
 ):
-    """A rotation whose new container never starts leaves the old one serving, with its own
-    key: the sealed key goes back to it as the hash does."""
-    from zerolag.runtime import agents as runtime_agents
+    """A rotation that fails before it goes live leaves the agent serving, with its own key:
+    the sealed key goes back to it as the hash does."""
+    from zerolag.runtime import deploy
 
     c, owner, pid, out = await deployed(app, upstream_mock)
     _t, plaintext = await _token(app, owner, [pid])
 
     async def fail(*_a, **_k):
-        raise RuntimeError("no image today")
+        raise RuntimeError("no token today")
 
-    monkeypatch.setattr(runtime_agents, "ensure_image", fail)
+    monkeypatch.setattr(deploy, "_agent_token", fail)
     r, shown = await deploy_now(app, c, pid, {"rotateKey": True})
     assert r.status_code == 200
     assert shown["status"] == "running"
@@ -385,16 +405,29 @@ async def test_a_use_token_hands_an_employee_tasks_over_a2a(client, running_app)
 
 
 async def test_without_a_secret_key_agents_deploy_and_tokens_are_refused(
-    app, upstream_mock, agents
+    app, upstream_mock, agents, fake_target
 ):
+    """Without a secret key a chat agent can't deploy (its key and token are kept sealed); a
+    task agent still deploys, and tokens can't call it."""
     from pydantic import SecretStr
+    from test_runtime_deploy import login
+    from test_runtime_preview import StubTaskAgent, _ready_task_project
 
     app.state.settings = app.state.settings.model_copy(update={"zerolag_secret_key": SecretStr("")})
-    c, owner, pid, out = await deployed(app, upstream_mock)
+    c, owner = await login(app)
+    chat, _ = await ready_project(app, owner)
+    r = await c.post(f"/api/projects/{chat}/deploy", json={})
+    assert r.status_code == 503
+    assert r.json() == {"detail": "Agents need ZEROLAG_SECRET_KEY set."}
+
+    fake_target.app_factory = lambda env: StubTaskAgent()
+    pid, _ = await _ready_task_project(app, owner)
+    r, shown = await deploy_now(app, c, pid)
+    assert r.status_code == 200 and shown["status"] == "running", shown
     assert (await _runtime(app, pid)).agent_key_sealed is None
     _t, plaintext = await _token(app, owner, [pid])
     async with public_client(app) as pub:
-        assert (await _run(pub, out["apiKey"])).status_code == 200
+        assert (await _run(pub, r.json()["apiKey"])).status_code == 200
         r = await _run(pub, plaintext)
         assert r.status_code == 503 and r.json() == NO_SECRET_KEY
     await c.aclose()
