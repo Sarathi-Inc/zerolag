@@ -171,3 +171,29 @@ async def test_run_records_build_and_runtime_version(app) -> None:
         error="e", conversation_id=None, user_id=None, latency_ms=1,
     )  # fmt: skip
     assert failed.status == "failed"
+
+
+async def test_record_logs_whether_the_reply_was_truncated(app, caplog) -> None:
+    import json
+    import logging
+
+    store = Store(app.state.sessionmaker, AgentScope(await _project(app), "deployed"), "b1")
+    with caplog.at_level(logging.INFO, logger="zerolag.agents.runs"):
+        cut = await store.record(
+            model="m",
+            input="i",
+            output="o",
+            input_tokens=1,
+            output_tokens=2,
+            error=None,
+            conversation_id=None,
+            user_id=None,
+            latency_ms=5,
+            truncated=True,
+        )
+        (plain,) = await _add(store, 1)
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "zerolag.agents.runs"]
+    assert [(line["run.id"], line["run.truncated"]) for line in lines] == [
+        (cut.id, True),
+        (plain.id, False),
+    ]

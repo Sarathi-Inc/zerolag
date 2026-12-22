@@ -177,7 +177,10 @@ class Store:
         latency_ms: int,
         run_id: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
+        truncated: bool = False,
     ) -> NativeRun:
+        """Store one run and log its line; `truncated` (the reply hit the token limit) is
+        only logged."""
         run = NativeRun(
             **self.scope_values(),
             id=run_id or new_run_id(),
@@ -199,7 +202,7 @@ class Store:
         async with self.sessions() as s:
             s.add(run)
             await s.commit()
-        log.info(log_line(run))
+        log.info(log_line(run, truncated))
         return run
 
     def scope_values(self) -> dict[str, str]:
