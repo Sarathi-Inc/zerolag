@@ -72,6 +72,10 @@ class SkillVersion(Base):
     license: Mapped[str | None] = mapped_column(String, default=None)
     author: Mapped[str] = mapped_column(String)
     token_id: Mapped[str | None] = mapped_column(String, default=None)
+    # A colleague with an edit share who saved this version (null: the skill's owner).
+    editor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

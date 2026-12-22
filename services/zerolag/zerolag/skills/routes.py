@@ -1,13 +1,16 @@
-"""The Studio's skills API: the owner's library, Zerolag's starter skills, upload and import.
+"""The Studio's skills API: the person's library, Zerolag's starter skills, upload and import.
 
-Everything is scoped to the signed-in owner; a skill of someone else's is a 404. Zerolag's own
-skills can be copied and switched for Delegate, never changed. Writes are committed before the
-response is sent."""
+A person's library is their own skills, Zerolag's, and those colleagues share with them now
+(labelled with the owner's email; `?owner=<id>` picks a shared skill whose name clashes). A
+skill of anyone else's is a 404, also one an agent they use pins. A shared skill can be read,
+copied and switched for their Delegate; an edit share also changes it. Deleting and sharing
+stay the owner's. Zerolag's own skills can be copied and switched for Delegate, never
+changed. Writes are committed before the response is sent."""
 
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -24,6 +27,7 @@ from zerolag.skills.format import ParsedSkill, SkillError
 from zerolag.skills.manage import (
     NO_FILE,
     NO_SKILL,
+    OWNER_ONLY,
     STARTER_LOCKED,
     TOO_LARGE_UPLOAD,
     UPLOAD_LIMIT,
@@ -37,6 +41,8 @@ NOT_IMPORTED = "This skill wasn't imported from a link, so there's nothing to ch
 router = APIRouter(prefix="/api/skills", tags=["skills"], dependencies=[Depends(session_only)])
 Json = Depends(require_json)
 Owner = Annotated[User, Depends(current_user)]
+# A shared skill's owner, when the person's library has more than one of that name.
+SkillOwner = Annotated[str | None, Query(alias="owner", max_length=64)]
 
 
 class UrlIn(BaseModel):
@@ -63,22 +69,44 @@ def _refuse(exc: SkillError, status: int = 422) -> HTTPException:
     return HTTPException(status_code=status, detail=str(exc))
 
 
-async def _own_or_starter(db: Db, owner: User, name: str) -> Skill:
-    skill = await library.get(db, owner.id, name)
-    if skill is None:
+async def _found(db: Db, owner: User, name: str, skill_owner: str | None = None) -> library.Entry:
+    """The skill in the person's library (their own, Zerolag's, or shared with them now)."""
+    entry = await library.find(db, owner.id, name, skill_owner)
+    if entry is None:
         raise HTTPException(404, NO_SKILL)
-    return skill
+    return entry
+
+
+async def _own_or_starter(db: Db, owner: User, name: str, skill_owner: str | None = None) -> Skill:
+    return (await _found(db, owner, name, skill_owner)).skill
+
+
+async def _editable(db: Db, owner: User, name: str, skill_owner: str | None = None) -> Skill:
+    try:
+        return await manage.editable(db, owner.id, name, skill_owner)
+    except manage.SkillMissing as exc:
+        raise _refuse(exc, 404) from None
+    except manage.SkillLocked as exc:
+        raise _refuse(exc, 403) from None
 
 
 async def _own(db: Db, owner: User, name: str) -> Skill:
-    skill = await _own_or_starter(db, owner, name)
-    if skill.owner_id is None:
+    """The person's own skill: deleting it is theirs alone."""
+    entry = await _found(db, owner, name)
+    if entry.level == "zerolag":
         raise HTTPException(403, STARTER_LOCKED)
-    return skill
+    if entry.level != "owner":
+        raise HTTPException(403, OWNER_ONLY)
+    return entry.skill
 
 
-async def _used_by(db: Db, owner_id: str) -> dict[str, list[dict[str, Any]]]:
-    """Each skill name -> the owner's agents whose latest plan pins it."""
+def _key(skill: Skill, person_id: str) -> tuple[str | None, str]:
+    """How the person's pins name the skill: (a colleague's id or None, name)."""
+    return (skill.owner_id if skill.owner_id not in (None, person_id) else None, skill.name)
+
+
+async def _used_by(db: Db, owner_id: str) -> dict[tuple[str | None, str], list[dict[str, Any]]]:
+    """Each pinned skill (see `_key`) -> the owner's agents whose latest plan pins it."""
     latest = (
         select(PrdVersion.project_id, func.max(PrdVersion.version).label("v"))
         .where(PrdVersion.owner_id == owner_id)
@@ -94,11 +122,11 @@ async def _used_by(db: Db, owner_id: str) -> dict[str, list[dict[str, Any]]]:
         )
         .order_by(Project.title)
     )
-    out: dict[str, list[dict[str, Any]]] = {}
+    out: dict[tuple[str | None, str], list[dict[str, Any]]] = {}
     for agent_id, title, data in (await db.execute(q)).all():
         for ref in (data or {}).get("skills") or []:
             if isinstance(ref, dict) and isinstance(ref.get("name"), str):
-                out.setdefault(ref["name"], []).append(
+                out.setdefault((library.pin_owner(ref), ref["name"]), []).append(
                     {"agent_id": agent_id, "title": title, "version": ref.get("version")}
                 )
     return out
@@ -113,17 +141,43 @@ async def _versions(db: Db, skill: Skill) -> list[SkillVersion]:
     return list((await db.execute(q)).scalars())
 
 
-def _delegate_version(versions: list[SkillVersion], pref: SkillPref | None) -> int:
-    """The version Delegate uses (0: none, a skill only a token has written)."""
+def _delegate_version(
+    versions: list[SkillVersion], pref: SkillPref | None, shared: bool = False
+) -> int:
+    """The version Delegate uses (0: none, a skill only a token has written, or a
+    colleague's skill not turned on)."""
     if pref is not None and pref.delegate_version is not None:
         return pref.delegate_version
+    if shared:
+        return 0
     return next((v.version for v in versions if v.author in ("owner", "zerolag")), 0)
 
 
-def _pending(versions: list[SkillVersion], pref: SkillPref | None) -> int | None:
-    used = _delegate_version(versions, pref)
-    newer = [v.version for v in versions if v.author == "token" and v.version > used]
+def _pending(
+    versions: list[SkillVersion], pref: SkillPref | None, shared: bool = False
+) -> int | None:
+    """A newer version waiting for the person to accept: one a token wrote, or, for a
+    colleague's skill they turned on, any later version."""
+    used = _delegate_version(versions, pref, shared)
+    if shared and not used:
+        return None
+    newer = [v.version for v in versions if (shared or v.author == "token") and v.version > used]
     return max(newer) if newer else None
+
+
+def _delegate_enabled(entry: library.Entry, pref: SkillPref | None) -> bool:
+    if pref is None:
+        return not entry.shared  # a colleague's skill waits to be turned on
+    return pref.delegate_enabled
+
+
+def _sharing(entry: library.Entry) -> dict[str, Any]:
+    """Whose skill it is and what the person may do with it."""
+    return {
+        "level": entry.level,
+        "owner_id": entry.skill.owner_id if entry.shared else None,
+        "shared_by": entry.shared_by,
+    }
 
 
 async def _prefs(db: Db, owner_id: str) -> dict[str, SkillPref]:
@@ -157,11 +211,12 @@ def _preview(parsed: ParsedSkill, url: str | None = None) -> dict[str, Any]:
 
 @router.get("")
 async def list_skills(db: Db, owner: Owner) -> list[dict[str, Any]]:
-    skills = await library.visible(db, owner.id)
+    entries = await library.visible(db, owner.id)
     prefs = await _prefs(db, owner.id)
     used = await _used_by(db, owner.id)
     out = []
-    for skill in skills:
+    for entry in entries:
+        skill = entry.skill
         versions = await _versions(db, skill)
         if not versions:
             continue
@@ -172,41 +227,55 @@ async def list_skills(db: Db, owner: Owner) -> list[dict[str, Any]]:
                 "description": skill.description,
                 "source": skill.source,
                 "version": versions[0].version,
-                "delegate_enabled": True if pref is None else pref.delegate_enabled,
-                "used_by": len(used.get(skill.name, [])) if skill.owner_id else 0,
-                "pending_token_version": _pending(versions, pref),
+                "delegate_enabled": _delegate_enabled(entry, pref),
+                "used_by": len(used.get(_key(skill, owner.id), [])) if skill.owner_id else 0,
+                "pending_token_version": _pending(versions, pref, entry.shared),
+                **_sharing(entry),
             }
         )
     return out
 
 
 @router.get("/{name}")
-async def get_skill(name: str, db: Db, owner: Owner) -> dict[str, Any]:
-    skill = await _own_or_starter(db, owner, name)
+async def get_skill(
+    name: str, db: Db, owner: Owner, skill_owner: SkillOwner = None
+) -> dict[str, Any]:
+    entry = await _found(db, owner, name, skill_owner)
+    skill = entry.skill
     versions = await _versions(db, skill)
     if not versions:
         raise HTTPException(404, NO_SKILL)
     pref = (await _prefs(db, owner.id)).get(skill.id)
+    # Token names are their owner's: a colleague sees only that a token wrote a version.
+    mine = [v.token_id for v in versions if v.token_id]
     tokens = {
         t.id: t.name
         for t in (
             await db.execute(
                 select(PersonalToken).where(
-                    PersonalToken.id.in_([v.token_id for v in versions if v.token_id])
+                    PersonalToken.id.in_(mine), PersonalToken.owner_id == owner.id
                 )
             )
         ).scalars()
     }
-    used = (await _used_by(db, owner.id)).get(skill.name, []) if skill.owner_id else []
+    editor_ids = {v.editor_id for v in versions if v.editor_id}
+    editors = (
+        dict((await db.execute(select(User.id, User.email).where(User.id.in_(editor_ids)))).all())
+        if editor_ids
+        else {}
+    )
+    used = (await _used_by(db, owner.id)).get(_key(skill, owner.id), []) if skill.owner_id else []
     return {
         **_text(skill, versions[0]),
-        "delegate_enabled": True if pref is None else pref.delegate_enabled,
-        "delegate_version": _delegate_version(versions, pref) or None,
-        "pending_token_version": _pending(versions, pref),
+        **_sharing(entry),
+        "delegate_enabled": _delegate_enabled(entry, pref),
+        "delegate_version": _delegate_version(versions, pref, entry.shared) or None,
+        "pending_token_version": _pending(versions, pref, entry.shared),
         "versions": [
             {
                 "version": v.version,
                 "author": v.author,
+                "editor": editors.get(v.editor_id) if v.editor_id else None,
                 "token_name": tokens.get(v.token_id) if v.token_id else None,
                 "created_at": _iso(v.created_at),
             }
@@ -217,8 +286,10 @@ async def get_skill(name: str, db: Db, owner: Owner) -> dict[str, Any]:
 
 
 @router.get("/{name}/versions/{version}")
-async def get_version(name: str, version: str, db: Db, owner: Owner) -> dict[str, Any]:
-    skill = await _own_or_starter(db, owner, name)
+async def get_version(
+    name: str, version: str, db: Db, owner: Owner, skill_owner: SkillOwner = None
+) -> dict[str, Any]:
+    skill = await _own_or_starter(db, owner, name, skill_owner)
     v = await db.get(SkillVersion, (skill.id, int(version))) if version.isdigit() else None
     if v is None:
         raise HTTPException(404, NO_SKILL)
@@ -299,8 +370,10 @@ async def import_skill(body: UrlIn, request: Request, db: Db, owner: Owner) -> d
 
 
 @router.post("/{name}/check-update", dependencies=[Json])
-async def check_update(name: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
-    skill = await _own(db, owner, name)
+async def check_update(
+    name: str, request: Request, db: Db, owner: Owner, skill_owner: SkillOwner = None
+) -> dict[str, Any]:
+    skill = await _editable(db, owner, name, skill_owner)
     if skill.source != "imported" or not skill.source_url:
         raise HTTPException(422, NOT_IMPORTED)
     try:
@@ -324,13 +397,20 @@ async def check_update(name: str, request: Request, db: Db, owner: Owner) -> dic
 
 
 @router.put("/{name}", dependencies=[Json])
-async def edit_skill(name: str, body: SkillEdit, db: Db, owner: Owner) -> dict[str, Any]:
-    skill = await _own(db, owner, name)
+async def edit_skill(
+    name: str, body: SkillEdit, db: Db, owner: Owner, skill_owner: SkillOwner = None
+) -> dict[str, Any]:
+    """A new version: of the person's own skill, or of a colleague's shared with them at
+    edit level (kept in the colleague's library, marked as the person's)."""
+    skill = await _editable(db, owner, name, skill_owner)
     try:
         parsed = manage.build_parsed(
             skill.name, body.description, body.body, body.files, body.license
         )
-        doc = await library.save(db, owner.id, parsed, source=skill.source)
+        assert skill.owner_id is not None  # `_editable` refuses Zerolag's
+        doc = await library.save(
+            db, skill.owner_id, parsed, source=skill.source, editor_id=owner.id
+        )
     except SkillError as exc:
         await db.rollback()
         raise _refuse(exc) from None
@@ -339,8 +419,10 @@ async def edit_skill(name: str, body: SkillEdit, db: Db, owner: Owner) -> dict[s
 
 
 @router.post("/{name}/copy", status_code=201, dependencies=[Json])
-async def copy_skill(name: str, body: CopyIn, db: Db, owner: Owner) -> dict[str, Any]:
-    skill = await _own_or_starter(db, owner, name)
+async def copy_skill(
+    name: str, body: CopyIn, db: Db, owner: Owner, skill_owner: SkillOwner = None
+) -> dict[str, Any]:
+    skill = await _own_or_starter(db, owner, name, skill_owner)
     versions = await _versions(db, skill)
     if not versions:
         raise HTTPException(404, NO_SKILL)
@@ -360,17 +442,20 @@ async def copy_skill(name: str, body: CopyIn, db: Db, owner: Owner) -> dict[str,
 
 
 @router.put("/{name}/delegate", dependencies=[Json])
-async def set_delegate(name: str, body: EnabledIn, db: Db, owner: Owner) -> dict[str, bool]:
-    skill = await _own_or_starter(db, owner, name)
+async def set_delegate(
+    name: str, body: EnabledIn, db: Db, owner: Owner, skill_owner: SkillOwner = None
+) -> dict[str, bool]:
+    entry = await _found(db, owner, name, skill_owner)
+    skill, by = entry.skill, entry.skill.owner_id if entry.shared else None
     try:
-        await library.set_delegate_enabled(db, owner.id, name, body.enabled)
+        await library.set_delegate_enabled(db, owner.id, name, body.enabled, by)
         if body.enabled:
             versions = await _versions(db, skill)
             pref = (await _prefs(db, owner.id)).get(skill.id)
-            if versions and not _delegate_version(versions, pref):
+            if versions and not _delegate_version(versions, pref, entry.shared):
                 # Only a token has written this skill: turning Delegate on is the owner's
                 # say-so for its latest text.
-                await library.accept_for_delegate(db, owner.id, name, versions[0].version)
+                await library.accept_for_delegate(db, owner.id, name, versions[0].version, by)
     except SkillError as exc:
         await db.rollback()
         raise _refuse(exc, 404) from None
@@ -379,10 +464,13 @@ async def set_delegate(name: str, body: EnabledIn, db: Db, owner: Owner) -> dict
 
 
 @router.post("/{name}/accept", dependencies=[Json])
-async def accept_version(name: str, body: AcceptIn, db: Db, owner: Owner) -> dict[str, int]:
-    await _own_or_starter(db, owner, name)
+async def accept_version(
+    name: str, body: AcceptIn, db: Db, owner: Owner, skill_owner: SkillOwner = None
+) -> dict[str, int]:
+    entry = await _found(db, owner, name, skill_owner)
+    by = entry.skill.owner_id if entry.shared else None
     try:
-        await library.accept_for_delegate(db, owner.id, name, body.version)
+        await library.accept_for_delegate(db, owner.id, name, body.version, by)
     except SkillError as exc:
         await db.rollback()
         raise _refuse(exc, 404) from None

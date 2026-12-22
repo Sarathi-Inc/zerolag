@@ -551,6 +551,40 @@ async def test_pinned_skill_kept_only_if_copier_can_use_it(app, kdb):
     await rahul_c.aclose()
 
 
+async def test_pinned_shared_skill_kept_when_shared_with_copier(app, kdb):
+    priya_c, priya, rahul_c, _rahul = await _people(app)
+    cora_c, cora = await _person(app, "cora@x.io")
+    async with app.state.sessionmaker() as db:
+        admin, user = await db.get(User, priya), await db.get(User, cora)
+        invite = await orgs.invite(db, admin, user.email, "member")
+        await orgs.accept(db, user, invite.id)
+        await db.commit()
+    await _skill(app, priya, "brief", "Priya's brief")
+    await _skill(app, cora, "cora-only", "Cora's text")
+    async with app.state.sessionmaker() as db:
+        org_id = (await orgs.membership(db, priya)).org_id
+        brief = await library.get(db, priya, "brief")
+        await shares.share(db, await db.get(User, priya), "skill", brief.id, "organisation", org_id)
+        mine = await library.get(db, cora, "cora-only")
+        # Cora's skill reaches Priya alone (a co-editor), never Rahul
+        await shares.share(db, await db.get(User, cora), "skill", mine.id, "person", priya, "edit")
+        await db.commit()
+    pins = [
+        {"name": "brief", "version": 1},
+        {"name": "cora-only", "version": 1, "ownerId": cora},
+    ]
+    pid = await _employee(app, priya, "Pinned", employee_prd(skills=pins))
+    await _share(app, priya, pid)
+    out = await _make_copy(rahul_c, pid)
+    async with app.state.sessionmaker() as db:
+        data = (await db.scalar(select(PrdVersion).where(PrdVersion.project_id == out["id"]))).data
+    # Priya's skill, shared with Rahul, stays pinned to her library; Cora's is left out
+    assert data["skills"] == [{"name": "brief", "version": 1, "ownerId": priya}]
+    assert out["notCopied"] == ["1 skill not shared with you"]
+    for c in (priya_c, rahul_c, cora_c):
+        await c.aclose()
+
+
 async def test_helper_mode_collaborator_cannot_copy_but_shares_and_coeditors_can(app, kdb):
     from zerolag.sharing.models import ProjectCollaborator
 

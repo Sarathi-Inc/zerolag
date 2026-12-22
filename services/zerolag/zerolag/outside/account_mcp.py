@@ -796,7 +796,8 @@ def _skill_tools(server: MCPServer, app: FastAPI) -> None:
 
     @server.tool(
         description=(
-            "The account's skills (Zerolag's and your own): name, description, source "
+            "The account's skills (Zerolag's, your own, and those colleagues share with you, "
+            "with their email and your level, use or edit): name, description, source "
             "(zerolag, yours or imported) and latest version." + UNTRUSTED
         )
     )
@@ -816,7 +817,8 @@ def _skill_tools(server: MCPServer, app: FastAPI) -> None:
     @server.tool(
         description=(
             "Save a skill: a new one, or a new version when your account already has one of "
-            "that name (Zerolag's own can't be changed). `name` is lowercase words joined by "
+            "that name or a colleague shares one with you for edit (Zerolag's own can't be "
+            "changed). `name` is lowercase words joined by "
             "hyphens, `description` one or two sentences on when to use it, `body` the "
             "instructions (up to 20,000 characters), `files` optional reference files (path "
             "to text; .md, .txt, .csv, .json, .yaml, .yml only). It reaches no agent until "

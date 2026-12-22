@@ -516,20 +516,38 @@ async def owner_named_agents(db: AsyncSession, project_id: str) -> set[str]:
 async def _skill_refusal(
     db: AsyncSession, project: Project, prd: Prd, previous: dict[str, Any] | None = None
 ) -> Outcome | None:
-    """Every attached skill must exist for the owner (their own or Zerolag's) at that version.
-    A ref without a version keeps the version the previous plan pinned for that name (pins are
-    sticky: the owner updates them explicitly); a new name is pinned to the latest."""
+    """Every attached skill must exist for the owner at that version: their own, Zerolag's, or
+    a colleague's shared with them now (`owner_id`, filled in when only one colleague shares
+    a skill of that name and the owner has none). A ref without a version (or owner) keeps
+    what the previous plan pinned for that name (pins are sticky: the owner updates them
+    explicitly); a new name is pinned to the latest."""
+    owner = project.owner_id
     pinned = {
-        r["name"]: r["version"]
+        r["name"]: (r["version"], library.pin_owner(r))
         for r in (previous or {}).get("skills") or []
         if isinstance(r, dict) and isinstance(r.get("version"), int)
     }
     for ref in prd.skills:
-        if ref.version is None:
-            ref.version = pinned.get(ref.name)
-        doc = await library.resolve(db, project.owner_id, ref.name, ref.version)
+        if ref.owner_id == owner:
+            ref.owner_id = None
+        before = pinned.get(ref.name)
+        if ref.owner_id is None and before is not None:
+            ref.owner_id = before[1]
+        if ref.version is None and before is not None and before[1] == ref.owner_id:
+            ref.version = before[0]
+        if ref.owner_id is None and await library.get(db, owner, ref.name) is None:
+            shared = await library.shared_named(db, owner, ref.name)
+            if len(shared) > 1:
+                text = (
+                    f'More than one colleague shares a skill called "{ref.name}". '
+                    "Set its ownerId from list_skills."
+                )
+                return Outcome(text, is_error=True, invalid=True)
+            if shared:
+                ref.owner_id = shared[0].skill.owner_id
+        doc = await library.resolve(db, owner, ref.name, ref.version, ref.owner_id)
         if doc is None:
-            if ref.version is not None and await library.get(db, project.owner_id, ref.name):
+            if ref.version is not None and await library.get(db, owner, ref.name, ref.owner_id):
                 text = f'There\'s no version {ref.version} of the skill "{ref.name}".'
             else:
                 text = f'There\'s no skill called "{ref.name}".'
@@ -759,7 +777,8 @@ async def unshared_names(db: AsyncSession, project: Project) -> list[str]:
 async def list_skills(
     data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
 ) -> Outcome:
-    """The owner's skills and Zerolag's: name, description, source and latest version; never
+    """The owner's skills, Zerolag's and those colleagues share with the owner (with the
+    colleague's email and `ownerId`): name, description, source and latest version; never
     the skill text. A collaborator sees only the skills the latest plan already attaches."""
     if data not in (None, {}):
         return Outcome("list_skills takes no input.", is_error=True)
@@ -768,19 +787,21 @@ async def list_skills(
         latest = await latest_version(db, project.id)
         only = set(_plan_skills(latest.data if latest else None))
     listed = []
-    for skill in await library.visible(db, project.owner_id):
-        if only is not None and skill.name not in only:
+    for entry in await library.visible(db, project.owner_id):
+        if only is not None and entry.name not in only:
             continue
-        doc = await library.resolve(db, project.owner_id, skill.name, None)
+        by = entry.skill.owner_id if entry.shared else None
+        doc = await library.resolve(db, project.owner_id, entry.name, None, by)
         if doc is not None:
-            listed.append(
-                {
-                    "name": doc.name,
-                    "description": doc.description,
-                    "source": doc.source,
-                    "version": doc.version,
-                }
-            )
+            row = {
+                "name": doc.name,
+                "description": doc.description,
+                "source": doc.source,
+                "version": doc.version,
+            }
+            if by is not None:
+                row |= {"sharedBy": entry.shared_by, "ownerId": by}
+            listed.append(row)
     return Outcome(json.dumps(listed, ensure_ascii=False))
 
 

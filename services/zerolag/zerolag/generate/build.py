@@ -932,11 +932,14 @@ def _shown(value: Any) -> str:
 async def _pinned_skills(app: FastAPI, state: _State) -> list[SkillDoc]:
     """The skills the plan pins, at their pinned versions, as the package carries them (the
     agent can't read Zerolag's library at run time). A pin that can't be read now (deleted
-    skill, no such version) is left out: the agent then has one skill fewer."""
+    skill, no such version, a colleague's skill no longer shared with the owner) is left
+    out: the agent then has one skill fewer. A package keeps the text it was built with."""
     docs: list[SkillDoc] = []
     async with app.state.sessionmaker() as s:
         for ref in state.prd.skills:
-            doc = await skills_library.resolve(s, state.owner_id, ref.name, ref.version)
+            doc = await skills_library.resolve(
+                s, state.owner_id, ref.name, ref.version, ref.owner_id
+            )
             if doc is not None:
                 docs.append(doc)
     return docs

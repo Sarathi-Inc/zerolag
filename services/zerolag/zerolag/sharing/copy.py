@@ -71,16 +71,26 @@ async def _source_plan(db: AsyncSession, project: Project) -> dict[str, Any] | N
 async def _usable_pins(
     db: AsyncSession, owner_id: str, person: User, pins: list[Any]
 ) -> tuple[list[Any], int]:
-    """The pins the copier can use (a Zerolag starter, or their own skill), and how many were
-    left out. A pin resolves in the agent owner's library, as when the agent runs; a skill of
-    the copier's of the same name is a different skill and never stands in for it."""
+    """The pins the copier can use (a Zerolag starter, their own skill, or one shared with
+    them now), and how many were left out. A pin resolves as when the agent runs: in the
+    agent owner's library, or the colleague's it names (`ownerId`); a skill of the copier's
+    of the same name is a different skill and never stands in for it. A kept pin of someone
+    else's skill names its owner, so it resolves in their library for the copier too."""
     kept: list[Any] = []
     dropped = 0
     for pin in pins:
         name = pin.get("name") if isinstance(pin, dict) else None
-        skill = await library.get(db, owner_id, name) if isinstance(name, str) else None
-        if skill is not None and skill.owner_id in (None, person.id):
-            kept.append(pin)
+        skill = (
+            await library.get(db, owner_id, name, library.pin_owner(pin))
+            if isinstance(name, str)
+            else None
+        )
+        if skill is None:
+            dropped += 1
+        elif skill.owner_id in (None, person.id):
+            kept.append({k: v for k, v in pin.items() if k != "ownerId"})
+        elif await library.find(db, person.id, name, skill.owner_id) is not None:
+            kept.append({**pin, "ownerId": skill.owner_id})
         else:
             dropped += 1
     return kept, dropped

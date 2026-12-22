@@ -665,6 +665,62 @@ async def _create_coeditor(client: httpx.AsyncClient):
     return project_id, share_id, verify
 
 
+async def _create_skill_shared(client: httpx.AsyncClient):
+    """A's skill shared with A's organisation and with a co-editor: B, a stranger, can't
+    list, change, add to or remove its shares (and its name means nothing in B's library)."""
+    from sqlalchemy import select
+
+    from zerolag.orgs.models import Share
+    from zerolag.skills.models import Skill
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    name, verify_skill = await _create_skill(client)
+    r = await client.put(f"/api/skills/{name}/shares", json={"audience": "organisation"})
+    assert r.status_code == 200, r.text
+    async with app.state.sessionmaker() as s:
+        me = (await client.get("/api/auth/me")).json()["id"]
+        skill_id = await s.scalar(select(Skill.id).where(Skill.owner_id == me, Skill.name == name))
+        coeditor = select(Share.id).where(
+            Share.thing_id == skill_id, Share.audience_id == "usr_coeditor"
+        )
+        if await s.scalar(coeditor) is None:
+            s.add(
+                Share(
+                    kind="skill",
+                    thing_id=skill_id,
+                    owner_id=me,
+                    audience_kind="person",
+                    audience_id="usr_coeditor",
+                    level="edit",
+                    created_by=me,
+                )
+            )
+        await s.commit()
+        ids = set(await s.scalars(select(Share.id).where(Share.thing_id == skill_id)))
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await verify_skill(client_a)
+        async with app.state.sessionmaker() as s:
+            assert set(await s.scalars(select(Share.id).where(Share.thing_id == skill_id))) == ids
+
+    return name, coeditor, verify
+
+
+async def _create_skill_shares(client: httpx.AsyncClient):
+    name, _coeditor, verify = await _create_skill_shared(client)
+    return name, verify
+
+
+async def _create_skill_coeditor_share(client: httpx.AsyncClient):
+    """For `/api/skills/{name}/coeditors/{share_id}`: both are filled with the co-editor's
+    share id, so B names A's share (not found either way)."""
+    app = client._transport.app  # type: ignore[attr-defined]
+    _name, coeditor, verify = await _create_skill_shared(client)
+    async with app.state.sessionmaker() as s:
+        share_id = await s.scalar(coeditor)
+    return share_id, verify
+
+
 async def _create_coeditors(client: httpx.AsyncClient):
     project_id, _share_id, verify = await _create_coeditor(client)
     return project_id, verify
@@ -688,6 +744,10 @@ def _attempt(method: str, path: str) -> dict:
     if path.endswith("/skills") and method == "PUT":
         return {"json": []}
     if path.startswith("/api/skills/"):
+        if path.endswith("/shares") and method == "PUT":
+            return {"json": {"audience": "only_me"}}
+        if path.endswith("/coeditors") and method == "POST":
+            return {"json": {"email": "b@example.com"}}
         if path.endswith("/copy"):
             return {"json": {"new_name": "mine"}}
         if path.endswith("/accept"):
@@ -921,6 +981,10 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/skills/{name}/check-update"): _create_skill,
     ("PUT", "/api/skills/{name}/delegate"): _create_skill,
     ("POST", "/api/skills/{name}/accept"): _create_skill,
+    ("GET", "/api/skills/{name}/shares"): _create_skill_shares,
+    ("PUT", "/api/skills/{name}/shares"): _create_skill_shares,
+    ("POST", "/api/skills/{name}/coeditors"): _create_skill_shares,
+    ("DELETE", "/api/skills/{name}/coeditors/{share_id}"): _create_skill_coeditor_share,
 }
 
 
