@@ -38,6 +38,7 @@ import {
   previewRows,
   riskLabel,
   screenshotUrl,
+  sharedCardLine,
   selectionCount,
   type AlwaysAllowOption,
   type Approval,
@@ -171,6 +172,13 @@ export function RequestedBy({ approval }: { approval: Pick<Approval, "requestedB
   return <p className="mt-0.5 text-xs text-muted">{askedWhile(approval.requestedByEmail)}</p>;
 }
 
+/** A card on a colleague's shared connection: who asked and whose app it is, or who the person who
+ *  asked waits for. Nothing on any other card. */
+export function SharedCardLine({ approval }: { approval: Pick<Approval, "shared_connection" | "can_decide"> }) {
+  const line = sharedCardLine(approval);
+  return line ? <p className="mt-0.5 text-xs break-words text-muted">{line}</p> : null;
+}
+
 /** The hand-off chain that led here ("Asked by A → B → C"); nothing without one. */
 export function ChainLine({ approval }: { approval: Pick<Approval, "chain"> }) {
   const line = chainLine(approval.chain);
@@ -253,7 +261,8 @@ export function ApprovalCard({
     );
   }
 
-  const open = isOpen(approval);
+  // Waiting on someone else's answer (the approver of a shared connection): read only here.
+  const open = isOpen(approval) && approval.can_decide !== false;
   const expired = isExpired(approval);
   const n = selectionCount(selected);
   const btn = approveButton(approval.items, selected, confirming);
@@ -314,10 +323,11 @@ export function ApprovalCard({
           <ChainLine approval={approval} />
           {approval.source ? <p className="mt-0.5 text-xs text-muted">{approval.source}</p> : null}
           <RequestedBy approval={approval} />
+          <SharedCardLine approval={approval} />
           <DecidedVia approval={approval} />
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted">
             <Clock className="size-3.5" aria-hidden="true" />
-            {open ? expiresIn(approval.expires_at) : STATUS_WORDS[approval.status]}
+            {isOpen(approval) ? expiresIn(approval.expires_at) : STATUS_WORDS[approval.status]}
           </p>
         </div>
         {compact ? (

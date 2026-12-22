@@ -42,6 +42,7 @@ from zerolag.autonomy.models import Notice
 from zerolag.autonomy.notices import EMAILED
 from zerolag.builder.models import Project
 from zerolag.builder.roster import waiting_for_owner, week_start
+from zerolag.connections import approvals as approval_svc
 from zerolag.connections.approvals import DECIDED
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
@@ -168,12 +169,14 @@ async def _needs(
     # No Assistant yet: every OK is on Approvals (a None here would compare as IS NULL).
     is_delegate = Approval.agent_id == delegate if delegate else false()
     not_delegate = Approval.agent_id.is_distinct_from(delegate) if delegate else true()
+    # The cards the person answers: their own (not those routed to a shared connection's
+    # approver) and the ones routed to them.
     approvals, delegate_oks = (
         await db.execute(
             select(
                 func.count().filter(not_delegate),
                 func.count().filter(is_delegate),
-            ).where(Approval.owner_id == owner.id, Approval.status == "pending")
+            ).where(approval_svc.decider(owner.id), Approval.status == "pending")
         )
     ).one()
     if approvals:
@@ -195,6 +198,7 @@ async def _needs(
                     .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
                     .where(
                         Approval.owner_id == owner.id,
+                        approval_svc.decider(owner.id),
                         Approval.status == "pending",
                         is_delegate,
                         AssistantJob.owner_id == owner.id,
@@ -299,7 +303,7 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
         (
             await db.scalars(
                 select(Approval.agent_id).where(
-                    Approval.owner_id == owner.id, Approval.status == "pending"
+                    approval_svc.decider(owner.id), Approval.status == "pending"
                 )
             )
         ).all()

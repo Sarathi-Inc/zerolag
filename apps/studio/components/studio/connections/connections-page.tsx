@@ -18,6 +18,7 @@ import {
   disconnectText,
   flashText,
   kindLabel,
+  getSharedConnections,
   listConnections,
   needsAttention,
   parseFlash,
@@ -27,6 +28,7 @@ import {
   type AgentRef,
   type CatalogApp,
   type Connection,
+  type SharedConnection,
 } from "@/lib/connections";
 import { EmptyState } from "@/components/studio/empty-state";
 import { PageHeader } from "@/components/studio/page-header";
@@ -37,6 +39,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { connectionRequestHref, forgetConnect, pendingConnectRequest, requestParam } from "@/lib/token-requests";
+import { ConnectionShareDialog } from "./connection-share-dialog";
+import { SharedConnections } from "./shared-connections";
 import { ConnectionRequest } from "./connection-request";
 import { CustomDialog } from "./custom-dialog";
 import { Logins } from "./logins";
@@ -251,7 +255,7 @@ function AttentionRow({ c, busy, onReconnect, onDisconnect }: { c: Connection; b
 }
 
 /** Reconnect lives only under Needs attention; a row here can only be disconnected. */
-function AccountRow({ c, busy, onDisconnect }: { c: Connection; busy: boolean; onDisconnect: () => void }) {
+function AccountRow({ c, busy, onShare, onDisconnect }: { c: Connection; busy: boolean; onShare: () => void; onDisconnect: () => void }) {
   const chip = statusChip(c.status);
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
@@ -266,6 +270,11 @@ function AccountRow({ c, busy, onDisconnect }: { c: Connection; busy: boolean; o
         <UsedBy agents={c.used_by ?? []} />
       </span>
       <StatusChip status={chip.status} label={chip.label} />
+      {c.status === "active" ? (
+        <Button size="sm" variant="tertiary" disabled={busy} aria-label={`Share ${c.label}`} onClick={onShare}>
+          Share
+        </Button>
+      ) : null}
       <Button size="sm" variant="tertiary" disabled={busy} aria-label={`Disconnect ${c.label}`} onClick={onDisconnect}>
         Disconnect
       </Button>
@@ -288,6 +297,8 @@ function Content() {
   const [connecting, setConnecting] = useState(false);
   const [adding, setAdding] = useState(false);
   const [logins, setLogins] = useState(false);
+  const [sharing, setSharing] = useState<Connection | null>(null);
+  const [shared, setShared] = useState<SharedConnection[]>([]);
 
   useEffect(() => {
     // Drop ?connected / ?failed from the address once it has been shown; back from a sign-in
@@ -302,6 +313,17 @@ function Content() {
     let live = true;
     browserEnabled().then(
       (on) => live && setLogins(on),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    getSharedConnections().then(
+      (r) => live && setShared(r),
       () => undefined,
     );
     return () => {
@@ -444,12 +466,14 @@ function Content() {
               <div className="overflow-hidden rounded-card border border-border bg-surface">
                 <ul aria-labelledby="accounts-h" className="divide-y divide-border">
                   {accounts.map((c) => (
-                    <AccountRow key={c.id} c={c} busy={busyId === c.id} onDisconnect={() => setLeaving(c)} />
+                    <AccountRow key={c.id} c={c} busy={busyId === c.id} onShare={() => setSharing(c)} onDisconnect={() => setLeaving(c)} />
                   ))}
                 </ul>
               </div>
             )}
           </Section>
+
+          <SharedConnections rows={shared} />
 
           {logins ? <Logins /> : null}
         </>
@@ -472,6 +496,9 @@ function Content() {
           setNotice({ tone: "success", text: `${c.label} is connected.` });
         }}
       />
+      {sharing ? (
+        <ConnectionShareDialog id={sharing.id} label={sharing.label} open onOpenChange={(o) => !o && setSharing(null)} />
+      ) : null}
       <ConfirmDialog
         open={leaving !== null}
         onOpenChange={(o) => !o && setLeaving(null)}

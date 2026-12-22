@@ -63,6 +63,18 @@ export interface Approval {
   chain?: string[] | null;
   /** "{token} · {person}" when the firm's own app answered it, not Zerolag (the app's words) */
   decided_via?: string | null;
+  /** a card on a colleague's shared connection (null otherwise) */
+  shared_connection?: SharedConnectionCard | null;
+  /** whether the signed-in person answers it (false: they asked and wait for the approver) */
+  can_decide?: boolean;
+}
+
+export interface SharedConnectionCard {
+  app: string | null;
+  label: string | null;
+  owner_email: string | null;
+  approver_email: string | null;
+  requester_email: string | null;
 }
 
 export interface Decision {
@@ -272,9 +284,9 @@ export const isEditable = (item: ApprovalItem) =>
 /** Always-allow is offered when the API gives the item's rule options (an agent's write or
  *  send that a rule can describe; never a developer token's). */
 export const canAlwaysAllow = (
-  approval: Pick<Approval, "agent_id">,
+  approval: Pick<Approval, "agent_id" | "shared_connection">,
   item: Pick<ApprovalItem, "always_allow_options">,
-) => approval.agent_id != null && (item.always_allow_options?.length ?? 0) > 0;
+) => approval.agent_id != null && !approval.shared_connection && (item.always_allow_options?.length ?? 0) > 0;
 
 /** The option preselected when there are two: the exact recipients (the narrower rule). */
 export const defaultChoice = (options: AlwaysAllowOption[]): AlwaysAllowOption["choice"] =>
@@ -381,4 +393,15 @@ export function approvalIdFromResult(result: unknown): string | null {
     if (o.result) return approvalIdFromResult(o.result);
   }
   return null;
+}
+
+/** The line on a card using a colleague's shared connection: the approver sees who asked and
+ *  whose app it is; the person who asked sees who they wait for. Null on any other card. */
+export function sharedCardLine(a: Pick<Approval, "shared_connection" | "can_decide">): string | null {
+  const c = a.shared_connection;
+  if (!c) return null;
+  if (a.can_decide === false) return `Waiting for ${c.approver_email ?? "the approver"} to approve.`;
+  const app = appName(c.app ?? c.label ?? "app");
+  const whose = c.owner_email && c.owner_email !== c.approver_email ? `${c.owner_email}'s` : "your";
+  return `${c.requester_email ?? "Someone"} asked, using ${whose} ${app}.`;
 }

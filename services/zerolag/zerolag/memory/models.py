@@ -37,6 +37,8 @@ EVENTS = (
     "memory_on",
     "merged",
     "suggested",
+    "shared",
+    "unshared",
 )
 
 

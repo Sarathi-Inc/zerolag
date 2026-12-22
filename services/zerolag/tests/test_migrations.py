@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0077"]
+    assert script.get_heads() == ["0081"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 78)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 82)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1735,4 +1735,233 @@ def test_0075_payer_on_plan_versions_and_builds() -> None:
         )
     )
     assert cols == []
+    command.upgrade(cfg, "head")
+
+
+def test_0078_memory_and_connection_shares() -> None:
+    """0078: a share may name a memory fact (use only) or an app connection (read, draft or
+    act, with an optional approver, connections only); person shares stay agent and skill at
+    edit. A deleted approver becomes NULL (the owner). The downgrade drops the new shares."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def insert(sid: str, kind: str, audience: str, level: str, approver: str = "NULL") -> None:
+        asyncio.run(
+            run(
+                "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+                f"level, created_by, created_at, approver_id) VALUES ('{sid}', '{kind}', "
+                f"'t_{sid}', 'u1', '{audience}', 'o1', '{level}', 'u1', now(), {approver})"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+    for uid in ("u1", "u2"):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now())"
+            )
+        )
+    insert("m1", "memory", "organisation", "use")
+    for level in ("read", "draft", "act"):
+        insert(f"c_{level}", "connection", "department", level, "'u2'")
+    insert("a1", "agent", "organisation", "use")
+    insert("k1", "skill", "organisation", "edit")
+    insert("w1", "wiki", "organisation", "use")  # plan 3's collections still share
+    for sid, kind, audience, level, approver, check in (
+        ("x1", "memory", "organisation", "edit", "NULL", "ck_shares_level"),
+        ("x2", "connection", "organisation", "use", "NULL", "ck_shares_level"),
+        ("x3", "agent", "organisation", "act", "NULL", "ck_shares_level"),
+        ("x4", "agent", "organisation", "use", "'u2'", "ck_shares_approver"),
+        ("x5", "memory", "person", "use", "NULL", "ck_shares_person_edit"),
+        ("x6", "connection", "person", "act", "NULL", "ck_shares_person_edit"),
+        ("x7", "note", "organisation", "use", "NULL", "ck_shares_kind"),
+    ):
+        with pytest.raises(ProgrammingError, match=check):
+            insert(sid, kind, audience, level, approver)
+    asyncio.run(run("DELETE FROM users WHERE id = 'u2'"))
+    assert asyncio.run(run("SELECT DISTINCT approver_id FROM shares")) == [(None,)]
+    command.downgrade(cfg, "0077")
+    assert asyncio.run(run("SELECT id FROM shares ORDER BY id")) == [("a1",), ("k1",), ("w1",)]
+    cols = asyncio.run(
+        run(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'shares' "
+            "AND column_name = 'approver_id'"
+        )
+    )
+    assert cols == []
+    with pytest.raises(ProgrammingError, match="ck_shares_kind"):
+        asyncio.run(
+            run(
+                "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+                "level, created_by, created_at) VALUES ('m2', 'memory', 't', 'u1', "
+                "'organisation', 'o1', 'use', 'u1', now())"
+            )
+        )
+    command.upgrade(cfg, "head")
+
+
+def test_0079_memory_share_events() -> None:
+    """0079: memory events may record a fact being shared and unshared; the downgrade drops
+    those events and the old check comes back."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def event(eid: str, name: str) -> None:
+        asyncio.run(
+            run(
+                "INSERT INTO memory_events (id, owner_id, memory_id, event, actor, at) "
+                f"VALUES ('{eid}', 'u1', 'm1', '{name}', 'owner', now())"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    for eid, name in (("e1", "saved"), ("e2", "shared"), ("e3", "unshared")):
+        event(eid, name)
+    with pytest.raises(ProgrammingError, match="ck_memory_events_event"):
+        event("e4", "lent")
+    command.downgrade(cfg, "0078")
+    assert asyncio.run(run("SELECT id FROM memory_events ORDER BY id")) == [("e1",)]
+    with pytest.raises(ProgrammingError, match="ck_memory_events_event"):
+        event("e5", "shared")
+    command.upgrade(cfg, "head")
+
+
+def test_0080_app_call_connection() -> None:
+    """0080: an app call records the connection it used and in whose name it ran; older rows
+    keep NULL, and the downgrade drops both columns."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def columns() -> set[str]:
+        rows = asyncio.run(
+            run("SELECT column_name FROM information_schema.columns WHERE table_name = 'app_calls'")
+        )
+        return {r[0] for r in rows}
+
+    command.upgrade(cfg, "0079")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    call = (
+        "INSERT INTO app_calls (id, owner_id, app, action, risk, outcome, duration_ms, "
+        "args_sha256, created_at) VALUES ('{id}', 'u1', 'gmail', 'A', 'read', 'ok', 0, 'h', now())"
+    )
+    asyncio.run(run(call.format(id="c1")))
+    command.upgrade(cfg, "head")
+    assert {"connection_id", "connection_owner_id"} <= columns()
+    assert asyncio.run(
+        run("SELECT connection_id, connection_owner_id FROM app_calls WHERE id = 'c1'")
+    ) == [(None, None)]
+    asyncio.run(
+        run(
+            "UPDATE app_calls SET connection_id = 'con_1', connection_owner_id = 'u2' "
+            "WHERE id = 'c1'"
+        )
+    )
+    command.downgrade(cfg, "0079")
+    assert not {"connection_id", "connection_owner_id"} & columns()
+    assert asyncio.run(run("SELECT id FROM app_calls")) == [("c1",)]
+    command.upgrade(cfg, "head")
+
+
+def test_0081_approval_approver() -> None:
+    """0081: a card on a colleague's shared connection is pinned to it and names who answers
+    it; older cards keep NULL, and the downgrade drops both columns and the index."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def columns() -> set[str]:
+        rows = asyncio.run(
+            run("SELECT column_name FROM information_schema.columns WHERE table_name = 'approvals'")
+        )
+        return {r[0] for r in rows}
+
+    def indexes() -> set[str]:
+        rows = asyncio.run(run("SELECT indexname FROM pg_indexes WHERE tablename = 'approvals'"))
+        return {r[0] for r in rows}
+
+    command.upgrade(cfg, "0080")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO approvals (id, owner_id, summary, status, dedupe_key, created_at, "
+            "expires_at, edited) VALUES ('a1', 'u1', 's', 'pending', 'k', now(), now(), false)"
+        )
+    )
+    command.upgrade(cfg, "head")
+    assert {"connection_id", "approver_id"} <= columns()
+    assert "ix_approvals_approver_id_status" in indexes()
+    assert asyncio.run(run("SELECT connection_id, approver_id FROM approvals")) == [(None, None)]
+    asyncio.run(run("UPDATE approvals SET connection_id = 'con_1', approver_id = 'u2'"))
+    command.downgrade(cfg, "0080")
+    assert not {"connection_id", "approver_id"} & columns()
+    assert "ix_approvals_approver_id_status" not in indexes()
+    assert asyncio.run(run("SELECT id FROM approvals")) == [("a1",)]
     command.upgrade(cfg, "head")
