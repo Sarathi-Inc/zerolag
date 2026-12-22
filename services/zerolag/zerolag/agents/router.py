@@ -14,10 +14,12 @@ the agent's own path (`…/deployed/` + `/v1/runs`: a deployed scope's session i
   so a redeploy never changes the app a request is already on. Each app's lifespan runs in a
   task of its own for as long as the app is cached; an app that is replaced or pushed out
   of the cache is closed once its last request ends, and every app at shutdown.
-- Ceilings: `POST` runs, conversation messages, MCP and A2A calls (the requests that may run
-  the model) count against `agent_runs_per_owner_max` per owner (whoever pays: the agent's
+- Ceilings: `POST` runs, conversation messages and MCP calls (the requests that may run the
+  model) count against `agent_runs_per_owner_max` per owner (whoever pays: the agent's
   owner, or the person running a Try session) and `agent_runs_max` in all; past either, a
-  429. Check scopes are exempt.
+  429. An A2A message's run counts from start to end in the agent's A2A executor (the SDK
+  may run it after the HTTP answer); past a ceiling it fails with the same sentence as a
+  JSON-RPC error. Check scopes are exempt.
 - The agents' model and tool calls go to this process's own gateway through in-process
   clients (`app.state.native_model_http`, `native_tools_http`).
 """
@@ -38,6 +40,7 @@ from sqlalchemy import select
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from zerolag.agents import config as agent_config
+from zerolag.agents.a2a import TOO_MANY_MESSAGE
 from zerolag.agents.app import create_agent_app
 from zerolag.agents.scope import AgentScope, parse
 from zerolag.builder.client import BASE_URL
@@ -51,10 +54,11 @@ NATIVE_HOST = "native.zerolag.internal"
 NATIVE_BASE = f"http://{NATIVE_HOST}"
 TOOLS_BASE = BASE_URL.rsplit("/", 1)[0]  # the tool gateway is at the root: /tools/{name}
 UNREADABLE_MESSAGE = "Redeploy this agent to use it."
-TOO_MANY_MESSAGE = "Too many agent runs are going at once. Try again in a moment."
 APPS_MAX = 256  # agent apps kept open at once; the least recently used idle ones close
 _PREFIX = "/native/"
-_COUNTED = re.compile(r"^/(?:v1/runs|v1/conversations/[^/]+/messages|mcp|a2a)/?$")
+# A2A isn't counted per request: its runs may outlive the request; the A2A executor takes
+# a slot for each run's whole life (`create_agent_app(run_slot=…)`).
+_COUNTED = re.compile(r"^/(?:v1/runs|v1/conversations/[^/]+/messages|mcp)/?$")
 
 
 class Unreadable(Exception):
@@ -279,8 +283,21 @@ async def _make(app: FastAPI, r: Resolved) -> _Entry:
         agent_key_check=_key_check(r.key_hash),
         build_id=r.build_id,
         public_url=r.public_url,
+        run_slot=_run_slot(app, r.payer_id),
     )
     return await _open_app(agent)
+
+
+def _run_slot(app: FastAPI, payer_id: str) -> Callable[[], Callable[[], None] | None]:
+    """A slot of the ceilings for one of the agent's A2A runs (the settings read each time)."""
+
+    def take() -> Callable[[], None] | None:
+        settings = app.state.settings
+        return app.state.native_runs.take(
+            payer_id, settings.agent_runs_per_owner_max, settings.agent_runs_max
+        )
+
+    return take
 
 
 async def forget(app: FastAPI, name: str) -> None:

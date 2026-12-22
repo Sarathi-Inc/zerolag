@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from zerolag.agents import api, feedback, memory, skills
-from zerolag.agents.a2a import build_a2a
+from zerolag.agents.a2a import RunSlot, build_a2a
 from zerolag.agents.auth import BearerAuth
 from zerolag.agents.caller import CallerMiddleware
 from zerolag.agents.config import AgentConfig
@@ -41,9 +41,12 @@ def create_agent_app(
     agent_key_check: Callable[[str], bool],
     build_id: str | None,
     public_url: str | None = None,
+    run_slot: RunSlot | None = None,
 ) -> FastAPI:
     """`agent_key_check(key)` says whether a caller's bearer key is this agent's.
-    `public_url` is the base URL the agent card names (else the request's)."""
+    `public_url` is the base URL the agent card names (else the request's). `run_slot`
+    takes a slot of the router's run ceilings for each A2A message's run, held until the run
+    ends (the SDK may run it after the HTTP answer); None: A2A runs aren't counted here."""
     model_url = _base(model_http)
     if model_url is None:
         raise ValueError("The agent's model client must point at Zerolag's model gateway.")
@@ -80,7 +83,7 @@ def create_agent_app(
     app.include_router(feedback.router())
     if runner.chat:
         app.include_router(memory.router())
-    app.router.routes.extend([*mcp_routes, *build_a2a(runner, config, public_url)])
+    app.router.routes.extend([*mcp_routes, *build_a2a(runner, config, public_url, run_slot)])
     app.add_middleware(CallerMiddleware)  # added first: runs after the key check
     app.add_middleware(BearerAuth, key_check=agent_key_check)
     return app

@@ -304,10 +304,12 @@ async def test_global_ceiling_429(app, settings):
             (last.runs, ASK),
             (f"/agents/{last.slug}/v1/conversations/c1/messages", {"message": "hi"}),
             (f"/agents/{last.slug}/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}),
-            (f"/agents/{last.slug}/a2a", {"jsonrpc": "2.0", "id": 1, "method": "message/send"}),
         ):
             r = await pub.post(path, json=body, headers=last.auth)
             assert (r.status_code, r.json()) == (429, TOO_MANY), path
+        # An A2A message's run counts in its executor: the same sentence, as JSON-RPC.
+        r = await pub.post(f"/agents/{last.slug}/a2a", json=_a2a("hi"), headers=last.auth)
+        assert r.json()["error"]["message"] == TOO_MANY["detail"], r.text
         model.release.set()
         for t in held:
             assert (await t).status_code == 200
@@ -457,3 +459,97 @@ async def test_close_reraises_cancellation():
     gate.set()
     await asyncio.wait_for(exited.wait(), 5)
     await entry.task
+
+
+# --- A2A runs hold a slot for their whole life -------------------------------------------
+
+
+def _a2a(text: str, **configuration) -> dict:
+    from agents.fakes import a2a_message
+
+    body = a2a_message(text)
+    if configuration:
+        body["params"]["configuration"] = configuration
+    return body
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [{"blocking": False}, {"returnImmediately": True}],
+    ids=["v0.3-non-blocking", "v1.0-return-immediately"],
+)
+async def test_a2a_non_blocking_send_holds_a_slot_until_its_run_ends(app, settings, configuration):
+    model = HeldModel()
+    use_fake_model(app, model)
+    agent = await deploy_native(app)
+    runs = app.state.native_runs
+    async with public_client(app) as pub:
+        sent = asyncio.create_task(
+            pub.post(
+                f"/agents/{agent.slug}/a2a", json=_a2a("hi", **configuration), headers=agent.auth
+            )
+        )
+        await _until(lambda: model.waiting == 1)
+        assert runs.total == 1 and runs.owners == {agent.owner_id: 1}
+        model.release.set()
+        r = await sent
+    assert r.status_code == 200 and "result" in r.json(), r.text
+    await _until(lambda: runs.total == 0)
+
+
+async def test_a2a_run_keeps_its_slot_when_the_caller_goes(app, settings):
+    """The caller disconnects mid-run: the SDK goes on running the message, and its slot is
+    held until the run ends."""
+    model = HeldModel()
+    use_fake_model(app, model)
+    agent = await deploy_native(app)
+    runs = app.state.native_runs
+    async with public_client(app) as pub:
+        sent = asyncio.create_task(
+            pub.post(f"/agents/{agent.slug}/a2a", json=_a2a("hi"), headers=agent.auth)
+        )
+        await _until(lambda: model.waiting == 1)
+        sent.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sent
+        await asyncio.sleep(0.05)
+        assert model.waiting == 1  # the run outlived its request
+        assert runs.total == 1  # and still holds its slot
+        model.release.set()
+    await _until(lambda: runs.total == 0 and model.waiting == 0)
+
+
+async def test_a2a_over_the_ceiling_is_a_json_rpc_error(app, settings):
+    app.state.settings = settings.model_copy(update={"agent_runs_per_owner_max": 1})
+    model = HeldModel()
+    use_fake_model(app, model)
+    agent = await deploy_native(app)
+    async with public_client(app) as pub:
+        held = asyncio.create_task(pub.post(agent.runs, json=ASK, headers=agent.auth))
+        await _until(lambda: model.waiting == 1)
+        r = await pub.post(f"/agents/{agent.slug}/a2a", json=_a2a("hi"), headers=agent.auth)
+        assert r.status_code == 200, r.text
+        assert r.json()["error"]["message"] == TOO_MANY["detail"]
+        model.release.set()
+        assert (await held).status_code == 200
+    assert app.state.native_runs.total == 0
+    assert len(model.requests) == 1  # the refused message never reached the model
+
+
+async def test_a2a_blocking_send_counts_once(app, settings):
+    """A blocking send at a per-owner ceiling of 1 runs: it takes one slot, not two."""
+    app.state.settings = settings.model_copy(update={"agent_runs_per_owner_max": 1})
+    model = HeldModel()
+    use_fake_model(app, model)
+    agent = await deploy_native(app)
+    runs = app.state.native_runs
+    async with public_client(app) as pub:
+        sent = asyncio.create_task(
+            pub.post(f"/agents/{agent.slug}/a2a", json=_a2a("hi"), headers=agent.auth)
+        )
+        await _until(lambda: model.waiting == 1)
+        assert runs.total == 1
+        model.release.set()
+        r = await sent
+    assert r.status_code == 200 and "result" in r.json(), r.text
+    assert runs.total == 0

@@ -5,6 +5,7 @@ contextId is a conversation.
 """
 
 import logging
+from collections.abc import Callable
 
 from a2a.helpers.proto_helpers import get_message_text, new_text_message
 from a2a.server.agent_execution import AgentExecutor, RequestContext
@@ -37,15 +38,35 @@ CARD_PATH = "/.well-known/agent-card.json"
 RPC_PATH = "/a2a"
 
 
+TOO_MANY_MESSAGE = "Too many agent runs are going at once. Try again in a moment."
+
+# Takes one run slot (the router's ceilings): its release, or None when none is free.
+RunSlot = Callable[[], Callable[[], None] | None]
+
+
 class RunFailed(Exception):
     """Sent back as the JSON-RPC error; the message is safe to show."""
 
 
 class Executor(AgentExecutor):
-    def __init__(self, runner: Runner) -> None:
+    """`run_slot`: each message's run holds a slot for its whole life. The SDK may run the
+    executor after the HTTP answer (a non-blocking send, a caller gone), so the ceiling is
+    counted here, not per request."""
+
+    def __init__(self, runner: Runner, run_slot: RunSlot | None = None) -> None:
         self.runner = runner
+        self.run_slot = run_slot
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        release = self.run_slot() if self.run_slot is not None else _nothing
+        if release is None:
+            raise RunFailed(TOO_MANY_MESSAGE)
+        try:
+            await self._execute(context, event_queue)
+        finally:
+            release()
+
+    async def _execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         text = get_message_text(context.message) if context.message else ""
         try:
             conversation_id = await self.runner.conversation_for_context(context.context_id)
@@ -102,10 +123,20 @@ def agent_card(config: AgentConfig, url: str) -> AgentCard:
     )
 
 
-def build_a2a(runner: Runner, config: AgentConfig, public_url: str | None) -> list[BaseRoute]:
-    """The card names `public_url` (else the request's base URL) + `/a2a`."""
+def _nothing() -> None:
+    return None
+
+
+def build_a2a(
+    runner: Runner,
+    config: AgentConfig,
+    public_url: str | None,
+    run_slot: RunSlot | None = None,
+) -> list[BaseRoute]:
+    """The card names `public_url` (else the request's base URL) + `/a2a`. With `run_slot`,
+    every message's run counts against the ceilings it takes from (else none)."""
     handler = DefaultRequestHandler(
-        agent_executor=Executor(runner),
+        agent_executor=Executor(runner, run_slot),
         task_store=InMemoryTaskStore(),
         agent_card=agent_card(config, RPC_PATH),
     )
