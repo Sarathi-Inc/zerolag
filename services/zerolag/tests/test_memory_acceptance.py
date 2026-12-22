@@ -28,6 +28,7 @@ from test_employees import _employee, _routine_thread
 from test_memory_jobs import _ctx, _ended, _memories, _memory_messages, _remember
 from test_tools_gateway import _token
 
+from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
 from zerolag.assistant.models import AssistantMessage, AssistantStep, AssistantThread
@@ -189,7 +190,7 @@ async def _search(app, owner_id: str, query: str, agent_id: str | None = None) -
         found = await recall.search(
             db,
             app,
-            owner_id=owner_id,
+            reader=await db.get(User, owner_id),
             agent_id=agent_id or ctx.agent_id,
             query=query,
             limit=8,

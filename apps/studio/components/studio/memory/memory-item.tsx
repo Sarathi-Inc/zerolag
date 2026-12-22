@@ -2,14 +2,15 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Lock, Pencil, Pin, X } from "lucide-react";
+import { Lock, Pencil, Pin, Share2, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { threadHref } from "@/lib/assistant";
-import { day, deleteMemory, editMemory, kindLabel, pinMemory, shortDay, sourceLine, type MemoryRow } from "@/lib/memory";
+import { MEMORY_SHARE, SHARED_MARK, canShareMemory, day, deleteMemory, editMemory, kindLabel, pinMemory, shortDay, sourceLine, type MemoryRow } from "@/lib/memory";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { MemoryShareDialog } from "./memory-share-dialog";
 import { cn } from "@/lib/utils";
 
 const LOCKED_OWN = "Locked (you wrote it)";
@@ -29,6 +30,7 @@ export function MemoryItem({
   const [draft, setDraft] = useState(m.text);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [sharing, setSharing] = useState(false);
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -92,6 +94,11 @@ export function MemoryItem({
                 Inferred
               </span>
             ) : null}
+            {m.shared ? (
+              <span className="inline-flex h-5 items-center rounded-full bg-primary-soft px-2 text-[11.5px] font-medium text-primary-ink">
+                {SHARED_MARK}
+              </span>
+            ) : null}
             {m.locked && !m.pinned ? (
               <span className="inline-flex items-center text-muted" title={LOCKED_OWN}>
                 <Lock className="size-3.5" aria-hidden="true" />
@@ -137,6 +144,19 @@ export function MemoryItem({
               <Pin />
             </Button>
           ) : null}
+          {canShareMemory(m) || m.shared ? (
+            <Button
+              size="icon"
+              variant="tertiary"
+              disabled={busy}
+              aria-label={MEMORY_SHARE}
+              title={MEMORY_SHARE}
+              className={cn("size-8 text-muted", m.shared && "bg-primary-soft text-primary-ink")}
+              onClick={() => setSharing(true)}
+            >
+              <Share2 />
+            </Button>
+          ) : null}
           <Button
             size="icon"
             variant="tertiary"
@@ -164,6 +184,7 @@ export function MemoryItem({
           </Button>
         </div>
       ) : null}
+      {sharing ? <MemoryShareDialog id={m.id} open={sharing} onOpenChange={setSharing} onChanged={onChanged} /> : null}
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}

@@ -298,6 +298,10 @@ async def _take_out(db: AsyncSession, org_id: str, target: OrgMember) -> None:
     await db.delete(target)
     await db.flush()
     await create_personal_org(db, user)
+    # Cards routed to them as a shared connection's approver go to each connection's owner.
+    from zerolag.connections.approvals import reroute_from
+
+    await reroute_from(db, target.user_id)
     await _stop_out_of_reach(db, others)
 
 

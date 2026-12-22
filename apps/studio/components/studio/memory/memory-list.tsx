@@ -14,6 +14,7 @@ import {
   kindLabel,
   showWarning,
   splitMemories,
+  type SharedMemory,
   type MemoryFilter,
   type MemoryKind,
   type MemoryRow,
@@ -22,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SharedMemories } from "./shared-memories";
 import { MemoryItem } from "./memory-item";
 import { MemoryWaiting } from "./memory-waiting";
 
@@ -77,10 +79,13 @@ function AddMemory({ onAdded }: { onAdded: () => void }) {
 export function MemoryList({
   memories,
   count,
+  shared = [],
   onChanged,
 }: {
   memories: MemoryRow[];
   count: number;
+  /** facts colleagues shared with the person */
+  shared?: SharedMemory[];
   onChanged: () => void;
 }) {
   const [filter, setFilter] = useState<MemoryFilter>("all");
@@ -145,6 +150,7 @@ export function MemoryList({
           </details>
         ) : null}
       </section>
+      <SharedMemories rows={shared} />
     </div>
   );
 }

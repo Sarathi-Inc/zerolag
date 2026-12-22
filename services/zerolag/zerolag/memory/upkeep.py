@@ -176,6 +176,7 @@ async def _merge(db: AsyncSession, x: Memory, y: Memory, settings: Settings | No
     owner_id, drop_id, hash_ = drop.owner_id, drop.id, drop.text_hash
     await store._purge(db, drop, settings)
     store._event(db, owner_id, "merged", actor="system", memory_id=drop_id, text_hash=hash_)
+    await store.unshare_if_unfit(db, keep, actor="system")  # e.g. it took on `sensitive`
 
 
 async def _suggest_close(db: AsyncSession, x: Memory, y: Memory) -> bool:

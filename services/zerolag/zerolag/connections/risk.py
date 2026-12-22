@@ -66,6 +66,22 @@ def _load_sql_actions(path: Path) -> dict[str, str]:
     return {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
 
 
+@lru_cache(maxsize=4)
+def _load_draft_actions(path: Path) -> frozenset[str]:
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return frozenset()
+    raw = data.get("draft") or []
+    return frozenset(str(a) for a in raw) if isinstance(raw, list) else frozenset()
+
+
+def is_draft(action: str, risk: Risk, overrides_path: Path | None = None) -> bool:
+    """A listed draft (config `draft:`): a write that publishes nothing. Anything that isn't
+    a plain write (a send, a delete, a pay) is never a draft, listed or not."""
+    return risk == "write" and action in _load_draft_actions(overrides_path or RISK_CONFIG)
+
+
 def _one_hint(h: str) -> Risk | None:
     h = h.strip().lower()
     if h in _LEVELS:

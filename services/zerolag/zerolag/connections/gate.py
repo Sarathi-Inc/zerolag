@@ -4,13 +4,18 @@ Order (the first that applies wins):
 
 1. a collaborator's test: ask (every call, reads too);
 2. a read: run;
-3. Delegate over a personal token, a dev token (no agent), or a risk that rules never cover
+3. a colleague's shared connection: ask, for every write and send the share's level allows
+   (checked before this). A listed draft asks the person, as on their own connection; anything
+   more asks the share's approver (`tools._ask`). "Always allow" rules and the daily
+   auto-limit never apply to a shared connection, so it is never more permissive than the
+   person's own;
+4. Delegate over a personal token, a dev token (no agent), or a risk that rules never cover
    (delete, pay): ask;
-4. a send whose recipients live elsewhere (a Gmail draft): find them with the configured read;
+5. a send whose recipients live elsewhere (a Gmail draft): find them with the configured read;
    none found: ask;
-5. no rule of this agent covers the call (connections/scopes.py): ask;
-6. the agent's automatic calls in the last 24 hours reached its daily limit: ask, with a note;
-7. run, recording the rule.
+6. no rule of this agent covers the call (connections/scopes.py): ask;
+7. the agent's automatic calls in the last 24 hours reached its daily limit: ask, with a note;
+8. run, recording the rule.
 
 `app_run` and `app_propose` both use `decide`, so a batch can never do what a single call
 can't. Rules only ever skip a card; nothing here can make a card's action run.
@@ -27,7 +32,7 @@ from sqlalchemy import func, select, update
 
 from zerolag.builder.models import Project
 from zerolag.connections import approvals, scopes
-from zerolag.connections.models import AppCall
+from zerolag.connections.models import AppCall, Connection
 from zerolag.connections.risk import Risk, call_risk
 from zerolag.proxy.tokens import OUTSIDE_DELEGATE, ModelToken
 
@@ -66,12 +71,18 @@ async def decide(
     *,
     helper: bool,
     lookup: Lookup | None = None,
+    connection: Connection | None = None,
+    shared: bool = False,
 ) -> Decision:
+    """`connection` is the one the call would use (recorded on a reserved audit row);
+    `shared`, that it is a colleague's, shared with the person."""
     risk = call_risk(app, action, base_risk, args)
     if helper:
         return Decision(False, risk)
     if risk == "read":
         return Decision(True, risk)
+    if shared:
+        return Decision(False, risk)
     if (
         token.agent_id is None
         or token.purpose == OUTSIDE_DELEGATE
@@ -121,6 +132,8 @@ async def decide(
             duration_ms=0,
             args_sha256=_args_hash(args),
             rule_id=rule.id,
+            connection_id=connection.id if connection is not None else None,
+            connection_owner_id=connection.owner_id if connection is not None else None,
         )
         db.add(call)
         await db.commit()

@@ -5,6 +5,16 @@ A read runs at once. Anything else runs at once only under the owner's standing 
 otherwise it becomes an approval the owner answers in Studio, and the agent is told to wait.
 Agents never approve: these tools can only ask and look.
 
+The connection a call uses is the person's own for that app, else a colleague's shared with
+them (`service.connection_for_run`). On a shared one, the share's level (read on every call)
+decides which actions may run at all (`orgs.access.connection_allows`, by the action's
+`classify` risk); the provider is always called as the connection's owner; Zerolag's composite
+actions need the person's own connection; and nothing runs under "always allow". Every
+write there waits: a draft for the person, anything more for the share's approver, on a card
+pinned to that connection (`_ask`). Only the person's Delegate and AI employees use a shared
+connection (`SHARED_PURPOSES`): never a developer token, a preview or deployed agent, or a
+collaborator's test. A batch asking about a shared connection asks about nothing else.
+
 Service-only. The registered ToolDefs carry the name, description and input schema; the gateway
 swaps in `runner(...)` for the call, because the tools need the calling token and the database.
 """
@@ -26,21 +36,29 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
+from zerolag.assistant.identity import may_use_shared
 from zerolag.connections import approvals, composite, crypto, gate, scopes
 from zerolag.connections.approvals import ApprovalError, ItemIn
 from zerolag.connections.composio import MSG_RECONNECT, ComposioError
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import AgentAppPermission, AppCall, Connection
 from zerolag.connections.provider import ActionInfo, ConnectionProvider
-from zerolag.connections.risk import call_risk, classify, sql_actions
+from zerolag.connections.risk import call_risk, classify, is_draft, sql_actions
 from zerolag.connections.service import (
     NEEDS_RECONNECT,
-    connection_for,
+    connection_for_run,
     provider_for,
     providers,
     refusal_for,
 )
 from zerolag.knowledge.tool import project_id_for
+from zerolag.orgs.access import (
+    best_connection_shares,
+    connection_allows,
+    connection_shares,
+)
+from zerolag.orgs.models import Share
 from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
@@ -69,6 +87,12 @@ PROVIDER_TIMEOUT_S = 15
 APPS_SHOWN = 25
 ACTION_NAME = re.compile(r"[A-Za-z0-9_.:-]+")
 ACTIONS_TTL_S = 300
+SHARED_DOESNT_ALLOW = "That shared {app} connection doesn't allow this."
+NEEDS_OWN = "This action needs your own {app} connection."
+SHARED_ALONE = "Ask for actions on a shared connection on their own."
+# The tokens that may use a colleague's shared connection: the person's Delegate (in Zerolag
+# or over a personal token) and their AI employees' jobs.
+SHARED_PURPOSES = ("assistant", "assistant_outside", "employee")
 
 _SLUG = {"type": "string", "minLength": 1, "maxLength": 100}
 
@@ -294,6 +318,7 @@ async def apps_list(request: Request, token: ModelToken, query: str) -> dict:
                 )
             ).all()
         )
+        shared = await _shared_apps(db, token, {c.app for c in owned})
     allowed: set[str] | None = None
     if token.agent_id is not None:  # agent tokens see only their permitted apps; dev sees all
         async with request.app.state.sessionmaker() as db:
@@ -308,6 +333,8 @@ async def apps_list(request: Request, token: ModelToken, query: str) -> dict:
                     )
                 ).all()
             )
+            if await may_use_shared(db, owner_id, token.agent_id):
+                allowed |= set(shared)
     names: dict[str, str] = {}
     catalogue: list[tuple[str, str]] = []
     for provider in providers(request.app).values():
@@ -322,6 +349,7 @@ async def apps_list(request: Request, token: ModelToken, query: str) -> dict:
     if allowed is not None:
         owned = [c for c in owned if c.app in allowed]
         catalogue = [(s, n) for s, n in catalogue if s in allowed]
+        shared = {a: v for a, v in shared.items() if a in allowed}
     # Best status per app: active first.
     for conn in sorted(owned, key=lambda c: c.status != "active"):
         if conn.app in seen:
@@ -337,6 +365,23 @@ async def apps_list(request: Request, token: ModelToken, query: str) -> dict:
                 "status": conn.status,
                 "connected": conn.status == "active",
                 "needs_action": _needs_action(conn.status),
+            }
+        )
+    # A colleague's connection shared with the person, for an app they haven't connected.
+    for slug, (level, by, label) in shared.items():
+        name = names.get(slug) or label or slug
+        if slug in seen or (q and q not in slug.lower() and q not in name.lower()):
+            continue
+        seen.add(slug)
+        apps.append(
+            {
+                "app": slug,
+                "name": name,
+                "status": "active",
+                "connected": True,
+                "needs_action": None,
+                "shared_by": by,
+                "level": level,
             }
         )
     for slug, name in catalogue:
@@ -355,19 +400,46 @@ async def apps_list(request: Request, token: ModelToken, query: str) -> dict:
     return {"apps": apps}
 
 
-async def _list_actions(request: Request, owner_id: str, conn: Connection) -> list[ActionInfo]:
-    """The provider's actions for the owner's app, cached for five minutes."""
+async def _shared_apps(
+    db: AsyncSession, token: ModelToken, own_apps: set[str]
+) -> dict[str, tuple[str, str, str]]:
+    """Apps the person hasn't connected themselves but a colleague shares with them: each
+    app's level, who shared it (their email) and the connection's label. None for a
+    collaborator's test (a share reaches its audience, never their collaborators)."""
+    if not _may_use_shares(token):
+        return {}
+    person = await db.get(User, token.owner_id)
+    if person is None:
+        return {}
+    best = best_connection_shares(await connection_shares(db, person))
+    best = {a: v for a, v in best.items() if a not in own_apps}
+    owners = {s.owner_id for s, _ in best.values()}
+    emails = dict(
+        (await db.execute(select(User.id, User.email).where(User.id.in_(owners)))).all()
+        if owners
+        else []
+    )
+    return {a: (s.level, emails.get(s.owner_id, ""), c.label) for a, (s, c) in best.items()}
+
+
+def _app_name(conn: Connection) -> str:
+    return conn.label or conn.app
+
+
+async def _list_actions(request: Request, conn: Connection) -> list[ActionInfo]:
+    """The provider's actions for the connection, asked for as (and cached for five minutes
+    under) the connection's owner: a colleague's shared connection lists its owner's account."""
     provider = provider_for(request.app, conn)
     if provider is None:
         return []
     cache: dict | None = getattr(request.app.state, "app_actions_cache", None)
     if cache is None:
         cache = request.app.state.app_actions_cache = {}
-    key = (owner_id, conn.provider, conn.app)
+    key = (conn.owner_id, conn.provider, conn.app)
     hit = cache.get(key)
     if hit is not None and time.monotonic() - hit[0] < ACTIONS_TTL_S:
         return hit[1]
-    actions = await provider.list_actions(owner_id, conn.app)
+    actions = await provider.list_actions(conn.owner_id, conn.app)
     cache[key] = (time.monotonic(), actions)
     return actions
 
@@ -376,29 +448,68 @@ async def app_actions(request: Request, token: ModelToken, app_slug: str) -> Too
     if _helper(token) and token.agent_id is None:
         return ToolResult(ok=False, error=NOT_ALLOWED)
     async with request.app.state.sessionmaker() as db:
-        if token.agent_id is not None and not await _agent_may_use(
-            db, token.owner_id, token.agent_id, app_slug, None
-        ):
+        conn, share = await _connection(db, token, app_slug)
+        if not await _permitted(db, token, app_slug, None, share):
             return ToolResult(ok=False, error=NOT_ALLOWED)
-        conn = await connection_for(db, token.owner_id, app_slug)
         if sentence := refusal_for(conn):
             return ToolResult(ok=False, error=sentence)
     assert conn is not None
     try:
-        actions = await _list_actions(request, token.owner_id, conn)
+        actions = await _list_actions(request, conn)
     except ComposioError as exc:
         return ToolResult(ok=False, error=str(exc))
     except Exception:  # noqa: BLE001
         return ToolResult(ok=False, error=FAILED)
-    return ToolResult(ok=True, result={"actions": [_action_view(app_slug, a) for a in actions]})
+    if share is not None:  # only what the share's level lets the person run
+        actions = [
+            a
+            for a in actions
+            if sql_actions().get(a.name) is not None
+            or connection_allows(share.level, a.name, classify(app_slug, a))
+        ]
+    views = [_action_view(app_slug, a, shared=share is not None) for a in actions]
+    return ToolResult(ok=True, result={"actions": views})
 
 
-def _action_view(app_slug: str, a: ActionInfo) -> dict:
-    """One action as agents see it: its risk, whether the owner can ever always allow it, and
-    the action to prefer when that one can be (config `prefer`)."""
+def _may_use_shares(token: ModelToken) -> bool:
+    """Only the person's Delegate and AI employees use a colleague's shared connection. A
+    collaborator's test never does: the share reaches the owner, not their collaborators."""
+    return token.purpose in SHARED_PURPOSES and token.agent_id is not None and not _helper(token)
+
+
+async def _connection(
+    db: AsyncSession, token: ModelToken, app_slug: str
+) -> tuple[Connection | None, Share | None]:
+    """The connection this call uses (`service.connection_for_run`), a shared one only for
+    the tokens that may use one (`_may_use_shares`)."""
+    conn, share = await connection_for_run(db, token.owner_id, app_slug)
+    if share is not None and not _may_use_shares(token):
+        return None, None
+    return conn, share
+
+
+async def _permitted(
+    db: AsyncSession, token: ModelToken, app_slug: str, action: str | None, share: Share | None
+) -> bool:
+    """The agent may use this app and action: its own permission row (dev tokens: any app).
+    The person's Delegate has no row for a colleague's shared connection; it may use one that
+    is shared with them now (the level is checked at the call)."""
+    if token.agent_id is None:
+        return True
+    if await _agent_may_use(db, token.owner_id, token.agent_id, app_slug, action):
+        return True
+    return share is not None and await may_use_shared(db, token.owner_id, token.agent_id)
+
+
+def _action_view(app_slug: str, a: ActionInfo, *, shared: bool = False) -> dict:
+    """One action as agents see it: its risk, whether the owner can ever always allow it (never
+    on a colleague's shared connection), and the action to prefer when that one can be (config
+    `prefer`)."""
     risk = classify(app_slug, a)
     sql = sql_actions().get(a.name) is not None
-    allowable = sql or (risk in scopes.STANDING_RISKS and not scopes.is_unscoped_send(a.name, risk))
+    allowable = not shared and (
+        sql or (risk in scopes.STANDING_RISKS and not scopes.is_unscoped_send(a.name, risk))
+    )
     out: dict[str, Any] = {
         "name": a.name,
         "description": a.description,
@@ -494,8 +605,10 @@ async def record_app_call(
     duration_ms: int,
     args: dict,
     rule_id: str | None = None,
+    connection: Connection | None = None,
 ) -> None:
-    """One audit row: the arguments' hash, never the arguments."""
+    """One audit row: the arguments' hash, never the arguments. `owner_id` is the person who
+    made the call; the connection's owner is recorded as in whose name it ran."""
     async with sessionmaker() as db:
         db.add(
             AppCall(
@@ -509,6 +622,8 @@ async def record_app_call(
                 duration_ms=duration_ms,
                 args_sha256=args_hash(args),
                 rule_id=rule_id,
+                connection_id=connection.id if connection is not None else None,
+                connection_owner_id=connection.owner_id if connection is not None else None,
             )
         )
         await db.commit()
@@ -524,9 +639,12 @@ async def _audit(
     started: float,
     args: dict,
     rule_id: str | None = None,
+    connection: Connection | None = None,
 ) -> None:
     try:
-        await _write_audit(request, token, app_slug, action, risk, outcome, started, args, rule_id)
+        await _write_audit(
+            request, token, app_slug, action, risk, outcome, started, args, rule_id, connection
+        )
     except Exception as exc:  # noqa: BLE001 - the call already happened; the answer still goes out
         log.error("failed to write app call audit: %s", type(exc).__name__)
 
@@ -541,6 +659,7 @@ async def _write_audit(
     started: float,
     args: dict,
     rule_id: str | None = None,
+    connection: Connection | None = None,
 ) -> None:
     await record_app_call(
         request.app.state.sessionmaker,
@@ -554,6 +673,7 @@ async def _write_audit(
         duration_ms=int((time.monotonic() - started) * 1000),
         args=args,
         rule_id=rule_id,
+        connection=connection,
     )
 
 
@@ -568,14 +688,28 @@ def _helper(token: ModelToken) -> bool:
     return getattr(token, "actor_user_id", None) is not None
 
 
-def _waiting(approval_id: str, token: ModelToken, **kw: Any) -> dict:
+def _waiting(approval_id: str, token: ModelToken, approver: str | None = None, **kw: Any) -> dict:
+    """`approver`: the email of the share's approver who answers it (None: the person)."""
+    if approver:
+        message = approvals.MSG_WAITING_FOR.format(email=approver)
+    else:
+        message = approvals.MSG_WAITING_OWNER if _helper(token) else approvals.MSG_WAITING
     return {
         "ok": False,
         "status": "approval_required",
         "approval_id": approval_id,
-        "message": approvals.MSG_WAITING_OWNER if _helper(token) else approvals.MSG_WAITING,
+        "message": message,
         **kw,
     }
+
+
+async def _approver_email(db: AsyncSession, approval: Any) -> str | None:
+    """The email of who answers a card routed to a shared connection's approver, else None."""
+    if not approvals.routed_elsewhere(approval):
+        return None
+    return (
+        await db.scalar(select(User.email).where(User.id == approval.approver_id)) or "someone else"
+    )
 
 
 async def execute(
@@ -590,9 +724,13 @@ async def execute(
 ) -> tuple[bool, Any]:
     """Run one action through its provider: (True, capped result) or (False, a plain sentence).
 
-    A composite action runs Zerolag's own steps (it needs `app`). A revoked grant marks the
-    connection expired. Never the provider's own text."""
+    `owner_id` is the person the call is for. The provider is always called as the
+    connection's owner, who is someone else on a colleague's shared connection. A composite
+    action runs Zerolag's own steps (it needs `app`) and only on the person's own connection.
+    A revoked grant marks the connection expired. Never the provider's own text."""
     comp = composite.get(conn.app, action)
+    if comp is not None and owner_id != conn.owner_id:
+        return False, NEEDS_OWN.format(app=_app_name(conn))
     try:
         if comp is not None:
             if app is None:
@@ -602,7 +740,7 @@ async def execute(
             )
         else:
             out = await asyncio.wait_for(
-                provider.execute(owner_id, conn, action, args), PROVIDER_TIMEOUT_S
+                provider.execute(conn.owner_id, conn, action, args), PROVIDER_TIMEOUT_S
             )
     except composite.FileError as exc:
         return False, str(exc)
@@ -625,20 +763,37 @@ async def execute(
 
 
 class _Refusal:
-    def __init__(self, sentence: str, outcome: str = "refused", risk: str = "unclassified"):
-        self.sentence, self.outcome, self.risk = sentence, outcome, risk
+    def __init__(
+        self,
+        sentence: str,
+        outcome: str = "refused",
+        risk: str = "unclassified",
+        conn: Connection | None = None,
+    ):
+        self.sentence, self.outcome, self.risk, self.conn = sentence, outcome, risk, conn
 
 
 class _Gated:
-    def __init__(self, conn: Connection, provider: ConnectionProvider, info: ActionInfo, risk: str):
+    def __init__(
+        self,
+        conn: Connection,
+        provider: ConnectionProvider,
+        info: ActionInfo,
+        risk: str,
+        share: Share | None = None,
+    ):
         self.conn, self.provider, self.info, self.risk = conn, provider, info, risk
+        # The share it came through: a colleague's connection, shared with the person.
+        self.share = share
 
 
 async def _gate(
-    request: Request, token: ModelToken, app_slug: str, action: str
+    request: Request, token: ModelToken, app_slug: str, action: str, args: dict
 ) -> "_Gated | _Refusal":
     """Plan 1's checks, in order, up to and including the risk: the action name, the agent's
-    permission, the owner's active connection, and the provider's exact listing entry."""
+    permission, the active connection the call uses, and the provider's exact listing entry.
+    On a colleague's shared connection, composites are refused and the share's level must
+    allow the call's risk (the share as read now, never a cached one)."""
     # 1. a plain action name (nothing path-like reaches a provider)
     if not ACTION_NAME.fullmatch(action):
         return _Refusal(BAD_ACTION)
@@ -649,34 +804,41 @@ async def _gate(
     if _helper(token) and token.agent_id is None:
         return _Refusal(NOT_ALLOWED)
     async with request.app.state.sessionmaker() as db:
+        # the connection the call would use: the person's own, else a colleague's shared one
+        conn, share = await _connection(db, token, app_slug)
         # 2. the agent may use this app and action (dev tokens: any connected app)
-        if token.agent_id is not None and not await _agent_may_use(
-            db, token.owner_id, token.agent_id, app_slug, action
-        ):
+        if not await _permitted(db, token, app_slug, action, share):
             return _Refusal(NOT_ALLOWED)
-        # 3. the owner's own connection, active
-        conn = await connection_for(db, token.owner_id, app_slug)
+    # 3. that connection, active
     if sentence := refusal_for(conn):
         return _Refusal(sentence)
     assert conn is not None
     provider = provider_for(request.app, conn)
     if provider is None:
-        return _Refusal(NEEDS_RECONNECT)
+        return _Refusal(NEEDS_RECONNECT, conn=conn)
     # 4. the risk comes from the provider's own entry for this exact action name. No entry
     # (or no listing) means no run and no approval: fail closed. Zerolag's own composite
-    # actions carry their own entry.
+    # actions carry their own entry, and need the person's own connection.
     comp = composite.get(app_slug, action)
     if comp is not None:
+        if share is not None:
+            return _Refusal(NEEDS_OWN.format(app=_app_name(conn)), risk="write", conn=conn)
         return _Gated(conn, provider, comp.info, classify(app_slug, comp.info))
     try:
-        listed = await _list_actions(request, token.owner_id, conn)
+        listed = await _list_actions(request, conn)
     except Exception as exc:  # noqa: BLE001
         log.info("couldn't list actions for risk: %s", type(exc).__name__)
-        return _Refusal(FAILED, "error")
+        return _Refusal(FAILED, "error", conn=conn)
     info = next((a for a in listed if a.name == action), None)
     if info is None:
-        return _Refusal(BAD_ACTION, risk="write")  # unknown means write
-    return _Gated(conn, provider, info, classify(app_slug, info))
+        return _Refusal(BAD_ACTION, risk="write", conn=conn)  # unknown means write
+    risk = classify(app_slug, info)
+    # 5. a shared connection runs only what its level allows (a SQL action by its query)
+    if share is not None:
+        call = call_risk(app_slug, action, risk, args)
+        if not connection_allows(share.level, action, call):
+            return _Refusal(SHARED_DOESNT_ALLOW.format(app=_app_name(conn)), risk=call, conn=conn)
+    return _Gated(conn, provider, info, risk, share)
 
 
 def _label(info: ActionInfo, given: str = "") -> str:
@@ -684,11 +846,26 @@ def _label(info: ActionInfo, given: str = "") -> str:
 
 
 async def _ask(
-    request: Request, token: ModelToken, summary: str, items: list[ItemIn]
-) -> "str | ApprovalError":
-    """Create (or find the identical pending) approval; its id, or the refusal."""
+    request: Request,
+    token: ModelToken,
+    summary: str,
+    items: list[ItemIn],
+    shared: "_Gated | None" = None,
+) -> "tuple[str, str | None] | ApprovalError":
+    """Create (or find the identical pending) approval: its id and the email of who answers
+    it when that isn't the person, or the refusal.
+
+    `shared`: the colleague's shared connection every item is on. The card is pinned to it;
+    a card of drafts asks the person, anything more the share's approver (as of now), or the
+    connection's owner when the named approver is the person asking."""
+    connection_id = approver_id = None
     try:
         async with request.app.state.sessionmaker() as db:
+            if shared is not None and shared.share is not None:
+                connection_id = shared.conn.id
+                if not all(is_draft(i.action, i.risk) for i in items):  # type: ignore[arg-type]
+                    # never one's own: the owner answers then
+                    approver_id = await approvals.card_approver(db, shared.share, token.owner_id)
             approval = await approvals.create(
                 db,
                 owner_id=token.owner_id,
@@ -698,14 +875,17 @@ async def _ask(
                 items=items,
                 settings=request.app.state.settings,
                 requested_by=getattr(token, "actor_user_id", None),
+                connection_id=connection_id,
+                approver_id=approver_id,
             )
             approval_id = approval.id
+            approver = await _approver_email(db, approval)
             await db.commit()
     except ApprovalError as exc:
         return exc
     except ConnectionsError as exc:
         return ApprovalError(str(exc))
-    return approval_id
+    return approval_id, approver
 
 
 async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult:
@@ -713,18 +893,26 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
     app_slug, action, args = data["app"], data["action"], data.get("args") or {}
     sm = request.app.state.sessionmaker
 
-    async def refuse(sentence: str, outcome: str = "refused", risk: str = "unclassified"):
-        await _audit(request, token, app_slug, action, risk, outcome, started, args)
+    async def refuse(
+        sentence: str,
+        outcome: str = "refused",
+        risk: str = "unclassified",
+        conn: Connection | None = None,
+    ):
+        await _audit(
+            request, token, app_slug, action, risk, outcome, started, args, connection=conn
+        )
         return _shape(False, risk, status=outcome, error=sentence)
 
-    gated = await _gate(request, token, app_slug, action)
+    gated = await _gate(request, token, app_slug, action, args)
     if isinstance(gated, _Refusal):
-        return await refuse(gated.sentence, gated.outcome, gated.risk)
+        return await refuse(gated.sentence, gated.outcome, gated.risk, gated.conn)
     helper = _helper(token)
     # 5. the per-agent rate limit. Refused calls count too: an agent can't probe the gate free.
     if await _admit(request, token) is None:
-        return await refuse(TOO_FAST, risk=gated.risk)
-    # 6. run now, or ask: reads, and writes or sends a rule of this agent covers (gate.py)
+        return await refuse(TOO_FAST, risk=gated.risk, conn=gated.conn)
+    # 6. run now, or ask: reads, and writes or sends a rule of this agent covers (gate.py);
+    # on a shared connection, reads only (no rule ever applies there: every write asks)
     decision = await gate.decide(
         sm,
         token,
@@ -734,17 +922,21 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
         args,
         helper=helper,
         lookup=_lookup_for(request, token, gated),
+        connection=gated.conn,
+        shared=gated.share is not None,
     )
     risk = decision.risk
     if not decision.run:
         # 6a. the owner decides in Studio; the agent waits (a collaborator's test: always)
         label = _label(gated.info)
         item = ItemIn(app_slug, action, risk, args, label, note=decision.note)
-        asked = await _ask(request, token, label, [item])
+        asked = await _ask(request, token, label, [item], gated)
         if isinstance(asked, ApprovalError):
-            return await refuse(str(asked), risk=risk)
-        await _audit(request, token, app_slug, action, risk, "pending", started, args)
-        return ToolResult(ok=True, result=_waiting(asked, token), status="pending")
+            return await refuse(str(asked), risk=risk, conn=gated.conn)
+        await _audit(
+            request, token, app_slug, action, risk, "pending", started, args, connection=gated.conn
+        )
+        return ToolResult(ok=True, result=_waiting(asked[0], token, asked[1]), status="pending")
     # 6b. execute: a read, or a write/send a rule of this agent covers
     ok, out = await execute(
         sm, token.owner_id, gated.conn, gated.provider, action, args, app=request.app
@@ -756,9 +948,9 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
             return _shape(False, risk, status="error", error=out)
         return _shape(True, risk, result=out)
     if not ok:
-        return await refuse(out, "error", risk)
+        return await refuse(out, "error", risk, gated.conn)
     # 7. audit (the gateway records the ToolEvent)
-    await _audit(request, token, app_slug, action, risk, "ok", started, args)
+    await _audit(request, token, app_slug, action, risk, "ok", started, args, connection=gated.conn)
     return _shape(True, risk, result=out)
 
 
@@ -825,15 +1017,37 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
     gated: list[_Gated] = []
     for n, a in enumerate(actions, start=1):
         args = a.get("args") or {}
-        g = await _gate(request, token, a["app"], a["action"])
+        g = await _gate(request, token, a["app"], a["action"], args)
         if isinstance(g, _Refusal):
-            await _audit(request, token, a["app"], a["action"], g.risk, g.outcome, started, args)
+            await _audit(
+                request,
+                token,
+                a["app"],
+                a["action"],
+                g.risk,
+                g.outcome,
+                started,
+                args,
+                connection=g.conn,
+            )
             return ToolResult(
                 ok=True,
                 result={"ok": False, "error": g.sentence, "failed_action": n, "note": NOTE},
                 status=g.outcome,
             )
         gated.append(g)
+    # A card is answered by one person, so a batch that would ask about a colleague's shared
+    # connection asks about nothing else (refused before anything runs).
+    asking = [
+        g
+        for a, g in zip(actions, gated, strict=True)
+        if call_risk(a["app"], a["action"], g.risk, a.get("args") or {}) != "read"  # type: ignore[arg-type]
+    ]
+    shared = next((g for g in asking if g.share is not None), None)
+    if shared is not None and any(g.conn.id != shared.conn.id for g in asking):
+        return ToolResult(
+            ok=True, result={"ok": False, "error": SHARED_ALONE, "note": NOTE}, status="refused"
+        )
     # A collaborator's test runs nothing at once: every action, reads too, waits for the owner.
     helper = _helper(token)
 
@@ -848,6 +1062,8 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
             a.get("args") or {},
             helper=helper,
             lookup=_lookup_for(request, token, gated[i]),
+            connection=gated[i].conn,
+            shared=gated[i].share is not None,
         )
 
     # Reads are known from the risk alone; every other call is decided once, just before it
@@ -889,7 +1105,8 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
                 )
                 took = int((time.monotonic() - one) * 1000)
                 await _settle_event(request, events[0], ok, took)
-                await gate.settle(sm, d.call_id, ok, took)
+                if d.call_id is not None:  # its audit row was reserved by the gate
+                    await gate.settle(sm, d.call_id, ok, took)
                 entry = {"label": _label(g.info, a.get("label", "")), "app": a["app"]}
                 entry["action"] = a["action"]
                 entry.update(
@@ -901,6 +1118,7 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
         asks.append(i)
         notes[i] = note
     approval_id: str | None = None
+    approver: str | None = None
     if asks:
         items = [
             ItemIn(
@@ -913,16 +1131,26 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
             )
             for i in asks
         ]
-        asked = await _ask(request, token, summary, items)
+        asked = await _ask(request, token, summary, items, shared)
         if isinstance(asked, ApprovalError):
             return ToolResult(
                 ok=True, result={"ok": False, "error": str(asked), "note": NOTE}, status="refused"
             )
-        approval_id = asked
+        approval_id, approver = asked
         for i in asks:
             a = actions[i]
             args = a.get("args") or {}
-            await _audit(request, token, a["app"], a["action"], risks[i], "pending", started, args)
+            await _audit(
+                request,
+                token,
+                a["app"],
+                a["action"],
+                risks[i],
+                "pending",
+                started,
+                args,
+                connection=gated[i].conn,
+            )
     # The reads run a few at a time, so a batch fits in the gateway's time limit.
     slots = asyncio.Semaphore(PROPOSE_READS_AT_ONCE)
 
@@ -934,7 +1162,15 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
             ok, out = await execute(sm, token.owner_id, g.conn, g.provider, a["action"], args)
         await _settle_event(request, event_id, ok, int((time.monotonic() - one) * 1000))
         await _audit(
-            request, token, a["app"], a["action"], "read", "ok" if ok else "error", one, args
+            request,
+            token,
+            a["app"],
+            a["action"],
+            "read",
+            "ok" if ok else "error",
+            one,
+            args,
+            connection=g.conn,
         )
         entry = {
             "label": _label(g.info, a.get("label", "")),
@@ -960,7 +1196,7 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
         )
     return ToolResult(
         ok=True,
-        result=_waiting(approval_id, token, counts=counts, reads=done, note=NOTE),
+        result=_waiting(approval_id, token, approver, counts=counts, reads=done, note=NOTE),
         status="pending",
     )
 
@@ -998,6 +1234,7 @@ async def approval_status(request: Request, token: ModelToken, approval_id: str)
         status = approval.status
         if status == "pending" and approval.expires_at <= datetime.now(UTC):
             status = "expired"
+        approver = await _approver_email(db, approval) if status == "pending" else None
         items: list[dict] = []
         for item in approval.items:
             entry: dict[str, Any] = {
@@ -1028,7 +1265,9 @@ async def approval_status(request: Request, token: ModelToken, approval_id: str)
         "approval_id": approval_id,
         "status": status,
         "message": (
-            approvals.MSG_WAITING_OWNER
+            approvals.MSG_WAITING_FOR.format(email=approver)
+            if approver
+            else approvals.MSG_WAITING_OWNER
             if status == "pending" and _helper(token)
             else STATUS_MESSAGES[status]
         ),
