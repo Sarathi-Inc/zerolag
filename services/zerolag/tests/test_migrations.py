@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0077"]
+    assert script.get_heads() == ["0078"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 78)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 79)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1732,6 +1732,75 @@ def test_0075_payer_on_plan_versions_and_builds() -> None:
         run(
             "SELECT table_name FROM information_schema.columns WHERE column_name = 'payer_id' "
             "AND table_name IN ('prd_versions', 'builds')"
+        )
+    )
+    assert cols == []
+    command.upgrade(cfg, "head")
+
+
+def test_0078_org_totals_from_one_person_caps() -> None:
+    """0078: a one-person organisation takes its member's caps as its totals; a larger one
+    gets none; the time zone is the first admin's. The downgrade drops the columns."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0077")
+    for uid, daily, monthly, tz in (
+        ("u1", "12", "100", "'Asia/Kolkata'"),
+        ("u2", "30", "200", "'Europe/London'"),
+        ("u3", "40", "NULL", "'America/New_York'"),
+        ("u4", "NULL", "NULL", "NULL"),
+    ):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at, daily_cap_usd, "
+                f"monthly_cap_usd, timezone) VALUES ('{uid}', '{uid}@x.io', 'x', now(), "
+                f"{daily}, {monthly}, {tz})"
+            )
+        )
+    for oid in ("o1", "o2", "o4"):
+        asyncio.run(
+            run(f"INSERT INTO organisations (id, name, created_at) VALUES ('{oid}', 'n', now())")
+        )
+    for oid, uid, role, joined in (
+        ("o1", "u1", "admin", "now()"),
+        ("o2", "u3", "member", "now() - interval '2 days'"),
+        ("o2", "u2", "admin", "now() - interval '1 day'"),
+        ("o4", "u4", "admin", "now()"),
+    ):
+        asyncio.run(
+            run(
+                "INSERT INTO org_members (org_id, user_id, role, joined_at) "
+                f"VALUES ('{oid}', '{uid}', '{role}', {joined})"
+            )
+        )
+    command.upgrade(cfg, "0078")
+    rows = asyncio.run(
+        run("SELECT id, daily_cap_usd, monthly_cap_usd, timezone FROM organisations ORDER BY id")
+    )
+    assert [(r[0], r[1] and float(r[1]), r[2] and float(r[2]), r[3]) for r in rows] == [
+        ("o1", 12.0, 100.0, "Asia/Kolkata"),
+        ("o2", None, None, "Europe/London"),  # the first admin's, not the first member's
+        ("o4", None, None, None),
+    ]
+    command.downgrade(cfg, "0077")
+    cols = asyncio.run(
+        run(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = "
+            "'organisations' AND column_name IN ('daily_cap_usd', 'monthly_cap_usd', 'timezone')"
         )
     )
     assert cols == []

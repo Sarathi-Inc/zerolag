@@ -55,7 +55,7 @@ async def create_personal_org(db: AsyncSession, user: User) -> Organisation:
     """A one-person organisation: the person as admin, plus the Everyone department. Same
     shape as migration 0064's backfill."""
     now = datetime.now(UTC)
-    org = Organisation(name=PERSONAL_ORG_NAME, created_at=now)
+    org = Organisation(name=PERSONAL_ORG_NAME, created_at=now, timezone=user.timezone)
     db.add(org)
     await db.flush()
     db.add(OrgMember(org_id=org.id, user_id=user.id, role="admin", joined_at=now))
