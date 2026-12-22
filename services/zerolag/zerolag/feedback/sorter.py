@@ -375,6 +375,7 @@ async def _add_for_owner(
                 draft,
                 ADDED_SUMMARY,
                 actor=item.source,  # the owner, the collaborator or the token that rated it
+                actor_id=item.rater_id,  # a co-editor's item: the one who rated it
             )
     except saved.CaseRefused as e:
         item.status_note = str(e)

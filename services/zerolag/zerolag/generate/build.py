@@ -297,6 +297,7 @@ async def start_build(
     actor_user_id: str | None = None,
     spawn: bool = True,
     personal_token_id: str | None = None,
+    actor_id: str | None = None,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
@@ -307,7 +308,8 @@ async def start_build(
     built agent) the project keeps its status, so the live version stays usable while the
     change builds. With `spawn` False the caller runs the build itself: it must await
     `run_build` for the returned build at once (a team build does, member by member).
-    `personal_token_id`: the personal token that started it (its model tokens carry it)."""
+    `personal_token_id`: the personal token that started it (its model tokens carry it).
+    `actor_id`: the co-editor or collaborator who started it (named on its Changes line)."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -337,6 +339,8 @@ async def start_build(
         return build
     args = (app, project.id, build.id) if slots is None else (app, project.id, build.id, slots)
     kw: dict[str, Any] = {"actor": actor, "actor_user_id": actor_user_id}
+    if actor_id is not None:  # passed only when set
+        kw["actor_id"] = actor_id
     if personal_token_id is not None:  # passed only when set
         kw["personal_token_id"] = personal_token_id
     # what the build starts after it (its Hidden and Core tests, the saved-test check) counts
@@ -493,6 +497,7 @@ async def run_build(
     actor: str = "owner",
     actor_user_id: str | None = None,
     personal_token_id: str | None = None,
+    actor_id: str | None = None,
 ) -> None:
     """The background build. Never raises (except cancellation, after recording it). A
     candidate stores its files and outcome only: no version, no project status. `actor` is
@@ -531,6 +536,7 @@ async def run_build(
                     INTERRUPTED_MESSAGE,
                     candidate=candidate,
                     actor=actor,
+                    actor_id=actor_id,
                 )
             )
         finally:
@@ -549,6 +555,7 @@ async def run_build(
             slots is not None,
             candidate=candidate,
             actor=actor,
+            actor_id=actor_id,
         )
     finally:
         _running.discard(project_id)
@@ -595,6 +602,7 @@ async def _finish(
     template_rebuild: bool = False,
     candidate: bool = False,
     actor: str = "owner",
+    actor_id: str | None = None,
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
     the agent's next version in the same transaction, then any improvement proposal made on
@@ -651,7 +659,7 @@ async def _finish(
                         summary = plan_summary(build.prd_version, rules_kept=True)
                     base = await current_version(s, project_id) if kind == "plan" else None
                     version = await add_version(
-                        s, build, kind, app.state.settings, summary, actor=actor
+                        s, build, kind, app.state.settings, summary, actor=actor, actor_id=actor_id
                     )
                     if base is not None and await _checkable(s, project_id, base):
                         from zerolag.versions import rebuild_check  # it runs the agent

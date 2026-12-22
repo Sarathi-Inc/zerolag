@@ -203,6 +203,7 @@ async def _json(
                 item,
                 settings,
                 viewer is None or feedback_store.whole_for(item, viewer.role, viewer.user.id),
+                viewer is None or viewer.role == "owner",
             )
             for item in items
         ]

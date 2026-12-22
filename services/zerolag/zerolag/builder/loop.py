@@ -237,6 +237,36 @@ def _hide_names(text: str, pattern: re.Pattern[str] | None) -> str:
     return pattern.sub(NOT_SHARED, text) if pattern else text
 
 
+def names_pattern(hidden: Sequence[str]) -> re.Pattern[str] | None:
+    """A pattern matching any of `hidden` as a whole word, case-insensitively (longest
+    first), or None when there is none."""
+    names = sorted({h for h in hidden if h.strip()}, key=len, reverse=True)
+    if not names:
+        return None
+    return re.compile(
+        r"(?<!\w)(?:" + "|".join(re.escape(n.strip()) for n in names) + r")(?!\w)",
+        re.IGNORECASE,
+    )
+
+
+# Keys of a chat message that are never prose (left as they are by `hide_names_in`).
+_NOT_PROSE = frozenset({"id", "role", "author", "kind"})
+
+
+def hide_names_in(value: Any, pattern: re.Pattern[str] | None) -> Any:
+    """A copy of a chat message (or any JSON value) with `pattern`'s names reading
+    NOT_SHARED in every string, except its id, role, author and kind."""
+    if pattern is None:
+        return value
+    if isinstance(value, str):
+        return _hide_names(value, pattern)
+    if isinstance(value, list):
+        return [hide_names_in(v, pattern) for v in value]
+    if isinstance(value, dict):
+        return {k: v if k in _NOT_PROSE else hide_names_in(v, pattern) for k, v in value.items()}
+    return value
+
+
 def _without_owner_lists(
     transcript: list[dict[str, Any]],
     upto: int,
@@ -248,15 +278,7 @@ def _without_owner_lists(
     LISTED_FOR_OWNER, and `hidden` (the owner's knowledge and
     app names the plan doesn't use) read NOT_SHARED in earlier assistant text.
     The stored transcript is unchanged."""
-    names = sorted({h for h in hidden if h.strip()}, key=len, reverse=True)
-    pattern = (
-        re.compile(
-            r"(?<!\w)(?:" + "|".join(re.escape(n.strip()) for n in names) + r")(?!\w)",
-            re.IGNORECASE,
-        )
-        if names
-        else None
-    )
+    pattern = names_pattern(hidden)
     ids = {
         b.get("id")
         for m in transcript[:upto]

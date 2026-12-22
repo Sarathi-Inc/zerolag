@@ -172,7 +172,7 @@ def _ctx(app, thread: AssistantThread, job_id: str = "asj_none") -> jobs.JobCont
 # --- sharing an AI employee ------------------------------------------------------------------
 
 
-async def test_an_employee_can_be_shared(mapp):
+async def test_an_employee_can_be_shared(mapp, kdb):
     s = await _shared(mapp)
     r = await s["helper"].get(f"/api/projects/{s['pid']}")
     assert r.status_code == 200, r.text

@@ -1,13 +1,16 @@
 """Co-editors as an actor and a source: "editor" on feedback items, saved cases, Changes lines
 and improvements (trusted like the owner's own), and a co-editor (a person share) is always
-at edit level.
+at edit level. A Changes line keeps who did it (`agent_changes.actor_id`), so a co-editor's
+or collaborator's line names them.
 
-The downgrade records a co-editor's rows as a collaborator's (the closest earlier actor).
+The downgrade records a co-editor's rows as a collaborator's (the closest earlier actor) and
+drops `actor_id`.
 
 Revision ID: 0070
 Revises: 0069
 """
 
+import sqlalchemy as sa
 from alembic import op
 
 revision = "0070"
@@ -55,9 +58,19 @@ def upgrade() -> None:
     op.create_check_constraint(
         "ck_shares_person_edit", "shares", "audience_kind <> 'person' OR level = 'edit'"
     )
+    op.add_column(
+        "agent_changes",
+        sa.Column(
+            "actor_id",
+            sa.String(),
+            sa.ForeignKey("users.id", name="agent_changes_actor_id_fkey", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("agent_changes", "actor_id")
     op.drop_constraint("ck_shares_person_edit", "shares", type_="check")
     for table, column, name, before in CHECKS:
         op.execute(f"UPDATE {table} SET {column} = 'collaborator' WHERE {column} = 'editor'")

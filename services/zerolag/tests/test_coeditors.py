@@ -280,7 +280,7 @@ async def test_too_many_coeditors_409_through_the_route(app):
     assert (r.status_code, r.json()) == (409, {"detail": TOO_MANY})
 
 
-async def test_only_the_owner_manages_coeditors_and_a_coeditor_may_leave(app):
+async def test_only_the_owner_manages_coeditors_and_a_coeditor_may_leave(app, kdb):
     owner, oid = await _login(app)
     pid = await _project(app, oid, status="ready")
     rahul, rid = await _login(app, "rahul@x.io")

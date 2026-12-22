@@ -89,6 +89,11 @@ class AgentChange(Base):
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
     summary: Mapped[str] = mapped_column(Text)
     actor: Mapped[str] = mapped_column(String, default="owner", server_default="owner")
+    # The person behind an "editor" or "collaborator" line (shown by their email); None for
+    # the owner, a personal token and the agent itself.
+    actor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
     reason: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

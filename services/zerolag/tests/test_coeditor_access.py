@@ -14,6 +14,7 @@ from test_runtime_preview import _ready_project
 from test_sharing_routes import _join
 from test_sharing_routes_open import (
     ALLOWED,
+    NEW_CASE,
     OUTSIDE,
     OWNER_ONLY,
     ROUTES,
@@ -138,7 +139,7 @@ async def test_editor_works_on_the_agents_learning(
             assert as_editor.json() == as_owner.json()
 
 
-async def test_migrated_coeditor_passes_agent_access(app):
+async def test_migrated_coeditor_passes_agent_access(app, kdb):
     """An in-org collaborator after migration 0069 (an edit share, no collaborator row) is an
     editor on the agent's routes, with the owner's scope for its data."""
     owner, oid = await _login(app)
@@ -214,17 +215,18 @@ async def test_editor_cannot_read_owner_usage_or_activity(app, kdb, upstream_moc
         assert (r.status_code, r.json()) == (404, NOT_FOUND), path
 
 
-async def test_editor_transcript_hides_owner_lists(app, kdb, upstream_mock):
+@pytest.mark.parametrize("join", [_coedit, _join], ids=["editor", "collaborator"])
+async def test_editor_transcript_hides_owner_lists(app, kdb, upstream_mock, join):
     """Lists the builder made on the owner's turn are never sent to the model on a
-    co-editor's turn, and the owner's unused names read "[not shared]"; the stored transcript
-    keeps them."""
+    co-editor's (or collaborator's) turn, and the owner's unused names read "[not shared]",
+    both to the model and in the chat they read; the stored transcript keeps them."""
     script = Script(
         upstream_mock,
         _msg([tool("list_knowledge", {}), tool("list_connections", {})]),
         _msg([{"type": "text", "text": "You have Secret ledger and hubspot."}], "end_turn"),
         _msg([{"type": "text", "text": "Done."}], "end_turn"),
     )
-    owner, oid, editor, eid, pid = await _shared(app, _coedit)
+    owner, oid, editor, eid, pid = await _shared(app, join)
     async with app.state.sessionmaker() as s:
         s.add(KnowledgeBase(id=new_id("kb"), account_id=oid, name="Secret ledger", level="company"))
         s.add(Connection(owner_id=oid, provider="composio", app="hubspot", status="active"))
@@ -244,6 +246,12 @@ async def test_editor_transcript_hides_owner_lists(app, kdb, upstream_mock):
     assert "Secret ledger" in stored
     me = (await editor.get("/api/auth/me")).json()
     assert mine.get("author") == me["email"] and me["id"] == eid
+    # the chat they read names none of the owner's other things; the owner's names them
+    read = json.dumps((await editor.get(f"/api/projects/{pid}")).json()["messages"])
+    assert "Secret ledger" not in read and "hubspot" not in read
+    assert "You have [not shared] and [not shared]." in read
+    theirs = json.dumps((await owner.get(f"/api/projects/{pid}")).json()["messages"])
+    assert "You have Secret ledger and hubspot." in theirs
 
 
 # --- feedback ----------------------------------------------------------------------------------
@@ -269,10 +277,26 @@ async def test_editor_sees_redacted_feedback_except_own_ratings(
             rating="down",
             content_ciphertext=feedback_store.seal_content({**PRIVATE, "userId": None}, settings),
             draft_ciphertext=feedback_store.seal_content({"input": "my card 4242"}, settings),
+            label="fix",
+            label_reason="The card number was read back",
+            case_id=seed["case"],
         )
-        s.add(theirs)
+        # someone using it as themselves rated their own run: a "user" item
+        used = FeedbackItem(
+            project_id=pid,
+            owner_id=oid,
+            source="user",
+            rater_id=seed["oid"],
+            origin="test",
+            run_id="r_user",
+            rating="down",
+            content_ciphertext=feedback_store.seal_content(
+                {"correction": "c", "step": None}, settings
+            ),
+        )
+        s.add_all([theirs, used])
         await s.commit()
-        theirs_id = theirs.id
+        theirs_id, used_id = theirs.id, used.id
 
     # The co-editor rates a test run of their own: kept as an "editor" item, theirs.
     async def read_run(app, project_id, run_id, origin):
@@ -296,12 +320,28 @@ async def test_editor_sees_redacted_feedback_except_own_ratings(
 
     seen = {i["id"]: i for i in (await editor.get(f"/api/projects/{pid}/feedback")).json()["items"]}
     assert seen[theirs_id]["correction"] == "Say sorry"
-    hidden = {k: seen[theirs_id][k] for k in ("input", "output", "history", "draft", "runId")}
-    assert hidden == {"input": None, "output": None, "history": [], "draft": None, "runId": None}
+    hidden = {
+        k: seen[theirs_id][k]
+        for k in ("input", "output", "history", "draft", "runId", "caseId", "labelReason")
+    }
+    assert hidden == {
+        "input": None,
+        "output": None,
+        "history": [],
+        "draft": None,
+        "runId": None,
+        "caseId": None,
+        "labelReason": None,
+    }
+    assert seen[used_id]["note"] == (
+        "From someone using this shared AI employee. Their messages and app data stay private."
+    )
     assert "4242" not in json.dumps(seen)
     assert seen[mine.id]["input"] == "where is my parcel"  # their own rating, whole
     full = {i["id"]: i for i in (await owner.get(f"/api/projects/{pid}/feedback")).json()["items"]}
     assert full[theirs_id]["input"] == "my card 4242"
+    assert full[theirs_id]["caseId"] == seed["case"]
+    assert full[used_id]["note"].startswith("From someone using your shared AI employee.")
     assert full[mine.id]["input"] == "where is my parcel"
     # an action on the item answers in the same form, and its hidden draft can't be added
     r = await editor.post(f"/api/projects/{pid}/feedback/{theirs_id}/label", json={"label": "fix"})
@@ -383,3 +423,25 @@ async def test_editor_reads_only_this_agents_knowledge(app, kdb, _key):
     seen = seen.json()
     assert seen["connected"] == mine["connected"] and seen["own"] == mine["own"]
     assert seen["available"] == [] and "Manuals" not in json.dumps(seen)
+
+
+async def test_each_coeditors_changes_name_them(app, kdb, _key):
+    """A co-editor's Changes line carries their email, shown to the owner and to them; the
+    owner's own lines carry none."""
+    seed = await _learning(app, _coedit)
+    owner, first, pid = seed["owner"], seed["helper"], seed["pid"]
+    second, _sid = await _coedit(app, owner, pid)
+    emails = {}
+    for who, text in ((first, "one"), (second, "two"), (owner, "three")):
+        r = await who.post(
+            f"/api/projects/{pid}/cases",
+            json={"case": {**NEW_CASE, "input": text}},
+        )
+        assert r.status_code == 201, r.text
+        emails[text] = (await who.get("/api/auth/me")).json()["email"]
+    for viewer in (owner, first):
+        changes = (await viewer.get(f"/api/projects/{pid}/changes")).json()["changes"]
+        added = [(c["actor"], c["actorEmail"]) for c in changes if c["kind"] == "case_added"]
+        assert sorted(added, key=str) == sorted(
+            [("editor", emails["one"]), ("editor", emails["two"]), ("owner", None)], key=str
+        )

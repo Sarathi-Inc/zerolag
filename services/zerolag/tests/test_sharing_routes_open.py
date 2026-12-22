@@ -185,7 +185,7 @@ async def test_collaborator_cannot_approve_an_employee_plan(app):
         assert latest.approved_at is None
 
 
-async def test_collaborator_keeps_an_agent_that_became_an_employee(app):
+async def test_collaborator_keeps_an_agent_that_became_an_employee(app, kdb):
     """Helper mode: an agent the owner turns into an AI employee stays shared."""
     owner, oid, helper, _hid, pid = await _shared(app)
     async with app.state.sessionmaker() as s:
@@ -195,7 +195,7 @@ async def test_collaborator_keeps_an_agent_that_became_an_employee(app):
     assert (await owner.get(f"/api/projects/{pid}")).status_code == 200
 
 
-async def test_collaborator_approve_builds_on_the_owners_account(app, upstream_mock):
+async def test_collaborator_approve_builds_on_the_owners_account(app, kdb, upstream_mock):
     up = BuildUpstream(
         upstream_mock,
         _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES)]),
@@ -634,6 +634,9 @@ async def test_owner_only_routes_refuse_a_collaborator(
     assert as_owner.status_code not in (403, 404) or as_owner.json()["detail"] != "Not found", (
         as_owner.text
     )
+    from zerolag.autonomy import pools
+
+    await asyncio.wait_for(pools.wait_idle(), 30)  # the owner's prepare ends here
 
 
 @pytest.mark.parametrize(

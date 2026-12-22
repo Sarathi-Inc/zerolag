@@ -32,6 +32,7 @@ from zerolag.sharing.access import (
     Agent,
     AgentAccess,
     OwnerAgent,
+    actor_id_of,
     actor_of,
     employee_helper,
     helper_job_ids,
@@ -246,7 +247,7 @@ def _json(access: AgentAccess, item: FeedbackItem, settings: Any) -> dict[str, A
     """The item as `access` sees it: a co-editor or a collaborator never reads the owner's
     spending limit, and a co-editor sees a run they didn't rate only as its correction and
     step (`store.whole_for`). Raises ConnectionsError."""
-    out = store.item_json(item, settings, _whole(access, item))
+    out = store.item_json(item, settings, _whole(access, item), access.role == "owner")
     return json_for_collaborator(out) if not_owner(access) else out
 
 
@@ -369,7 +370,15 @@ async def accept_feedback(
         if draft is None:
             raise HTTPException(status_code=409, detail=NO_DRAFT)
         try:
-            await store.add_as_test(db, settings, project, item, draft, actor=actor_of(access))
+            await store.add_as_test(
+                db,
+                settings,
+                project,
+                item,
+                draft,
+                actor=actor_of(access),
+                actor_id=actor_id_of(access),
+            )
         except saved.CaseRefused as e:
             raise HTTPException(status_code=409, detail=str(e)) from None
     except ConnectionsError as e:

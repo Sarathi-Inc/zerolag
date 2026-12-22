@@ -23,6 +23,10 @@ def plan_summary(prd_version: int, rules_kept: bool = False) -> str:
     return f"Built from plan version {prd_version}."
 
 
+# Actors whose Changes lines name the person (`AgentChange.actor_id`).
+PERSON_ACTORS = ("editor", "collaborator")
+
+
 async def record_change(
     db: AsyncSession,
     project_id: str,
@@ -32,8 +36,10 @@ async def record_change(
     version_number: int | None = None,
     actor: str = "owner",
     reason: str | None = None,
+    actor_id: str | None = None,
 ) -> AgentChange:
-    """One Changes line; `actor` "agent" when Zerolag did it by itself (with its `reason`)."""
+    """One Changes line; `actor` "agent" when Zerolag did it by itself (with its `reason`).
+    `actor_id`: the co-editor or collaborator who did it (kept only for those actors)."""
     change = AgentChange(
         project_id=project_id,
         owner_id=owner_id,
@@ -41,6 +47,7 @@ async def record_change(
         summary=summary[:300],
         version_number=version_number,
         actor=actor,
+        actor_id=actor_id if actor in PERSON_ACTORS else None,
         reason=reason,
     )
     db.add(change)
@@ -58,6 +65,7 @@ async def add_saved_case(
     summary: str | None,
     pool: str | None = None,
     actor: str = "owner",
+    actor_id: str | None = None,
 ) -> SavedCase:
     """Add one valid case to the agent's saved set and note it in the Changes list (not when
     `summary` is None: the caller notes a batch once). Locks the
@@ -71,7 +79,9 @@ async def add_saved_case(
         raise CaseRefused(saved.DUPLICATE)
     row = await saved.add_case(db, settings, project.id, owner_id, source, case, pool)
     if summary is not None:
-        await record_change(db, project.id, owner_id, "case_added", summary, actor=actor)
+        await record_change(
+            db, project.id, owner_id, "case_added", summary, actor=actor, actor_id=actor_id
+        )
     return row
 
 
@@ -105,6 +115,7 @@ async def add_version(
     *,
     actor: str = "owner",
     reason: str | None = None,
+    actor_id: str | None = None,
 ) -> AgentVersion:
     """Make a ready build the project's next version, note it in the Changes list, clear the
     pin and copy the build's own test cases into the saved set. The caller holds the
@@ -134,6 +145,7 @@ async def add_version(
         version_number=version.number,
         actor=actor,
         reason=reason,
+        actor_id=actor_id,
     )
     project = await db.get(Project, build.project_id)
     if project is not None:
@@ -161,6 +173,7 @@ async def add_employee_version(
     *,
     actor: str = "owner",
     reason: str | None = None,
+    actor_id: str | None = None,
 ) -> AgentVersion:
     """Make plan `prd_version` with learned `rules` an AI employee's next version (it is never
     built), note it in the Changes list and clear the pin. No test cases are copied: an
@@ -187,6 +200,7 @@ async def add_employee_version(
         version_number=version.number,
         actor=actor,
         reason=reason,
+        actor_id=actor_id,
     )
     project = await db.get(Project, project_id)
     if project is not None:
@@ -196,7 +210,7 @@ async def add_employee_version(
 
 
 async def ensure_employee_version(
-    db: AsyncSession, employee: Employee, *, actor: str = "owner"
+    db: AsyncSession, employee: Employee, *, actor: str = "owner", actor_id: str | None = None
 ) -> AgentVersion:
     """The employee's current version; an employee made before employees had versions (or
     activated just now, by `actor`) gets version 1 now, on the plan version it runs, with no
@@ -205,7 +219,14 @@ async def ensure_employee_version(
     if version is not None:
         return version
     return await add_employee_version(
-        db, employee.project_id, employee.owner_id, employee.prd_version, "", "plan", actor=actor
+        db,
+        employee.project_id,
+        employee.owner_id,
+        employee.prd_version,
+        "",
+        "plan",
+        actor=actor,
+        actor_id=actor_id,
     )
 
 

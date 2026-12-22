@@ -41,6 +41,7 @@ async def add_as_test(
     draft: dict[str, Any],
     pool: str | None = None,
     actor: str = "owner",
+    actor_id: str | None = None,
 ) -> Any:
     """Make `draft` (the item's checked case) a saved case of the agent, linked to the item
     (`case_added`); returns the case. `actor` is who added it ("collaborator" for one of the
@@ -50,7 +51,7 @@ async def add_as_test(
     # asks about it); a co-editor's is trusted like the owner's.
     source = actor if actor in ("collaborator", "token") else "feedback"
     row = await versions_store.add_saved_case(
-        db, settings, project, project.owner_id, source, draft, ADDED_SUMMARY, pool, actor
+        db, settings, project, project.owner_id, source, draft, ADDED_SUMMARY, pool, actor, actor_id
     )
     item.case_id = row.id
     set_status(item, "case_added")
@@ -107,16 +108,22 @@ def status_text(item: FeedbackItem) -> str:
     return STATUS_TEXT[item.status]
 
 
-# Shown with a "user" item in the owner's inbox.
+# Shown with a "user" item in the owner's inbox; `USER_NOTE_SHARED` to anyone else working on it.
 USER_NOTE = "From someone using your shared AI employee. Their messages and app data stay private."
+USER_NOTE_SHARED = (
+    "From someone using this shared AI employee. Their messages and app data stay private."
+)
 
 
-def item_json(item: FeedbackItem, settings: Any, whole: bool = True) -> dict[str, Any]:
+def item_json(
+    item: FeedbackItem, settings: Any, whole: bool = True, owner: bool = True
+) -> dict[str, Any]:
     """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one.
     A "user" item (someone using a shared AI employee) has no conversation: it carries the
     note and the step that went wrong instead, and never says who rated it. Not `whole` (a
     co-editor's view of a run they didn't rate, `whole_for`): only the correction and the
-    step, never the run's input, answer, conversation, draft case or id."""
+    step, never the run's input, answer, conversation, draft case, case, label reason or id.
+    `owner`: shown to the agent's owner (a "user" item's note says "your")."""
     content = content_of(item, settings)
     out = {
         "id": item.id,
@@ -140,7 +147,8 @@ def item_json(item: FeedbackItem, settings: Any, whole: bool = True) -> dict[str
         "updatedAt": _iso(item.updated_at),
     }
     if item.source == "user":  # the run is theirs: never named to the owner
-        out |= {"runId": None, "note": USER_NOTE, "step": content.get("step")}
+        note = USER_NOTE if owner else USER_NOTE_SHARED
+        out |= {"runId": None, "note": note, "step": content.get("step")}
     if not whole:
         out |= {
             "runId": None,
@@ -149,6 +157,8 @@ def item_json(item: FeedbackItem, settings: Any, whole: bool = True) -> dict[str
             "history": [],
             "hasUser": False,
             "draft": None,
+            "caseId": None,
+            "labelReason": None,
             "step": content.get("step"),
         }
     return out

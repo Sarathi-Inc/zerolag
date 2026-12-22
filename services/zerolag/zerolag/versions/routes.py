@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from zerolag.accounts.models import User
 from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
 from zerolag.builder.routes import CurrentUser, Json
@@ -27,6 +28,7 @@ from zerolag.sharing.access import (
     Agent,
     AgentAccess,
     OwnerAgent,
+    actor_id_of,
     actor_of,
     employee_helper,
     not_owner,
@@ -104,6 +106,13 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
         if v.kind == "improve":
             entry["improvement"] = improvements.get(v.number)
         out_versions.append(entry)
+    changes = await store.list_changes(db, project.id)
+    people = [c.actor_id for c in changes if c.actor_id is not None]
+    emails = (
+        dict((await db.execute(select(User.id, User.email).where(User.id.in_(people)))).all())
+        if people
+        else {}
+    )
     return {
         "current": current.number if current else None,
         # an AI employee's learned rules on its current version (its Role shows them);
@@ -120,9 +129,11 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
                 "createdAt": _iso(c.created_at),
                 # "agent" for a change it made by itself (a rollback), with its reason
                 "actor": c.actor,
+                # a co-editor's or collaborator's email (None for the owner, a token, the agent)
+                "actorEmail": emails.get(c.actor_id) if c.actor_id else None,
                 "reason": c.reason,
             }
-            for c in await store.list_changes(db, project.id)
+            for c in changes
         ],
     }
 
@@ -227,6 +238,7 @@ async def add_case(
             "Added a saved test case.",
             None,
             who,
+            actor_id_of(access),
         )
     except saved.CaseRefused as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
@@ -282,7 +294,13 @@ async def edit_case(
         row.source = who  # the owner's or a co-editor's: trusted again
     await db.flush()
     await store.record_change(
-        db, project.id, project.owner_id, "case_edited", "Edited a saved test case.", actor=who
+        db,
+        project.id,
+        project.owner_id,
+        "case_edited",
+        "Edited a saved test case.",
+        actor=who,
+        actor_id=actor_id_of(access),
     )
     await db.commit()
     await db.refresh(row)
@@ -306,6 +324,7 @@ async def remove_case(case_id: str, access: Agent) -> Response:
         "case_removed",
         "Removed a saved test case.",
         actor=actor_of(access),
+        actor_id=actor_id_of(access),
     )
     await db.commit()
     return Response(status_code=204)

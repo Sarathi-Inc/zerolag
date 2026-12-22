@@ -16,7 +16,14 @@ from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
 from zerolag.builder import turns
 from zerolag.builder.change import change_view, has_ready_build, is_built_agent, waiting_change
-from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
+from zerolag.builder.loop import (
+    BusyError,
+    TurnError,
+    hide_names_in,
+    names_pattern,
+    run_turn,
+    turn_running,
+)
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.roster import helper_runs, own_runs, roster, week_start
@@ -25,6 +32,7 @@ from zerolag.builder.tools import (
     OWNER_MAKES_EMPLOYEES,
     collaborator_refusal,
     latest_version,
+    unshared_names,
 )
 from zerolag.employees.identity import activate
 from zerolag.employees.models import Employee
@@ -46,7 +54,14 @@ from zerolag.proxy.limits import for_collaborator, is_limit_refusal
 from zerolag.proxy.tokens import token_kw
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of, not_owner
+from zerolag.sharing.access import (
+    Agent,
+    AgentAccess,
+    actor_id_of,
+    actor_of,
+    actor_user_id_of,
+    not_owner,
+)
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.teams.build import (
     PART_OF_TEAM,
@@ -132,11 +147,20 @@ def _hide_owner_limit(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+async def _messages_for(db: AsyncSession, project: Project) -> list[dict[str, Any]]:
+    """The builder chat as a co-editor or collaborator reads it: never the owner's spending
+    refusals, nor the names of the owner's other knowledge bases and apps (`unshared_names`,
+    as their builder turns hide them from the model)."""
+    pattern = names_pattern(await unshared_names(db, project))
+    return [hide_names_in(m, pattern) for m in _hide_owner_limit(project.messages)]
+
+
 async def _draft(
     db: AsyncSession, project: Project, settings: Any, collaborator: bool = False
 ) -> dict[str, Any]:
-    """The project in the Studio's `Draft` shape; `collaborator`: as one of the agent's
-    collaborators sees it (the owner's spending refusals hidden)."""
+    """The project in the Studio's `Draft` shape; `collaborator`: as a co-editor or one of the
+    agent's collaborators sees it (the owner's spending refusals hidden, and the owner's
+    knowledge bases and apps the plan doesn't use read "[not shared]" in the chat)."""
     latest = await latest_version(db, project.id)
     await db.refresh(project)  # onupdate columns are expired by a flush
     build = await build_summary(db, project.id)
@@ -150,7 +174,7 @@ async def _draft(
         "prompt": project.prompt,
         "title": project.title,
         "status": project.status,
-        "messages": _hide_owner_limit(project.messages) if collaborator else project.messages,
+        "messages": await _messages_for(db, project) if collaborator else project.messages,
         "prd": latest.data if latest else None,
         "knowledgeMissing": await _knowledge_missing(
             db, project.owner_id, latest.data if latest else None
@@ -503,6 +527,7 @@ async def approve_project(
                 latest.version,
                 actor=actor_of(access),
                 actor_user_id=actor_user_id_of(access),
+                actor_id=actor_id_of(access),
                 keep_status=True,
                 **token_kw(access.personal_token_id),
             )
@@ -552,7 +577,9 @@ async def approve_project(
         await _retitle(db, project)
         before = await current_version(db, project.id)
         await end_dropped_team(db, project, latest)  # before activate moves the active plan
-        await activate(db, project, latest.version, actor=actor_of(access))
+        await activate(
+            db, project, latest.version, actor=actor_of(access), actor_id=actor_id_of(access)
+        )
         after = await current_version(db, project.id)
         project.status = "ready"
         await db.commit()
@@ -579,6 +606,7 @@ async def approve_project(
             latest.version,
             actor=actor_of(access),
             actor_user_id=actor_user_id_of(access),
+            actor_id=actor_id_of(access),
             **token_kw(access.personal_token_id),
         )
     except BuildConflict as exc:

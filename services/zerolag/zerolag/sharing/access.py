@@ -98,6 +98,11 @@ TOKEN = "token"  # the actor of what a personal token did: never the owner's own
 NOT_OWNER = ("collaborator", TOKEN)
 
 
+def actor_id_of(access: AgentAccess) -> str | None:
+    """The co-editor or collaborator who did it (named on its Changes line), or None."""
+    return access.user.id if access.role in ("editor", "collaborator") else None
+
+
 def actor_of(access: AgentAccess) -> str:
     """Who did it, as recorded on feedback, saved cases, Changes lines and improvements:
     "owner", "editor" (a co-editor), "collaborator", or "token" for the owner's personal

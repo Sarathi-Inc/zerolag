@@ -46,7 +46,12 @@ def routine_title(name: str) -> str:
 
 
 async def activate(
-    db: AsyncSession, project: Project, prd_version: int, *, actor: str = "owner"
+    db: AsyncSession,
+    project: Project,
+    prd_version: int,
+    *,
+    actor: str = "owner",
+    actor_id: str | None = None,
 ) -> Employee:
     """Create or update the employee from plan `prd_version` of `project`. The caller owns the
     project and commits.
@@ -56,7 +61,8 @@ async def activate(
     changed kind also starts its cursor afresh. Dropped routines are deleted (their threads
     and runs stay). The chat thread is created once and each routine gets its own thread.
     The employee's versions follow (`_sync_version`), credited to `actor` (who approved
-    the plan: "owner", "collaborator" or "token"); closing an improvement made stale by a
+    the plan: "owner", "editor", "collaborator" or "token"; `actor_id` the co-editor or
+    collaborator); closing an improvement made stale by a
     new plan version is the caller's job, after commit."""
     plan = await load_plan(db, project.id, prd_version)
     owner_id, agent_id = project.owner_id, project.id
@@ -81,7 +87,7 @@ async def activate(
     assert employee is not None and employee.owner_id == owner_id
     previous = employee.prd_version
     employee.prd_version = prd_version
-    await _sync_version(db, employee, previous, actor)
+    await _sync_version(db, employee, previous, actor, actor_id)
 
     if employee.chat_thread_id is None:
         thread = AssistantThread(owner_id=owner_id, title=plan.role.name, agent_id=agent_id)
@@ -102,13 +108,17 @@ async def activate(
 
 
 async def _sync_version(
-    db: AsyncSession, employee: Employee, previous: int, actor: str = "owner"
+    db: AsyncSession,
+    employee: Employee,
+    previous: int,
+    actor: str = "owner",
+    actor_id: str | None = None,
 ) -> None:
     """A new employee gets version 1; a new plan version makes the next version, keeping the
     current version's learned rules. Re-activating the same plan version adds none."""
     current = await versions.current_version(db, employee.project_id)
     if current is None:
-        made = await versions.ensure_employee_version(db, employee, actor=actor)
+        made = await versions.ensure_employee_version(db, employee, actor=actor, actor_id=actor_id)
     elif previous != employee.prd_version:
         made = await versions.add_employee_version(
             db,
@@ -118,6 +128,7 @@ async def _sync_version(
             current.rules or "",
             "plan",
             actor=actor,
+            actor_id=actor_id,
         )
     else:
         return
