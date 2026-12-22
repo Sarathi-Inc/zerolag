@@ -41,8 +41,8 @@ only the rules and the map.
   Level 10 (organisations, departments, sharing): design approved 2026-12-18; plan 1 deployed 2026-12-19
   (organisations, roles, invites, departments, one access check). Plan 2a deployed 2026-12-20:
   an owner shares an AI employee for use with their organisation or a department, and each person runs it
-  as themselves (their apps, approvals, memory, cost; routines off until they turn them on). Plan 2b built
-  2026-12-22, not merged: co-editors (named colleagues with edit access, paying for their own work; outside
+  as themselves (their apps, approvals, memory, cost; routines off until they turn them on). Plan 2b merged
+  2026-12-22: co-editors (named colleagues with edit access, paying for their own work; outside
   collaborators keep helper mode; no new invite links) and personal tokens reaching shared agents at the
   person's level. Copies, sharing skills, and shared chat/io agents on the Try page (2c), budget and the rest follow.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
