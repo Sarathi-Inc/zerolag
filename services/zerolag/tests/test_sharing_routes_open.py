@@ -484,8 +484,9 @@ SHARING = [
     ("DELETE", "/api/projects/{pid}/invite-links/lnk_x", None),
     ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
 ]
-# Anyone who can use the agent makes their own copy of it (plan 2c; tested in
-# test_copy_agent.py): the copy is theirs, so it is not the owner's agent route.
+# The owner, and anyone a share reaches (use or edit), make their own copy of it (plan 2c;
+# tested in test_copy_agent.py): the copy is theirs, so it is not the owner's agent route.
+# A collaborator (helper mode) is refused in `sharing.copy.copy_agent`: 404, nothing made.
 COPY = [("POST", "/api/agents/{pid}/copy", {})]
 # Never shared: the agent's app permissions key on the signed-in person (the owner's apps),
 # an AI employee's outside access and its Can ask list (owner-only in helper mode).

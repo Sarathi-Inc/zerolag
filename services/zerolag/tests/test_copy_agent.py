@@ -549,3 +549,34 @@ async def test_pinned_skill_kept_only_if_copier_can_use_it(app, kdb):
     assert data["skills"] == pins and mine["notCopied"] == []
     await priya_c.aclose()
     await rahul_c.aclose()
+
+
+async def test_helper_mode_collaborator_cannot_copy_but_shares_and_coeditors_can(app, kdb):
+    from zerolag.sharing.models import ProjectCollaborator
+
+    priya_c, priya, rahul_c, _rahul = await _people(app)
+    helper, hid = await _person(app, "helper@outside.io")
+    coeditor_c, coeditor = await _person(app, "cora@x.io")
+    async with app.state.sessionmaker() as db:
+        admin, user = await db.get(User, priya), await db.get(User, coeditor)
+        invite = await orgs.invite(db, admin, user.email, "member")
+        await orgs.accept(db, user, invite.id)
+        await db.commit()
+    pid = await _employee(app, priya, "Helped", employee_prd())
+    async with app.state.sessionmaker() as db:
+        db.add(ProjectCollaborator(project_id=pid, user_id=hid, added_by=priya))
+        await db.commit()
+    # an outside collaborator (helper mode) finds nothing to copy, and nothing is made
+    r = await helper.post(f"/api/agents/{pid}/copy", json={})
+    assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
+    async with app.state.sessionmaker() as db:
+        made = await db.scalar(select(func.count()).where(Project.owner_id == hid))
+    assert made == 0
+    # a co-editor (an edit share) and a colleague the agent is shared with (use) copy it
+    r = await priya_c.post(f"/api/agents/{pid}/coeditors", json={"email": "cora@x.io"})
+    assert r.status_code == 201, r.text
+    assert (await coeditor_c.post(f"/api/agents/{pid}/copy", json={})).status_code == 201
+    await _share(app, priya, pid)
+    assert (await rahul_c.post(f"/api/agents/{pid}/copy", json={})).status_code == 201
+    for c in (priya_c, rahul_c, helper, coeditor_c):
+        await c.aclose()

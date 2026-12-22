@@ -27,7 +27,7 @@ from zerolag.employees.identity import activate
 from zerolag.employees.models import Employee
 from zerolag.generate.build import start_build
 from zerolag.handoffs.models import CanAsk
-from zerolag.orgs.access import can
+from zerolag.orgs.access import share_level
 from zerolag.skills import library
 from zerolag.versions import cases as saved
 from zerolag.versions.cases import plan_data
@@ -140,12 +140,20 @@ async def copy_agent(
     app: FastAPI, db: AsyncSession, person: User, project_id: str
 ) -> tuple[Project, list[str]]:
     """Make `person`'s own copy of the agent; (the new project, what was not copied). Raises
-    HTTPException 404 without use access, 409 when the agent has no approved plan (or
+    HTTPException 404 unless they own it or a share reaches them (an outside collaborator,
+    in helper mode, finds nothing), 409 when the agent has no approved plan (or
     one that no longer validates). Commits."""
     source = await db.scalar(
         select(Project).where(Project.id == project_id, Project.kind == "agent")
     )
-    if source is None or not await can(db, person, "use", "agent", source.owner_id, source.id):
+    # The owner, or a share reaching the person (use or edit). Never a collaborator by that
+    # alone: helper mode lets an outside person work on the owner's agent, not take it away.
+    level = (
+        await share_level(db, person, "agent", source.owner_id, source.id)
+        if source is not None
+        else None
+    )
+    if source is None or level is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     data = await _source_plan(db, source)
     if data is None:
