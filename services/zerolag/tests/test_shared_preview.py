@@ -262,3 +262,75 @@ async def test_share_task_agent_for_use_refused(app, kdb):
     # withdrawing is never refused
     assert (await put(task_pid, "only_me")).status_code == 200
     await owner.aclose()
+
+
+async def test_own_limit_in_own_session_is_never_the_owners(
+    app,
+    upstream_mock,
+    fake_target,
+    agents,  # noqa: F811
+):
+    """A person's (or a co-editor's) own cap refusing their own session reads as their own
+    limit: never as the owner's, and with no amount."""
+    from test_coeditor_spend import _cap
+
+    from zerolag.proxy.limits import OWN_LIMIT_MESSAGE, OWNER_LIMIT_MESSAGE
+
+    PreviewUpstream(upstream_mock)
+    owner, oid = await _login(app)
+    pid, _bid = await _ready_project(app, oid)
+    editor, eid = await _coedit(app, owner, pid)
+    person, uid = await _use(app, owner, pid)
+    for who, c in ((uid, person), (eid, editor)):
+        assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+        await _cap(app, who, "0")
+        r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "Refund please"})
+        assert r.status_code == 200, r.text
+        assert OWN_LIMIT_MESSAGE in r.text, r.text
+        assert OWNER_LIMIT_MESSAGE not in r.text and "$0.00" not in r.text
+    # the owner's own refusal in their own session is theirs to read, as before
+    assert (await owner.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+    await _cap(app, oid, "0")
+    r = await owner.post(f"/api/projects/{pid}/preview/runs", json={"input": "Refund please"})
+    assert "spending limit of $0.00" in r.text and OWN_LIMIT_MESSAGE not in r.text
+    for c in (owner, editor, person):
+        await c.aclose()
+
+
+async def test_person_names_are_dns_safe_and_task_volume_goes_with_the_session(
+    app,
+    fake_target,
+    stub,  # noqa: F811
+):
+    owner, oid = await _login(app)
+    pid, _bid = await _ready_task_project(app, oid)
+    editor, eid = await _coedit(app, owner, pid)
+    assert (await editor.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+    session = app.state.previews[(pid, eid)]
+    [volume] = session.volumes
+    for name in (session.container, volume):
+        assert "." not in name and len(name) <= 63
+        assert all(ch.isalnum() or ch in "-_" for ch in name), name
+    assert volume in fake_target.volumes
+    assert (await editor.delete(f"/api/projects/{pid}/preview")).status_code == 200
+    assert volume not in fake_target.volumes  # a co-editor's volume doesn't outlive it
+    for c in (owner, editor):
+        await c.aclose()
+
+
+async def test_person_preview_approval_is_on_their_approvals_page(app):
+    """An approval the person's own test session asks for (their token: owner = person, agent
+    = the project) is theirs, named after the shared agent; the owner never sees it."""
+    from test_home_routes import _approval
+
+    owner, oid = await _login(app)
+    pid, _bid = await _ready_project(app, oid)
+    person, uid = await _use(app, owner, pid)
+    async with app.state.sessionmaker() as s:
+        s.add(_approval(uid, agent=pid))
+        await s.commit()
+    [mine] = (await person.get("/api/approvals")).json()["approvals"]
+    assert (mine["agent_id"], mine["agent_name"]) == (pid, "Refund helper")
+    assert (await owner.get("/api/approvals")).json()["approvals"] == []
+    for c in (owner, person):
+        await c.aclose()

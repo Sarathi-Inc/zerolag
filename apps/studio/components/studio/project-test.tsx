@@ -253,7 +253,7 @@ export function Session({
                 {error}
               </p>
             ) : null}
-            {shared ? null : <AgentApprovals agentId={projectId} />}
+            <AgentApprovals agentId={projectId} shared={shared} />
             {template === "chat" ? (
               <ChatPlayground key={session} projectId={projectId} name={name} hasMemory={hasMemory} rate={!shared} onGone={gone} />
             ) : (

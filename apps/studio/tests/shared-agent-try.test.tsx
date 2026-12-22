@@ -91,3 +91,13 @@ describe("sharing a chat or io agent for use", () => {
     expect(shareDescription(false)).toBe("Add colleagues from your organisation who can change this agent with you.");
   });
 });
+
+describe("an approval in a shared agent's test session", () => {
+  it("points to the person's own Approvals page", async () => {
+    const { SharedApprovalLine, SHARED_APPROVAL_LINE } = await import("@/components/studio/approvals/agent-approvals");
+    expect(SHARED_APPROVAL_LINE).toBe("This step needs an approval in your Approvals page.");
+    const html = renderToStaticMarkup(createElement(SharedApprovalLine));
+    expect(html).toContain(SHARED_APPROVAL_LINE);
+    expect(html).toContain('href="/approvals"');
+  });
+});

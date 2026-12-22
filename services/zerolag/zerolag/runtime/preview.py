@@ -51,7 +51,12 @@ from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.generate.models import Build
 from zerolag.orgs.access import can
-from zerolag.proxy.limits import for_collaborator, json_for_collaborator
+from zerolag.proxy.limits import (
+    for_collaborator,
+    for_own_session,
+    json_for_collaborator,
+    json_for_own_session,
+)
 from zerolag.proxy.tokens import PREVIEW_TOKEN_TTL, ModelToken, issue_token, token_ttl
 from zerolag.runtime import agents
 from zerolag.runtime.models import PreviewRecord
@@ -181,9 +186,10 @@ def live_session(app: FastAPI, key: Key, now: datetime | None = None) -> Preview
 
 def _names(ref: str, person_id: str, owner_id: str) -> tuple[str, str]:
     """The session's container and task volume. The owner's keep the agent's own names;
-    anyone else's add a tag of their id after a "." (never in a slug or a project id)."""
+    anyone else's add `-p<a tag of their id>` (hostname-safe, and at most 63 characters with
+    the longest slug)."""
     if person_id != owner_id:
-        ref = f"{ref}.{hashlib.sha256(person_id.encode()).hexdigest()[:12]}"
+        ref = f"{ref}-p{hashlib.sha256(person_id.encode()).hexdigest()[:10]}"
     return container_name("preview", ref), preview_volume_name(ref)
 
 
@@ -391,6 +397,16 @@ async def _stop_locked(app: FastAPI, key: Key, expected: Any = ANY) -> None:
                 pass
             except Exception:
                 log.exception("could not remove preview container %s", name)
+        if session is not None and session.task and person_id != session.owner_id:
+            # someone else's task data goes with their session (the owner's is kept until
+            # their next session starts)
+            for volume in session.volumes:
+                try:
+                    await app.state.target.remove_volume(volume)
+                except RuntimeUnavailable:
+                    pass
+                except Exception:
+                    log.exception("could not remove preview volume %s", volume)
         if session is not None:
             token = await s.get(ModelToken, session.token_id)
             if token is not None and token.revoked_at is None:
@@ -446,8 +462,14 @@ async def reap(app: FastAPI, now: datetime | None = None) -> None:
             ):
                 due.setdefault(key, app.state.previews.get(key))
         for key, sess in list(app.state.previews.items()):
-            if key not in due and not await _still_reaches(s, sess):
-                due[key] = sess
+            if key in due:
+                continue
+            try:
+                if not await _still_reaches(s, sess):
+                    due[key] = sess
+            except Exception:  # one check failing never stops the pass
+                log.exception("could not check who may still try %s", key[0])
+                await s.rollback()
         await s.commit()
     for key, seen in due.items():
         if key in app.state.preview_starts:  # a start owns it; it checks expiry itself
@@ -538,7 +560,8 @@ async def _owned(
     """The owner, a co-editor, a collaborator (who acts as the owner), or someone a built chat
     or io agent is shared with for use. Resolved before the body is validated, so a stranger's
     project is a 404 first. Anyone who no longer reaches it gets 404 and their session (if
-    any) ends. Everyone but the owner gets the owner's spending refusals hidden (`_seen`)."""
+    any) ends. Nobody but the owner reads the owner's spending refusals, and nobody reads
+    another person's amount (`_redaction`)."""
     try:
         access = await usable_access(project_id, db, user)
         if access.role == "user" and not await open_for_use(db, access.project):
@@ -553,6 +576,8 @@ async def _owned(
     # own, else the owner's (the owner, and an outside collaborator on the helper allowance)
     person = access.user.id if access.role == "user" else payer_id_of(access)
     request.state.payer = person or access.project.owner_id
+    # their own session of someone else's agent: refusals in it are their own limit's
+    request.state.own_session = request.state.payer != access.project.owner_id
     request.state.allow_task = access.role != "user"
     await db.commit()  # hold no connection while the agent starts or answers
     return access.project
@@ -727,14 +752,29 @@ def _key(request: Request, project: Project) -> Key:
     return (project.id, _payer(request, project))
 
 
-def _collaborator(request: Request) -> bool:
-    return bool(getattr(request.state, "collaborator", False))
+def _redaction(request: Request) -> Any:
+    """How the person reads spending refusals in the agent's replies (None: as they are, the
+    owner's own). Their own session of someone else's agent (`own_session`: a co-editor's or
+    a person's it is shared with for use) was refused by their own limit: `OWN_LIMIT_MESSAGE`,
+    never the owner's, with no amount. An outside collaborator, on the owner's session: the
+    owner's refusals as `OWNER_LIMIT_MESSAGE`."""
+    if getattr(request.state, "own_session", False):
+        return for_own_session
+    if getattr(request.state, "collaborator", False):
+        return for_collaborator
+    return None
 
 
 def _seen(request: Request, content: Any) -> Any:
-    """The agent's reply as the person sees it: a collaborator gets the owner's spending
-    refusals (wrapped in the agent's own error sentence) as `OWNER_LIMIT_MESSAGE`."""
-    return json_for_collaborator(content) if _collaborator(request) else content
+    """The agent's reply (its JSON) as the person sees it (`_redaction`)."""
+    redact = _redaction(request)
+    if redact is None:
+        return content
+    return (
+        json_for_own_session(content)
+        if redact is for_own_session
+        else json_for_collaborator(content)
+    )
 
 
 @router.post("/{project_id}/preview/runs")
@@ -896,17 +936,17 @@ async def preview_task_events(task_id: AgentId, request: Request, project: Owned
         return JSONResponse(_seen(request, content), status_code=upstream.status_code)
 
     secrets_ = [x.encode() for x in (key, session.model_token) if x]
-    collaborator = _collaborator(request)
+    redact = _redaction(request)
 
     def shown(data: bytes) -> bytes:
-        """For a collaborator, whole lines with the owner's spending refusals hidden."""
-        if not collaborator:
+        """Whole lines with the spending refusals read as the person reads them."""
+        if redact is None:
             return data
-        return (for_collaborator(data.decode(errors="replace")) or "").encode()
+        return (redact(data.decode(errors="replace")) or "").encode()
 
     async def lines(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
-        """A collaborator's stream, passed on in whole lines (a refusal is never split)."""
-        if not collaborator:
+        """A redacted stream, passed on in whole lines (a refusal is never split)."""
+        if redact is None:
             async for chunk in chunks:
                 yield chunk
             return
