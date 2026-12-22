@@ -14,7 +14,7 @@ in this process's memory, never in a response, a log or the database.
 
 from dataclasses import dataclass, field
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,7 +70,11 @@ async def ensure_identity(db: AsyncSession, owner_id: str) -> AgentIdentity:
             messages=[],
             transcript=[],
         )
-        .on_conflict_do_nothing(index_elements=[Project.owner_id], index_where=Project.kind == KIND)
+        # A literal predicate: a bound one stops matching the partial index once Postgres
+        # turns the prepared statement generic (after five runs on one connection).
+        .on_conflict_do_nothing(
+            index_elements=[Project.owner_id], index_where=text(f"kind = '{KIND}'")
+        )
     )
     agent_id = await db.scalar(
         select(Project.id).where(Project.owner_id == owner_id, Project.kind == KIND)

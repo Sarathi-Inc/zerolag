@@ -326,6 +326,16 @@ async def test_concurrent_identity_creation_makes_one_row(app):
     assert len(set(ids)) == 1
 
 
+async def test_identity_upsert_survives_a_generic_plan(app):
+    """Many calls on one pooled connection: once Postgres turns the prepared statement
+    generic (after five runs), the upsert must still find the partial unique index."""
+    owners = [(await _owner(app, f"o{n}@example.com"))[0] for n in range(8)]
+    async with app.state.sessionmaker() as db:
+        ids = [(await ensure_identity(db, owner)).agent_id for owner in owners * 2]
+        await db.commit()
+    assert len(set(ids)) == len(owners)
+
+
 # --- limits ----------------------------------------------------------------------------------
 
 

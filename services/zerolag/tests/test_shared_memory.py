@@ -130,17 +130,10 @@ async def _thread(app, owner_id: str, **kw) -> str:
         return row.id
 
 
-_DELEGATES: dict[str, str] = {}
-
-
 async def _ctx(app, owner_id, thread_id, agent_id=None, kind=brain.KIND) -> jobs.JobContext:
     async with app.state.sessionmaker() as db:
         if agent_id is None:
-            # Once per person: `ensure_identity`'s upsert fails Postgres's index inference once
-            # its prepared statement turns generic (after five runs on one connection).
-            if owner_id not in _DELEGATES:
-                _DELEGATES[owner_id] = (await ensure_identity(db, owner_id)).agent_id
-            agent_id = _DELEGATES[owner_id]
+            agent_id = (await ensure_identity(db, owner_id)).agent_id
         job = AssistantJob(
             thread_id=thread_id,
             owner_id=owner_id,
