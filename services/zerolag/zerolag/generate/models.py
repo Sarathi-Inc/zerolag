@@ -47,6 +47,11 @@ class Build(Base):
     error: Mapped[str | None] = mapped_column(String, default=None)
     # An improvement's candidate: never a version, the latest build or the live one.
     candidate: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The co-editor who started it: what it starts later (its rebuild check) is on their
+    # account. None: the owner's (also when that person's account is gone).
+    payer_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 

@@ -334,7 +334,7 @@ async def test_feedback_item_is_visible_immediately(app, monkeypatch):
         update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
     )
 
-    async def session(app, project_id):
+    async def session(app, project_id, person_id):
         return activity._Source("test", "c", "k", [])
 
     async def none(app, project_id):

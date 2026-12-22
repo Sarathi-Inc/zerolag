@@ -16,6 +16,7 @@ from zerolag.skills.models import Skill
 MAX_COEDITORS = 10
 NOT_IN_ORG = "Only people in your organisation can be co-editors."
 TOO_MANY_COEDITORS = "An agent can have up to 10 co-editors."
+TOO_MANY_SKILL_COEDITORS = "A skill can have up to 10 co-editors."
 
 
 async def _owns(db: AsyncSession, by: User, kind: str, thing_id: str) -> bool:
@@ -81,19 +82,20 @@ async def share(
 async def _share_with_person(
     db: AsyncSession, by: User, kind: str, thing_id: str, person_id: str, level: str
 ) -> Share:
-    """Make a colleague a co-editor of an agent the caller owns (checked by `share`): they
-    must be in the owner's organisation now, and an agent has at most ten (counting only
-    co-editors still in it: a share to someone who left reaches nobody). A repeat call
-    returns the existing share."""
-    if kind != "agent" or level != "edit":
+    """Make a colleague a co-editor of an agent or a skill the caller owns (checked by
+    `share`): they must be in the owner's organisation now, and an agent or a skill has at
+    most ten (counting only co-editors still in it: a share to someone who left reaches
+    nobody). A repeat call returns the existing share."""
+    if kind not in ("agent", "skill") or level != "edit":
         raise OrgError(404, NOT_FOUND)
     if person_id == by.id or not await same_organisation(db, by.id, person_id):
         raise OrgError(422, NOT_IN_ORG)
-    # One writer at a time per agent, so two adds can't both pass the cap.
-    await db.execute(select(Project.id).where(Project.id == thing_id).with_for_update())
+    # One writer at a time per thing, so two adds can't both pass the cap.
+    table = Project if kind == "agent" else Skill
+    await db.execute(select(table.id).where(table.id == thing_id).with_for_update())
     found = await db.scalar(
         select(Share).where(
-            Share.kind == "agent",
+            Share.kind == kind,
             Share.thing_id == thing_id,
             Share.audience_kind == "person",
             Share.audience_id == person_id,
@@ -101,23 +103,24 @@ async def _share_with_person(
     )
     if found is not None:
         return found
-    await _end_collaboration(db, by.id, thing_id, person_id)
     org_id = (await service.membership(db, by.id)).org_id
     count = await db.scalar(
         select(func.count())
         .select_from(Share)
         .join(OrgMember, OrgMember.user_id == Share.audience_id)
         .where(
-            Share.kind == "agent",
+            Share.kind == kind,
             Share.thing_id == thing_id,
             Share.audience_kind == "person",
             OrgMember.org_id == org_id,
         )
     )
     if (count or 0) >= MAX_COEDITORS:
-        raise OrgError(409, TOO_MANY_COEDITORS)
+        raise OrgError(409, TOO_MANY_COEDITORS if kind == "agent" else TOO_MANY_SKILL_COEDITORS)
+    if kind == "agent":  # only once the cap allows it: a refusal leaves them as they were
+        await _end_collaboration(db, by.id, thing_id, person_id)
     row = Share(
-        kind="agent",
+        kind=kind,
         thing_id=thing_id,
         owner_id=by.id,
         audience_kind="person",
@@ -180,13 +183,13 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
         await jobs.stop_jobs_out_of_reach(db, audience)
 
 
-async def leave(db: AsyncSession, by: User, project_id: str) -> None:
-    """A co-editor gives up their own edit share of an agent (Leave); OrgError 404 when
-    they have none. Their jobs on it stop, as when the owner removes them."""
+async def leave(db: AsyncSession, by: User, thing_id: str, kind: str = "agent") -> None:
+    """A co-editor gives up their own edit share of an agent or a skill (Leave); OrgError
+    404 when they have none. Their jobs on an agent stop, as when the owner removes them."""
     s = await db.scalar(
         select(Share).where(
-            Share.kind == "agent",
-            Share.thing_id == project_id,
+            Share.kind == kind,
+            Share.thing_id == thing_id,
             Share.audience_kind == "person",
             Share.audience_id == by.id,
         )
@@ -195,6 +198,8 @@ async def leave(db: AsyncSession, by: User, project_id: str) -> None:
         raise OrgError(404, NOT_FOUND)
     await db.delete(s)
     await db.flush()
+    if kind != "agent":
+        return
     from zerolag.assistant import runtime as jobs
 
     await jobs.stop_jobs_out_of_reach(db, [by.id])

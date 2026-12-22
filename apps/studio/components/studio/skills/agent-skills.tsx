@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { listSkills, setAgentSkills, withVersion, isBehind, type SkillPin, type SkillSummary } from "@/lib/skills";
+import { listSkills, pinFor, setAgentSkills, withVersion, isBehind, type SkillPin, type SkillSummary } from "@/lib/skills";
 import { Button } from "@/components/ui/button";
 import { SkillPicker } from "./skill-picker";
 
@@ -166,7 +166,7 @@ export function AgentSkills({
         onOpenChange={setPicking}
         exclude={pins.map((p) => p.name)}
         onPick={async (s) => {
-          await save([...pins, { name: s.name, version: s.version }]);
+          await save([...pins, pinFor(s)]);
         }}
       />
     </>

@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { ChevronLeft, CloudOff, Plus, Trash2 } from "lucide-react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { ChevronLeft, CloudOff, Plus, Share2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
@@ -17,7 +17,10 @@ import {
   getSkill,
   getSkillVersion,
   isEditable,
+  isOwnSkill,
+  levelLabel,
   pendingFrom,
+  sharedByLine,
   saveSkill,
   setDelegate,
   updateAllAgents,
@@ -35,6 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { SkillShareDialog } from "./skill-share-dialog";
 
 const FILE_NOTE = "Reference files are text only: .md, .txt, .csv, .json, .yaml or .yml.";
 
@@ -44,6 +48,17 @@ export function deleteNote(usedBy: number): string {
     ? `${usedByLine(usedBy)}. Take it off ${usedBy === 1 ? "that agent" : "those agents"} first; Zerolag won't delete a skill that's in use.`
     : "This removes the skill and all its versions. Delegate stops using it.";
 }
+
+/** Under the text when the person can't change it: Zerolag's, or a colleague's shared to use. */
+export function readOnlyNote(level: SkillDetail["level"]): string {
+  return level === "zerolag"
+    ? "Zerolag's own skills can't be changed. Copy one to make it yours."
+    : "This skill is shared with you to use. Only its owner or an editor can change it. Copy it to make your own.";
+}
+
+/** Under the text of a colleague's skill shared with the person to edit. */
+export const editNote = (owner: string) =>
+  `Your changes are saved as a new version of ${owner}'s skill. Their Delegate keeps its version until they accept yours.`;
 
 function Block({ id, title, children, aside }: { id: string; title: string; children: React.ReactNode; aside?: React.ReactNode }) {
   return (
@@ -59,9 +74,9 @@ function Block({ id, title, children, aside }: { id: string; title: string; chil
   );
 }
 
-/** The skill's text: editable for Yours and Imported, read-only for Zerolag's. */
+/** The skill's text: editable for its owner and an edit share, read-only for Zerolag's and a use share. */
 function Editor({ skill, onSaved }: { skill: SkillDetail; onSaved: () => void | Promise<void> }) {
-  const editable = isEditable(skill.source);
+  const editable = isEditable(skill);
   const [description, setDescription] = useState(skill.description);
   const [body, setBody] = useState(skill.body);
   const [files, setFiles] = useState<[string, string][]>(Object.entries(skill.files));
@@ -75,7 +90,7 @@ function Editor({ skill, onSaved }: { skill: SkillDetail; onSaved: () => void | 
     setBusy(true);
     setError(null);
     try {
-      await saveSkill(skill.name, { description, body, files: Object.fromEntries(files), license: skill.license }, false);
+      await saveSkill(skill.name, { description, body, files: Object.fromEntries(files), license: skill.license }, false, skill.owner_id);
       toast("Saved as a new version.");
       await onSaved();
     } catch (e) {
@@ -160,13 +175,16 @@ function Editor({ skill, onSaved }: { skill: SkillDetail; onSaved: () => void | 
         </p>
       ) : null}
       {editable ? (
-        <div>
-          <Button disabled={!dirty || busy || !description.trim() || !body.trim()} onClick={() => void save()}>
-            Save as new version
-          </Button>
+        <div className="flex flex-col gap-2">
+          {skill.level === "edit" && skill.shared_by ? <p className="text-[13px] text-muted">{editNote(skill.shared_by)}</p> : null}
+          <div>
+            <Button disabled={!dirty || busy || !description.trim() || !body.trim()} onClick={() => void save()}>
+              Save as new version
+            </Button>
+          </div>
         </div>
       ) : (
-        <p className="text-[13px] text-muted">Zerolag&apos;s own skills can&apos;t be changed. Copy one to make it yours.</p>
+        <p className="text-[13px] text-muted">{readOnlyNote(skill.level)}</p>
       )}
     </div>
   );
@@ -183,7 +201,7 @@ function CopyDialog({ skill, open, onOpenChange }: { skill: SkillDetail; open: b
     setBusy(true);
     setError(null);
     try {
-      const made = await copySkill(skill.name, name.trim());
+      const made = await copySkill(skill.name, name.trim(), skill.owner_id);
       onOpenChange(false);
       router.push(`/skills/${encodeURIComponent(made.name)}`);
     } catch (err) {
@@ -224,10 +242,22 @@ function CopyDialog({ skill, open, onOpenChange }: { skill: SkillDetail; open: b
   );
 }
 
-/** A skill's page: its text and files, versions, the agents that use it and the switches. */
+/** A skill's page: its text and files, versions, the agents that use it and the switches. A
+ *  colleague's skill shared with the person (`?owner=`) is read-only unless shared to edit;
+ *  deleting and sharing stay its owner's. */
 export function SkillView() {
+  return (
+    <Suspense fallback={<Skeleton className="mx-auto mt-6 h-72 w-full max-w-[900px] rounded-card" />}>
+      <SkillPage />
+    </Suspense>
+  );
+}
+
+function SkillPage() {
   const { name } = useParams<{ name: string }>();
+  const owner = useSearchParams().get("owner");
   const router = useRouter();
+  const [sharingOpen, setSharingOpen] = useState(false);
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -245,22 +275,22 @@ export function SkillView() {
   /** Re-reads the skill after a change. */
   const load = useCallback(async () => {
     try {
-      setSkill(await getSkill(name));
+      setSkill(await getSkill(name, owner));
       setViewing(null);
     } catch (e) {
       fail(e);
     }
-  }, [name, fail]);
+  }, [name, owner, fail]);
   useEffect(() => {
     let live = true;
-    getSkill(name).then(
+    getSkill(name, owner).then(
       (s) => live && setSkill(s),
       (e) => live && fail(e),
     );
     return () => {
       live = false;
     };
-  }, [name, attempt, fail]);
+  }, [name, owner, attempt, fail]);
 
   async function run(fn: () => Promise<unknown>, done?: string) {
     setBusy(true);
@@ -314,7 +344,10 @@ export function SkillView() {
 
   const pendingName = pendingFrom(skill);
   const behind = agentsBehind(skill);
-  const editable = isEditable(skill.source);
+  const editable = isEditable(skill);
+  const own = isOwnSkill(skill);
+  const by = sharedByLine(skill);
+  const theirs = skill.owner_id;
 
   return (
     <div className="mx-auto flex w-full max-w-[900px] flex-col gap-8 pt-6 md:pt-8">
@@ -335,6 +368,7 @@ export function SkillView() {
               ) : null}
               {skill.license ? ` · ${skill.license}` : ""}
             </p>
+            {by ? <p className="mt-1 text-[14px] text-muted">{[by, levelLabel(skill.level)].filter(Boolean).join(" · ")}</p> : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {!editable ? (
@@ -349,7 +383,7 @@ export function SkillView() {
                     disabled={busy}
                     onClick={() =>
                       void run(async () => {
-                        const r = await checkUpdate(skill.name);
+                        const r = await checkUpdate(skill.name, theirs);
                         if (r.changed) setUpdate(r);
                         else toast("This skill is up to date.");
                       })
@@ -358,12 +392,19 @@ export function SkillView() {
                     Check for update
                   </Button>
                 ) : null}
+                {own ? (
+                  <Button variant="secondary" onClick={() => setSharingOpen(true)}>
+                    <Share2 aria-hidden="true" /> Share
+                  </Button>
+                ) : null}
                 <Button variant="secondary" onClick={() => setCopying(true)}>
                   Copy and edit
                 </Button>
-                <Button variant="tertiary" onClick={() => setDeleting(true)}>
-                  <Trash2 aria-hidden="true" /> Delete
-                </Button>
+                {own ? (
+                  <Button variant="tertiary" onClick={() => setDeleting(true)}>
+                    <Trash2 aria-hidden="true" /> Delete
+                  </Button>
+                ) : null}
               </>
             )}
           </div>
@@ -375,7 +416,7 @@ export function SkillView() {
           <p className="text-[14px] text-text">
             New version from {pendingName}. Delegate keeps using the version it has until you accept this one.
           </p>
-          <Button size="sm" disabled={busy} onClick={() => void run(() => acceptVersion(skill.name, skill.pending_token_version!), "Delegate uses it now.")}>
+          <Button size="sm" disabled={busy} onClick={() => void run(() => acceptVersion(skill.name, skill.pending_token_version!, theirs), "Delegate uses it now.")}>
             Use this version
           </Button>
         </div>
@@ -427,7 +468,7 @@ export function SkillView() {
             checked={skill.delegate_enabled}
             disabled={busy}
             aria-label="Delegate can use"
-            onCheckedChange={(on) => void run(() => setDelegate(skill.name, on))}
+            onCheckedChange={(on) => void run(() => setDelegate(skill.name, on, theirs))}
           />
           Delegate can use
         </label>
@@ -439,14 +480,14 @@ export function SkillView() {
           {skill.versions.map((v) => (
             <li key={v.version} className="flex items-center justify-between gap-3 px-4 py-3">
               <span className="text-[14px] text-text">
-                Version {v.version} <span className="text-muted">· {authorLabel(v)}{v.created_at ? ` · ${new Date(v.created_at).toLocaleDateString()}` : ""}</span>
+                Version {v.version} <span className="text-muted">· {authorLabel(v, skill.shared_by)}{v.created_at ? ` · ${new Date(v.created_at).toLocaleDateString()}` : ""}</span>
               </span>
               {v.version !== skill.version ? (
                 <Button
                   size="sm"
                   variant="tertiary"
                   aria-label={`View version ${v.version}`}
-                  onClick={() => void getSkillVersion(skill.name, v.version).then(setViewing, (e) => toast(errorMessage(e)))}
+                  onClick={() => void getSkillVersion(skill.name, v.version, theirs).then(setViewing, (e) => toast(errorMessage(e)))}
                 >
                   View
                 </Button>
@@ -471,6 +512,7 @@ export function SkillView() {
       </Block>
 
       <CopyDialog key={`copy-${copying}`} skill={skill} open={copying} onOpenChange={setCopying} />
+      {own ? <SkillShareDialog name={skill.name} open={sharingOpen} onOpenChange={setSharingOpen} /> : null}
       <ConfirmDialog
         open={deleting}
         onOpenChange={setDeleting}
@@ -505,7 +547,10 @@ export function SkillView() {
               onClick={() => {
                 const u = update!;
                 setUpdate(null);
-                void run(() => saveSkill(skill.name, { description: u.description, body: u.body, files: u.files, license: u.license }, false), "Saved as a new version.");
+                void run(
+                  () => saveSkill(skill.name, { description: u.description, body: u.body, files: u.files, license: u.license }, false, theirs),
+                  "Saved as a new version.",
+                );
               }}
             >
               Save as new version

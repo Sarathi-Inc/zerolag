@@ -173,9 +173,10 @@ async def test_editor_preview_start_charged_to_editor(app, upstream_mock, fake_t
     r = await owner.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 200, r.text
     assert len(await _tokens_of(app, oid, "preview")) == 1
-    [old] = await _tokens_of(app, eid, "preview")
-    assert old.revoked_at is not None
-    assert (await editor.get(f"/api/projects/{pid}/preview")).json()["status"] == "stopped"
+    # each has their own session (2c): the owner's start leaves the co-editor's running
+    [theirs] = await _tokens_of(app, eid, "preview")
+    assert theirs.revoked_at is None
+    assert (await editor.get(f"/api/projects/{pid}/preview")).json()["status"] == "running"
 
 
 # --- automatic work stays the owner's --------------------------------------------------------

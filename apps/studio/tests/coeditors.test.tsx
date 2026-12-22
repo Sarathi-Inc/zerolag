@@ -26,6 +26,9 @@ import { ImprovePanelView, OWNER_APPROVES, triggerText } from "@/components/stud
 import { changeLineText, versionByline } from "@/components/studio/project-changes";
 import type { Improvement } from "@/lib/data";
 
+// Make a copy moves to the copy once made
+vi.mock("next/navigation", async (original) => ({ ...(await original<object>()), useRouter: () => ({ push: vi.fn() }) }));
+
 const mockFetch = (body: unknown, status = 200) => {
   const f = vi.fn(async () => new Response(status === 204 ? null : JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", f);

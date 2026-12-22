@@ -29,6 +29,9 @@ const s = (name: string, source: SkillSummary["source"], over: Partial<SkillSumm
   delegate_enabled: true,
   used_by: 0,
   pending_token_version: null,
+  level: source === "zerolag" ? "zerolag" : "owner",
+  owner_id: null,
+  shared_by: null,
   ...over,
 });
 

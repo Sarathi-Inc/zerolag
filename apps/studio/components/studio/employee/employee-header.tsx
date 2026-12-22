@@ -2,12 +2,13 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { isCollaborator, listProjects, listSharedProjects, type Agent, type ProjectAgent, type ProjectSummary } from "@/lib/data";
+import { canCopy, isCollaborator, listProjects, listSharedProjects, type Agent, type ProjectAgent, type ProjectSummary } from "@/lib/data";
 import { pausedBannerText, type EmployeeSummary } from "@/lib/employees";
 import { testsPass, testsText, versionText } from "@/lib/roster";
 import { cn } from "@/lib/utils";
 import { AgentTitle, BackToAgents, SharingActions, useLeave } from "@/components/studio/agent-header";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { MakeCopyButton } from "@/components/studio/make-copy";
 import { ShareDialog } from "@/components/studio/share-dialog";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Avatar, EmployeeBadge } from "@/components/studio/agent-row";
@@ -149,7 +150,12 @@ export function EmployeeHeader({
         project={project}
         employee={employee}
         numbers={numbers}
-        actions={<SharingActions access={access} onShare={() => setSharing(true)} onLeave={() => setLeaving(true)} />}
+        actions={
+          <>
+            <SharingActions access={access} onShare={() => setSharing(true)} onLeave={() => setLeaving(true)} />
+            {canCopy(access?.role ?? "owner") ? <MakeCopyButton projectId={id} /> : null}
+          </>
+        }
       />
       {collaborator ? (
         <ConfirmDialog

@@ -386,7 +386,7 @@ shares an AI employee for use with their organisation or one department; each pe
 themselves (their apps, approvals, "Always allow" rules, memory and cost; their routines start off
 until they choose "Run this for me"); their feedback reaches the owner without their data; a share
 reaches only the owner's organisation and stops at once when withdrawn or when the person leaves.
-Plan 2b (co-editors and personal tokens) built 2026-12-22, not merged yet: an owner names up to 10
+Plan 2b (co-editors and personal tokens) deployed 2026-12-22: an owner names up to 10
 colleagues as co-editors (edit shares to one person in their organisation), who change the agent
 through the builder like the owner, may put an AI employee's plan or changes live, pay for the
 building and tests they start, and never see the owner's other agents, connections, knowledge,
@@ -394,8 +394,18 @@ skills, usage, activity or the private content of feedback they didn't rate; dep
 autonomy, outside access, Can ask, team builds and revert stay the owner's. Collaborators in the
 owner's organisation became co-editors; those outside it keep helper mode; no new invite links.
 Personal tokens reach agents shared with their person at that person's level (an explicit list
-reaches only what it names; outside addresses stay the owner's). Plan 2c is next: copies, sharing
-skills from the library, and shared chat and io agents on the Try page. Budget and platform admin come in a later plan.
+reaches only what it names; outside addresses stay the owner's). Plan 2c (copies, sharing skills,
+shared chat and io agents on the Try page) built 2026-12-22, not merged yet: anyone who can use an
+agent or AI employee makes their own copy (Make a copy), which carries its plan, the skills they can
+use and its build tests, never the owner's private things (conversation, feedback, memory,
+approvals, connections, runs, history, outside access, team, its documents and knowledge), and
+says what it left behind; a copied AI employee's routines start off. Owners share skills with their
+organisation or a department (use or edit) and with co-editors; deleting and sharing stay the
+owner's; a co-editor's version waits for the owner's Delegate; agents pinning a withdrawn skill
+skip it from their next run. A built chat or io agent can be shared for use (task agents not yet),
+and each person tries it in their own test session, on their own account. Follow-up work (rebuild
+checks, test writing, team builds, skills attach) bills whoever started it. Plan 3 (wikis) is in
+progress separately. Budget and platform admin come in a later plan.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default

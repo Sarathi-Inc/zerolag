@@ -175,7 +175,7 @@ async def test_runs_from_a_test_session(app, upstream_mock, agents):  # noqa: F8
     body = (await c.get(f"/api/projects/{pid}/runs")).json()
     assert body["source"] == "test"
     assert [x["id"] for x in body["runs"]] == [r.json()["run_id"]]
-    assert app.state.preview_keys[pid] not in json.dumps(body)
+    assert app.state.preview_keys[(pid, owner)] not in json.dumps(body)
 
     # The session ends: its history goes with it.
     await c.delete(f"/api/projects/{pid}/preview")
@@ -750,7 +750,7 @@ async def test_tasks_from_a_test_session(app, task_agent):
     assert body["source"] == "test" and [t["id"] for t in body["tasks"]] == ["task_2", "task_1"]
     one = await c.get(f"/api/projects/{pid}/tasks/task_2")
     assert one.status_code == 200 and len(one.json()["events"]) == 2
-    key = app.state.preview_keys[pid]
+    key = app.state.preview_keys[(pid, owner)]
     assert key not in one.text and key not in json.dumps(body)
     await c.aclose()
 

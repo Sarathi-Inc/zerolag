@@ -1,7 +1,8 @@
 """Try sessions for chat and io agents run inside Zerolag: no image, no container. The session
 is the native router's `preview` scope named after its model token, its rows live in Postgres
 and go when it ends. The Studio routes and their JSON are unchanged, and a co-editor's
-session keeps Level 10's rules (their own token, the collaborator view, no owner's runs)."""
+session keeps Level 10's rules (their own session and token, their own limit's refusals, no
+owner's runs). Sessions are keyed (project, person), as Level 10 plan 2c keys them."""
 
 # ruff: noqa: F401, F811
 
@@ -14,7 +15,7 @@ from pydantic import SecretStr
 from sqlalchemy import func, select
 from test_coeditor_access import _coedit
 from test_generate_runner import Upstream
-from test_runtime_preview import _login, _ready_project, _runtime, _tokens
+from test_runtime_preview import _login, _ready_project, _record, _runtime, _tokens
 
 from agents.native_helpers import (
     _close_native,
@@ -27,7 +28,7 @@ from agents.test_router import ASK, TOO_MANY, HeldModel, _until
 from zerolag.accounts.models import User
 from zerolag.agents.models import NativeConversation, NativeMemory, NativeRun
 from zerolag.agents.scope import AgentScope
-from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE
+from zerolag.proxy.limits import OWN_LIMIT_MESSAGE
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag.runtime import agents, preview
@@ -49,8 +50,8 @@ def no_containers(fake_target: FakeTarget, monkeypatch):
     monkeypatch.setattr(fake_target, "run", refuse)
 
 
-def _name(app, pid: str) -> str:
-    return app.state.previews[pid].container
+def _name(app, pid: str, person: str) -> str:
+    return app.state.previews[(pid, person)].container
 
 
 async def _rows(app, pid: str, session: str) -> int:
@@ -101,11 +102,11 @@ async def test_try_chat_native(app, upstream_mock, fake_target, no_containers):
     [token] = await _tokens(app, owner)
     assert token.revoked_at is None and token.agent_id == (await _runtime(app, pid)).id
     name = AgentScope(pid, "preview", session=token.id).name()
-    session = app.state.previews[pid]
-    assert session.container == name and session.build_id == bid and session.payer == owner
-    key = app.state.preview_keys[pid]
-    rt = await _runtime(app, pid)
-    assert rt.preview_container == name and rt.preview_started_at is not None
+    session = app.state.previews[(pid, owner)]
+    assert session.container == name and session.build_id == bid and session.person_id == owner
+    key = app.state.preview_keys[(pid, owner)]
+    record = await _record(app, pid, owner)
+    assert record is not None and record.container == name
     # The same session comes back while it lives.
     again = await c.post(f"/api/projects/{pid}/preview", json={})
     assert again.json() == started and len(await _tokens(app, owner)) == 1
@@ -149,7 +150,7 @@ async def test_try_rows_deleted_on_end(app, upstream_mock, no_containers):
     pid, _ = await _ready_project(app, owner)
     assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
     [token] = await _tokens(app, owner)
-    name = _name(app, pid)
+    name = _name(app, pid, owner)
     r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "I want my money back"})
     assert r.status_code == 200, r.text
     assert await _rows(app, pid, token.id) > 0
@@ -160,10 +161,9 @@ async def test_try_rows_deleted_on_end(app, upstream_mock, no_containers):
     assert await _rows(app, pid, token.id) == 0
     [token] = await _tokens(app, owner)
     assert token.revoked_at is not None
-    assert pid not in app.state.previews and pid not in app.state.preview_keys
+    assert (pid, owner) not in app.state.previews and (pid, owner) not in app.state.preview_keys
     assert not any(k[0] == name for k in app.state.native_apps)  # its agent app is closed
-    rt = await _runtime(app, pid)
-    assert rt.preview_container is None and rt.preview_started_at is None
+    assert await _record(app, pid, owner) is None
     r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "hi"})
     assert r.status_code == 409  # start again first
     await c.aclose()
@@ -183,7 +183,7 @@ async def test_try_rows_of_a_past_process_go_at_startup(app, upstream_mock, no_c
     await preview.startup(app)
     try:
         assert await _rows(app, pid, token.id) == 0
-        assert (await _runtime(app, pid)).preview_container is None
+        assert await _record(app, pid, owner) is None
     finally:
         app.state.preview_reaper.cancel()
     await c.aclose()
@@ -196,7 +196,7 @@ async def test_try_refused_without_secret_key(app, upstream_mock, fake_target, n
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 503 and r.json() == NO_SECRET
     assert await _tokens(app, owner) == []
-    assert pid not in app.state.previews and pid not in app.state.preview_keys
+    assert (pid, owner) not in app.state.previews and (pid, owner) not in app.state.preview_keys
     assert (await c.get(f"/api/projects/{pid}/preview")).json()["status"] == "stopped"
     await c.aclose()
 
@@ -206,9 +206,9 @@ async def test_restart_of_a_chat_session_returns_it(app, upstream_mock, no_conta
     c, owner = await _login(app)
     pid, _ = await _ready_project(app, owner)
     assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    session = app.state.previews[pid]
+    session = app.state.previews[(pid, owner)]
     await preview.restart_preview(app, pid, session)  # nothing to restart
-    assert app.state.previews[pid] is session
+    assert app.state.previews[(pid, owner)] is session
     r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "I want my money back"})
     assert r.status_code == 200, r.text
     await c.aclose()
@@ -227,8 +227,9 @@ async def test_coeditor_try_pays_with_own_token(app, upstream_mock, no_container
     [token] = await _tokens(app, eid)
     assert token.owner_id == eid and token.agent_id == pid
     assert await _tokens(app, oid) == []
-    assert app.state.previews[pid].payer == eid
-    assert app.state.previews[pid].container == AgentScope(pid, "preview", token.id).name()
+    assert (pid, oid) not in app.state.previews  # the co-editor's own session, not the owner's
+    assert app.state.previews[(pid, eid)].person_id == eid
+    assert app.state.previews[(pid, eid)].container == AgentScope(pid, "preview", token.id).name()
     r = await editor.post(f"/api/projects/{pid}/preview/runs", json={"input": "Refund please"})
     assert r.status_code == 200 and r.json()["status"] == "succeeded", r.text
     async with app.state.sessionmaker() as s:
@@ -244,7 +245,7 @@ async def test_coeditor_try_pays_with_own_token(app, upstream_mock, no_container
     await editor.aclose()
 
 
-async def test_coeditor_try_is_collaborator_view(app, upstream_mock, no_containers):
+async def test_coeditor_try_reads_their_own_limit(app, upstream_mock, no_containers):
     Upstream(upstream_mock)
     owner, oid = await _login(app)
     pid, _ = await _ready_project(app, oid)
@@ -254,14 +255,14 @@ async def test_coeditor_try_is_collaborator_view(app, upstream_mock, no_containe
     seen = await editor.post(f"/api/projects/{pid}/preview/runs", json={"input": "refund"})
     assert seen.status_code == 200, seen.text
     assert seen.json()["status"] == "failed"
-    # The refusal (theirs, on their own token) reads as the collaborator view: no amount.
-    assert seen.json()["error"] == f"The model call failed (429): {OWNER_LIMIT_MESSAGE}"
+    # The refusal (theirs, on their own token) reads as their own limit: no amount.
+    assert seen.json()["error"] == f"The model call failed (429): {OWN_LIMIT_MESSAGE}"
     assert "$" not in seen.text
     # The owner, at their own cap, reads their own amount in their own session.
     await _cap_spent(app, oid)
     assert (await owner.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
     mine = await owner.post(f"/api/projects/{pid}/preview/runs", json={"input": "refund"})
-    assert "$1.00" in mine.text and OWNER_LIMIT_MESSAGE not in mine.text, mine.text
+    assert "$1.00" in mine.text and OWN_LIMIT_MESSAGE not in mine.text, mine.text
     await owner.aclose()
     await editor.aclose()
 
@@ -291,7 +292,7 @@ async def test_router_preview_scope_expired_session_404(app, upstream_mock):
     c, owner = await _login(app)
     pid, _ = await _ready_project(app, owner)
     assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    session, key = app.state.previews[pid], app.state.preview_keys[pid]
+    session, key = app.state.previews[(pid, owner)], app.state.preview_keys[(pid, owner)]
     ok = await agents.call_agent(app, session.container, key, "POST", "/v1/runs", ASK)
     assert ok.status_code == 200, ok.text
     session.expires_at = datetime.now(UTC) - timedelta(seconds=1)
@@ -305,7 +306,7 @@ async def test_router_preview_scope_other_session_404(app, upstream_mock):
     c, owner = await _login(app)
     pid, _ = await _ready_project(app, owner)
     assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    key = app.state.preview_keys[pid]
+    key = app.state.preview_keys[(pid, owner)]
     other = AgentScope(pid, "preview", "not-this-session").name()
     r = await agents.call_agent(app, other, key, "POST", "/v1/runs", ASK)
     assert (r.status_code, r.json()) == (404, NOT_DEPLOYED)

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.assistant.runtime import seal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
+from zerolag.generate.models import Build
 from zerolag.improve.gate import GateInputs, evaluate_gate
 from zerolag.improve.run import _comparison, _live_entries
 from zerolag.versions import runs
@@ -66,7 +67,8 @@ def start(
     `owner_id`, the agent's Hidden and Core tests are written first when that is due (a new
     plan version): both need the agent's one run slot, so they run one after the other.
     `payer_id`: the co-editor whose rebuild it is; both are on their account (a check the
-    watcher starts later, after a busy slot or a restart, is the owner's)."""
+    watcher starts later, after a busy slot or a restart, is on the payer stored on the new
+    build)."""
     task = asyncio.create_task(
         _pools_then_check(app, project_id, version_number, owner_id, payer_id)
     )
@@ -167,8 +169,9 @@ async def run_check(
     app: Any, project_id: str, version_number: int, payer_id: str | None = None
 ) -> None:
     """Check version `version_number` against its base when it is `pending` and the agent's
-    run slot is free (`payer_id`: the co-editor whose rebuild it is). Never raises; a failure
-    records `failed` with no detail."""
+    run slot is free (`payer_id`: the co-editor whose rebuild it is; None: whoever started the
+    new build, as stored on it, else the owner). Never raises; a failure records `failed`
+    with no detail."""
     try:
         async with app.state.sessionmaker() as db:
             version = await _version(db, project_id, version_number)
@@ -202,6 +205,10 @@ async def _check_held(
             version.check_status = "running"
             owner_id, new_build = version.owner_id, version.build_id
             base_build = base.build_id if base is not None else None
+            if payer_id is None and new_build is not None:
+                # a check the watcher starts: on the person who started the build (still them
+                # after losing access: it's work they started; NULL once their account is gone)
+                payer_id = await db.scalar(select(Build.payer_id).where(Build.id == new_build))
             await db.commit()
         if new_build is None or base_build is None:
             await _set(app, version_id, "failed")

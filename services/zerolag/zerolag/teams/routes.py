@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from zerolag.builder.routes import CurrentUser, Json
-from zerolag.sharing.access import OwnerAgent
+from zerolag.sharing.access import OwnerAgent, payer_id_of
 from zerolag.teams.build import TeamRefused, latest_team_build, retry_team, view
 
 NO_TEAM_BUILD = "This agent has no team build."
@@ -30,7 +30,7 @@ async def retry_team_build(
     db, lead = access.scope.db, access.project
     await db.refresh(lead, with_for_update=True)  # a second retry waits, then sees `building`
     try:
-        row = await retry_team(request.app, db, lead)
+        row = await retry_team(request.app, db, lead, payer_id=payer_id_of(access))
     except TeamRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return view(row)

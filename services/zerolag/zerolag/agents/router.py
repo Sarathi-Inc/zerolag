@@ -131,20 +131,18 @@ async def deployed_row(app: FastAPI, scope: AgentScope) -> AgentRuntime | None:
 
 
 def preview_session(app: FastAPI, scope: AgentScope) -> tuple[Any, str] | None:
-    """The live Try session at this scope's name and its key."""
+    """The live Try session at this scope's name and its key. Sessions are keyed (project,
+    person); the scope's name (after the session's token) picks the one person's."""
     if scope.env != "preview":
         return None
-    session = app.state.previews.get(scope.project_id)
-    key = app.state.preview_keys.get(scope.project_id)
-    if (
-        session is None
-        or not key
-        or session.container != scope.name()
-        or datetime.now(UTC) >= session.expires_at
-        or not session.model_token
-    ):
-        return None
-    return session, key
+    name = scope.name()
+    for k, session in app.state.previews.items():
+        if k[0] == scope.project_id and session.container == name:
+            key = app.state.preview_keys.get(k)
+            if not key or datetime.now(UTC) >= session.expires_at or not session.model_token:
+                return None
+            return session, key
+    return None
 
 
 async def resolve(app: FastAPI, scope: AgentScope) -> Resolved | None:
@@ -162,7 +160,7 @@ async def resolve(app: FastAPI, scope: AgentScope) -> Resolved | None:
     if found is None:
         return None
     session, key = found
-    payer = getattr(session, "payer", None) or session.owner_id
+    payer = session.person_id or session.owner_id  # the person whose token it is
     return Resolved(scope, payer, session.build_id, hash_token(key), session.model_token)
 
 

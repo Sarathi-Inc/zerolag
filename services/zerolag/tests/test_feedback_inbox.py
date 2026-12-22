@@ -341,7 +341,7 @@ def agent_runs(monkeypatch):
         }
     }  # fmt: skip
 
-    async def session(app, project_id):
+    async def session(app, project_id, person_id):
         return activity._Source("test", "c", "k", [])
 
     async def none(app, pid):

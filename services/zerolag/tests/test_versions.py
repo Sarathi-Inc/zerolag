@@ -224,7 +224,7 @@ async def test_deploy_and_preview_use_current_build(app, upstream_mock, fake_tar
         assert (await deploy._build_to_deploy(s, project, False)).id == b1
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 200, r.text
-    assert app.state.previews[pid].build_id == b1
+    assert app.state.previews[(pid, owner)].build_id == b1
     assert fake_target.containers == {}  # a chat agent's session runs inside Zerolag
 
 

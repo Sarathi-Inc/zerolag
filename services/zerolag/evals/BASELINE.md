@@ -348,3 +348,13 @@ Failures, both seen before: `onboarding-guide` added `datetime_now` (the known h
 `--rerun-failed` (`20261218T175239Z`, $0.05): `onboarding-guide` passed,
 `quick-question-stays-chat` stuck again (same question). Run with `ZEROLAG_SIGNUP_EMAILS=
 ZEROLAG_ADMIN_EMAILS=` and the repo-root `.env` sourced, since a worktree has no `.env` of its own.
+
+### 2026-12-22 — Level 10 plan 2c (skill pins name a colleague's skill)
+
+Plan 2c lets a skill pin name a colleague's skill shared with the owner (`ownerId` in the plan's
+`skills`), and `list_skills` lists those skills with the colleague's email (`sharedBy`) and
+`ownerId`. Sonnet 5.5, full run, `--no-cache`, 48 cases, branch `feat/l10-plan2c`. Results JSON:
+`evals/results/20261222T114211Z-anthropic-claude-sonnet-5-5.json` (git-ignored).
+
+**47/48 (98%), all declines pass, $2.27** (about $0.047 a case, against $0.046 in the entry
+above). The one failure is the known habit: `meeting-notes-json` added `datetime_now`.

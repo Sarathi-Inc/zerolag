@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work in `.worktrees/agents-inside-zerolag` (branch `docs/agents-inside-zerolag`); merge `main` in regularly. Migrations start at `0073` (main's head is `0072`); if main moves past it, renumber and fix the head assertion in `services/zerolag/tests/test_migrations.py`.
+- Work in `.worktrees/agents-inside-zerolag` (branch `docs/agents-inside-zerolag`); merge `main` in regularly. Migrations start at `0073` (main's head is `0072`); if main moves past it, renumber and fix the head assertion in `services/zerolag/tests/test_migrations.py`. (Renumbered to `0076` when Level 10 plan 2c merged: 0073–0075 are main's.)
 - Public surface unchanged: paths, methods, status codes, JSON shapes, headers (`X-User-Id`, `X-Deleted`) and `zla_`/`zlp_` auth at `/agents/<slug>/…` exactly as the skeleton serves them today. Any difference a caller can see is a bug.
 - Models only through Zerolag's gateway, metered against the owner's cap; tools only through the tool gateway with the agent's `agent` token (`MODEL_BASE_URL`/`ZEROLAG_TOOLS_URL` become in-process `ASGITransport`s to the Zerolag app).
 - Tool results are untrusted data in every prompt (keep the skeleton's system suffix and `neutralise` verbatim).
@@ -144,7 +144,7 @@
 **Interfaces:**
 - `router.py`:
   - `def build_router(app) -> ASGIApp` — dispatches `/{project_id}/{env}/{session?}/{path}` (the scope name) to a cached `create_agent_app`; cache `app.state.native_apps` keyed by `(scope.name(), build_id)` so a redeploy never changes an app mid-request (Review Focus 4).
-  - Resolution: `deployed` → `AgentRuntime` by project with `deployed_status == "running"` and `deployed_container == scope.name()`; key check `hash_token(given) == agent_key_hash`; model token `unseal(agent_token_sealed)`; build `deployed_build_id`; `public_url = settings.agent_public_url(slug)`. `preview` → `app.state.previews[project_id]` whose `container == scope.name()`; key `app.state.preview_keys[project_id]`; token `session.model_token`; build `session.build_id`. `check` → `app.state.native_checks[scope.name()]` (registered by Task 9).
+  - Resolution: `deployed` → `AgentRuntime` by project with `deployed_status == "running"` and `deployed_container == scope.name()`; key check `hash_token(given) == agent_key_hash`; model token `unseal(agent_token_sealed)`; build `deployed_build_id`; `public_url = settings.agent_public_url(slug)`. `preview` → the session in `app.state.previews` (keyed `(project_id, person_id)` since Level 10 plan 2c) of that project whose `container == scope.name()`; key `app.state.preview_keys[(project_id, person_id)]`; ceiling counted against `session.person_id`; token `session.model_token`; build `session.build_id`. `check` → `app.state.native_checks[scope.name()]` (registered by Task 9).
   - Unknown/stopped → 404 `{"detail": "This agent isn't deployed."}` (the proxy's `NOT_DEPLOYED_MESSAGE`). A sealed value that won't open → 409 `Redeploy this agent to use it.` (Review Focus 3).
   - Ceilings on `POST` to `/v1/runs`, `/v1/conversations/{id}/messages`, `/mcp`, `/a2a`: per owner `settings.agent_runs_per_owner_max` (10), all `settings.agent_runs_max` (50); 429 with the constraint's sentence. Check scopes are exempt.
   - Model and tool clients: `httpx2.AsyncClient(transport=ASGITransport(app))` at the gateway's in-process base URL (as `generate/runner.py` does), one per process, closed on shutdown.
@@ -190,7 +190,7 @@
 - Test: `services/zerolag/tests/agents/test_preview.py`; update `tests/test_runtime_preview*.py` chat/io cases
 
 **Interfaces:**
-- For a chat/io build: refuse without the secret key (same sentence as Task 7); no image or container; issue the preview token exactly as today; `container = AgentScope(project_id, "preview", session=token.id).name()`; store `PreviewSession` and `preview_keys` as today; update `AgentRuntime.preview_*` as today.
+- For a chat/io build: refuse without the secret key (same sentence as Task 7); no image or container; issue the preview token exactly as today; `container = AgentScope(project_id, "preview", session=token.id).name()`; store `PreviewSession` and `preview_keys` as today; record the session as today (a `preview_sessions` row since Level 10 plan 2c, which replaced `AgentRuntime.preview_*`).
 - `_stop_locked` for a native session: `store.delete_scope(...)` for its scope, then today's token revoke.
 - `restart_preview` for chat/io: returns the live session (nothing to restart).
 - Task builds keep today's container path.
