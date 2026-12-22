@@ -86,6 +86,35 @@ describe("Share dialog: who can use it", () => {
     expect(h).toContain("People you share with can search Price list through this AI employee.");
   });
 
+  it("says when a collection is narrower than the share", () => {
+    const narrower = (names: string) => `People you share with can search ${names} through this agent, which is narrower than this share.`;
+    const company = [{ name: "Handbook", group: "company" as const, department_id: null }];
+    expect(knowledgeLine(["Handbook"], false, company, "organisation")).toBe(
+      "People you share with can search Handbook through this AI employee.",
+    );
+    const personal = [...company, { name: "My notes", group: "personal" as const, department_id: null }];
+    expect(knowledgeLine(["Handbook", "My notes"], false, personal, "organisation")).toBe(narrower("My notes"));
+    expect(knowledgeLine(["Handbook", "My notes"], false, personal, "dep:d1")).toBe(narrower("My notes"));
+    const dept = [...company, { name: "Price list", group: "department" as const, department_id: "d1" }];
+    expect(knowledgeLine(["Handbook", "Price list"], false, dept, "organisation")).toBe(narrower("Price list"));
+    expect(knowledgeLine(["Handbook", "Price list"], false, dept, "dep:d2")).toBe(narrower("Price list"));
+    expect(knowledgeLine(["Handbook", "Price list"], false, dept, "dep:d1")).toBe(
+      "People you share with can search Handbook and Price list through this AI employee.",
+    );
+    // nobody else reaches it yet: nothing is narrower
+    expect(knowledgeLine(["Handbook", "My notes"], false, personal, "only_me")).toBe(
+      "People you share with can search Handbook and My notes through this AI employee.",
+    );
+    const h = render(AudiencePanel, {
+      shares: shares({ knowledge: ["My notes"], knowledgeLevels: [{ name: "My notes", group: "personal", department_id: null }] }),
+      value: "organisation",
+      busy: false,
+      error: null,
+      onChoose: noop,
+    });
+    expect(h).toContain(narrower("My notes"));
+  });
+
   it("knows the current audience and asks before reaching more people", () => {
     expect(currentAudience(shares())).toBe("only_me");
     const org = shares({ shares: [{ id: "shr_1", audience_kind: "organisation", audience_id: "org_1", name: "Acme", level: "use" }] });

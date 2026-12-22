@@ -164,6 +164,15 @@ export interface Shares {
   knowledge: string[];
   /** the agent's own documents are searchable through it too */
   ownDocuments: boolean;
+  /** each of `knowledge` with its level, sorted by name */
+  knowledgeLevels?: KnowledgeLevel[];
+}
+
+/** One collection an agent searches, with whose it is. */
+export interface KnowledgeLevel {
+  name: string;
+  group: "personal" | "company" | "department";
+  department_id: string | null;
 }
 
 export const ONLY_YOU = "Only you";
@@ -201,9 +210,29 @@ function list(names: string[]): string {
   return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/** A collection that reaches fewer people than the share's audience: a personal one, or a
+ *  department's when the audience is the organisation or another department. Only you reaches
+ *  nobody else, so nothing is narrower than it. */
+export function isNarrower(level: KnowledgeLevel, audience: AudienceValue): boolean {
+  if (audience === "only_me") return false;
+  if (level.group === "personal") return true;
+  if (level.group === "department") return audience !== `dep:${level.department_id}`;
+  return false;
+}
+
 /** What people it is shared with can search through it: the company knowledge it searches, then
- *  its own documents; null when it searches no knowledge. */
-export function knowledgeLine(names: string[], ownDocuments = false): string | null {
+ *  its own documents; null when it searches no knowledge. With `levels` and the chosen
+ *  `audience`, collections narrower than the share are named instead. */
+export function knowledgeLine(
+  names: string[],
+  ownDocuments = false,
+  levels: KnowledgeLevel[] = [],
+  audience: AudienceValue = "only_me",
+): string | null {
+  const narrower = levels.filter((l) => isNarrower(l, audience)).map((l) => l.name);
+  if (narrower.length) {
+    return `People you share with can search ${list(narrower)} through this agent, which is narrower than this share.`;
+  }
   const all = ownDocuments ? [...names, "its own documents"] : names;
   return all.length ? `People you share with can search ${list(all)} through this AI employee.` : null;
 }
