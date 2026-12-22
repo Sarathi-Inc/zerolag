@@ -1,15 +1,18 @@
 import asyncio
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from conftest import TEST_DB_URL, side_db
 from sqlalchemy import CheckConstraint, MetaData, inspect, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from zerolag.knowledge.models import KnowledgeServiceBase
+from zerolag.orgs.access import readable_kb_ids
 from zerolag_knowledge.models import Base as KnowledgeBaseModels
 from zerolag_ontology.versions import OntologyBase
 
@@ -164,3 +167,114 @@ def test_migration_sets_aside_a_schema_the_package_created() -> None:
     assert asyncio.run(legacy()) == ["keep-me"]
     command.downgrade(cfg, "0010")  # leaves the set-aside schema alone
     assert asyncio.run(legacy()) == ["keep-me"]
+
+
+def test_0076_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
+    """Before 0076 a `wiki` share is refused; after it, a personal collection can be shared and
+    grouped. Up and back down, every existing collection stays readable by its owner."""
+    admin_url, url = _urls()
+    asyncio.run(_recreate(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    async def readable(user_id: str) -> set[str]:
+        engine = create_async_engine(url)
+        async with engine.connect() as conn:
+            out = set((await conn.execute(readable_kb_ids(user_id))).scalars())
+        await engine.dispose()
+        return out
+
+    share = (
+        "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, level, "
+        "created_by, created_at) VALUES ('s1', 'wiki', 'kb1', 'u1', 'organisation', 'org1', "
+        "'use', 'u1', now())"
+    )
+    command.upgrade(cfg, "0075")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO knowledge.knowledge_bases (id, account_id, name, level) "
+            "VALUES ('kb1', 'u1', 'Notes', 'company')"
+        )
+    )
+    with pytest.raises(DBAPIError, match="ck_shares_kind"):
+        asyncio.run(run(share))
+
+    command.upgrade(cfg, "0076")
+    assert asyncio.run(readable("u1")) == {"kb1"}
+    asyncio.run(run(share))
+    asyncio.run(
+        run(
+            "INSERT INTO knowledge.ingest_jobs (id, account_id, kb_id, status, cost_usd, "
+            "created_at, payer_id) VALUES ('j1', 'u1', 'kb1', 'queued', 0, now(), 'u1')"
+        )
+    )
+
+    command.downgrade(cfg, "0075")
+    assert asyncio.run(run("SELECT id FROM shares")) == []
+    assert asyncio.run(run("SELECT id FROM knowledge.ingest_jobs")) == [("j1",)]
+    assert asyncio.run(run("SELECT id FROM knowledge.knowledge_bases WHERE account_id = 'u1'")) == [
+        ("kb1",)
+    ]
+    with pytest.raises(DBAPIError, match="ck_shares_kind"):
+        asyncio.run(run(share))
+    command.upgrade(cfg, "head")
+    assert asyncio.run(readable("u1")) == {"kb1"}
+
+
+def test_0077_wiki_shares_are_use_only_to_groups() -> None:
+    """From 0077 a `wiki` share is for use with the organisation or a department only; an
+    agent's co-editor share (person, edit) is still allowed. Down again, the rule goes."""
+    admin_url, url = _urls()
+    asyncio.run(_recreate(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def share(sid: str, kind: str, audience: str, level: str) -> str:
+        return (
+            "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+            f"level, created_by, created_at) VALUES ('{sid}', '{kind}', 't1', 'u1', "
+            f"'{audience}', 'a1', '{level}', 'u1', now())"
+        )
+
+    command.upgrade(cfg, "0077")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    for sid, audience, level in (("s1", "person", "edit"), ("s2", "organisation", "edit")):
+        with pytest.raises(DBAPIError, match="ck_shares_wiki_use"):
+            asyncio.run(run(share(sid, "wiki", audience, level)))
+    asyncio.run(run(share("s3", "wiki", "department", "use")))
+    asyncio.run(run(share("s4", "agent", "person", "edit")))
+
+    command.downgrade(cfg, "0076")
+    asyncio.run(run(share("s5", "wiki", "organisation", "edit")))
+    command.downgrade(cfg, "0075")  # 0076's downgrade removes every wiki share
+    command.upgrade(cfg, "head")
+    assert asyncio.run(run("SELECT id FROM shares ORDER BY id")) == [("s4",)]

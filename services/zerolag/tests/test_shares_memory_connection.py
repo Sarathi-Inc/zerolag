@@ -164,7 +164,7 @@ async def test_approver_must_be_same_org_422(db):
     assert row.approver_id is None
 
 
-async def test_approver_falls_back_to_owner_after_leaving(db):
+async def test_approver_falls_back_to_owner_after_leaving(kdb, db):
     priya = await _user(db, "priya@x.io")
     rahul = await _colleague(db, priya, "rahul@x.io")
     sam = await _colleague(db, priya, "sam@x.io")

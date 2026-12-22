@@ -5,6 +5,7 @@ import { errorMessage } from "@/lib/api";
 import { deleteBase, type KnowledgeBase } from "@/lib/knowledge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Dialog,
   DialogContent,
@@ -54,14 +55,18 @@ interface NameFormProps {
   description: string;
   initial: string;
   submitLabel: string;
-  onSubmit: (name: string) => Promise<void>;
+  /** with `readers`, the chosen Who can read it value comes too */
+  onSubmit: (name: string, reader: string) => Promise<void>;
+  /** the Who can read it choices (a new collection); the first is the default */
+  readers?: { value: string; label: string }[];
   busy: boolean;
   setBusy: (busy: boolean) => void;
   onClose?: () => void;
 }
 
-function NameForm({ title, description, initial, submitLabel, onSubmit, busy, setBusy, onClose }: NameFormProps) {
+function NameForm({ title, description, initial, submitLabel, onSubmit, readers, busy, setBusy, onClose }: NameFormProps) {
   const [name, setName] = useState(initial);
+  const [reader, setReader] = useState(readers?.[0]?.value ?? "personal");
   const [error, setError] = useState<string | null>(null);
   const trimmed = name.trim();
 
@@ -71,7 +76,7 @@ function NameForm({ title, description, initial, submitLabel, onSubmit, busy, se
     setBusy(true);
     setError(null);
     try {
-      await onSubmit(trimmed);
+      await onSubmit(trimmed, reader);
       onClose?.();
     } catch (err) {
       setError(errorMessage(err));
@@ -106,6 +111,21 @@ function NameForm({ title, description, initial, submitLabel, onSubmit, busy, se
           </p>
         ) : null}
       </div>
+      {readers && readers.length > 1 ? (
+        <div>
+          <p id="kb-readers" className="mb-1.5 block text-[13px] font-medium text-text">
+            Who can read it
+          </p>
+          <RadioGroup aria-labelledby="kb-readers" value={reader} onValueChange={setReader} disabled={busy} className="gap-2.5">
+            {readers.map((o) => (
+              <label key={o.value} className="flex cursor-pointer items-center gap-2.5 text-[14px] text-text">
+                <RadioGroupItem value={o.value} />
+                {o.label}
+              </label>
+            ))}
+          </RadioGroup>
+        </div>
+      ) : null}
       <DialogFooter>
         <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
           Cancel

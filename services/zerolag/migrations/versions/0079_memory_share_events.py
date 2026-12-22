@@ -3,14 +3,14 @@ their organisation or a department, or the share was withdrawn (by the owner, or
 fact was deleted, forgotten, closed, made sensitive, or memory was turned off). The downgrade
 drops those events.
 
-Revision ID: 0077
-Revises: 0076
+Revision ID: 0079
+Revises: 0078
 """
 
 from alembic import op
 
-revision = "0077"
-down_revision = "0076"
+revision = "0079"
+down_revision = "0078"
 branch_labels = None
 depends_on = None
 

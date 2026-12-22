@@ -221,11 +221,9 @@ async def test_delete_kb_removes_it_from_scopes(kdb) -> None:
             ]
         )
         await db.commit()
-        await delete_kb(db, "c1", "u1")
+        await delete_kb(db, await db.get(KnowledgeBase, "c1"))
         await db.commit()
         assert (await scope_for_agent(db, "a1")).document_ids == {"d_own"}
         for table in ("agent_connections", "document_switches"):
             assert await db.scalar(text(f"SELECT count(*) FROM knowledge.{table}")) == 0
         assert await db.get(Document, "d_c1") is None
-        with pytest.raises(LookupError):
-            await delete_kb(db, "x1", "u1")  # not this owner's

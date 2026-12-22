@@ -662,7 +662,7 @@ async def _used(app, person: str, employee: Employee) -> str:
         return thread.id
 
 
-async def test_former_member_finds_nothing_current_member_is_told(running):
+async def test_former_member_finds_nothing_current_member_is_told(kdb, running):
     """Someone removed from (or who left) the organisation finds nothing, even after using
     the employee; a member whose share was withdrawn is told it isn't shared any more."""
     from zerolag.employees import spec as employee_spec

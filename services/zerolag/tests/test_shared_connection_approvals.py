@@ -323,7 +323,7 @@ async def test_level_drop_after_card_refuses_run(app, fake, team):
     assert fake.calls == []
 
 
-async def test_withdraw_expires_cards_and_stops_jobs(app, fake, team, people):
+async def test_withdraw_expires_cards_and_stops_jobs(kdb, app, fake, team, people):
     priya_c, priya = team["priya"]
     _, rahul = team["rahul"]
     _, asha = await _join(app, priya, "asha@x.io", people)

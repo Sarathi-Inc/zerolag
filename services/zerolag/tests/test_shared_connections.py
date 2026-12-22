@@ -462,7 +462,7 @@ async def test_appcall_logs_both_people(app, fake, team):
     assert (last.owner_id, last.connection_id, last.connection_owner_id) == (rahul, mine.id, rahul)
 
 
-async def test_withdraw_refuses_next_call(app, fake, team):
+async def test_withdraw_refuses_next_call(kdb, app, fake, team):
     _, priya = team["priya"]
     _, rahul = team["rahul"]
     conn = await _connect(app, priya)

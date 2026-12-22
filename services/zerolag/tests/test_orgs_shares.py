@@ -97,7 +97,7 @@ async def test_share_never_reaches_other_org(db):
         assert (e.value.status, e.value.detail) == (404, "Not found")
 
 
-async def test_leaving_org_drops_access_immediately(db):
+async def test_leaving_org_drops_access_immediately(kdb, db):
     priya = await _user(db, "priya@x.io")
     rahul = await _colleague(db, priya, "rahul@x.io")
     sales = await service.create_department(db, priya, "Sales")
@@ -111,7 +111,7 @@ async def test_leaving_org_drops_access_immediately(db):
     assert await visible_ids(db, rahul, "agent") == {}
 
 
-async def test_owner_leaving_org_stops_the_share_reaching_colleagues(db):
+async def test_owner_leaving_org_stops_the_share_reaching_colleagues(kdb, db):
     priya = await _user(db, "priya@x.io")
     rahul = await _colleague(db, priya, "rahul@x.io")
     await service.set_role(db, priya, rahul.id, "admin")
@@ -236,7 +236,7 @@ async def test_owner_deleted_cascades_shares(db):
     assert await db.scalar(select(Share.id)) is None
 
 
-async def test_admin_removing_a_member_drops_their_shared_access_at_once(db):
+async def test_admin_removing_a_member_drops_their_shared_access_at_once(kdb, db):
     priya = await _user(db, "priya@x.io")
     rahul = await _colleague(db, priya, "rahul@x.io")
     sales = await service.create_department(db, priya, "Sales")

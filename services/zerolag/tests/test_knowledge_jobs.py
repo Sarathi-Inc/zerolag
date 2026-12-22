@@ -270,7 +270,7 @@ async def test_deleted_kb_mid_job_fails_cleanly(kapp, tmp_path, monkeypatch) -> 
 
     async def delete_then_ingest(session, kb_id, *a, **k):
         async with kapp.state.sessionmaker() as s2:
-            await delete_kb(s2, kb_id, "u1")
+            await delete_kb(s2, await s2.get(KnowledgeBase, kb_id))
             await s2.commit()
         return await real(session, kb_id, *a, **k)
 

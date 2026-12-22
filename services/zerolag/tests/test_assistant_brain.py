@@ -567,8 +567,8 @@ async def test_the_assistant_searches_all_of_the_owners_knowledge(app, kdb, monk
 
     seen = []
 
-    async def fake_retrieve(db, app, scope, query, owner_id, k):
-        seen.append((owner_id, scope.document_ids))
+    async def fake_retrieve(db, app, scope, query, *, k=None):
+        seen.append(scope.document_ids)
         return [], None
 
     monkeypatch.setattr(knowledge_tool, "retrieve_passages", fake_retrieve)
@@ -582,7 +582,7 @@ async def test_the_assistant_searches_all_of_the_owners_knowledge(app, kdb, monk
         token = ModelToken(owner_id="u1", agent_id="a1", purpose=purpose)
         out = await knowledge_tool.runner(req, token)({"query": "q", "k": 3}, None)
         assert out.ok
-        assert seen[-1] == ("u1", expected)
+        assert seen[-1] == expected
 
 
 # --- spend: the owner's cap, not the agents' share ---------------------------------------------

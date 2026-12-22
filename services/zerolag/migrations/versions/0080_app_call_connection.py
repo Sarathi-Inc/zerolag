@@ -3,15 +3,15 @@
 a call through a colleague's shared connection names both. Both are NULL for calls made before
 this, and for calls refused before a connection was found. The downgrade drops them.
 
-Revision ID: 0078
-Revises: 0077
+Revision ID: 0080
+Revises: 0079
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0078"
-down_revision = "0077"
+revision = "0080"
+down_revision = "0079"
 branch_labels = None
 depends_on = None
 

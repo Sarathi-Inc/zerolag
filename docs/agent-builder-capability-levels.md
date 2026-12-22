@@ -395,18 +395,33 @@ autonomy, outside access, Can ask, team builds and revert stay the owner's. Coll
 owner's organisation became co-editors; those outside it keep helper mode; no new invite links.
 Personal tokens reach agents shared with their person at that person's level (an explicit list
 reaches only what it names; outside addresses stay the owner's). Plan 2c (copies, sharing skills,
-shared chat and io agents on the Try page) deployed: anyone who can use an
+shared chat and io agents on the Try page) deployed 2026-12-22: anyone who can use an
 agent or AI employee makes their own copy (Make a copy), which carries its plan, the skills they can
 use and its build tests, never the owner's private things (conversation, feedback, memory,
-approvals, connections, runs, history, outside access, team, its documents and knowledge), and
+approvals, connections, runs, history, outside access, team, its documents and the knowledge
+the copier can't read), and
 says what it left behind; a copied AI employee's routines start off. Owners share skills with their
 organisation or a department (use or edit) and with co-editors; deleting and sharing stay the
 owner's; a co-editor's version waits for the owner's Delegate; agents pinning a withdrawn skill
 skip it from their next run. A built chat or io agent can be shared for use (task agents not yet),
 and each person tries it in their own test session, on their own account. Follow-up work (rebuild
-checks, test writing, team builds, skills attach) bills whoever started it. Plan 3 (wikis:
-collections of your own, a department's and the company's, each search reading only what the
-person may see) deployed. Plan 4 (sharing memory facts and app connections) built 2026-12-22, not
+checks, test writing, team builds, skills attach) bills whoever started it.
+Plan 3 (wikis: collections at three levels) deployed 2026-12-22: a knowledge collection is yours, a
+department's or the company's. Group collections are stored under their creator's account but readable
+by group members, and they stay when the creator leaves. Up to 10 named editors per collection; a
+personal collection can also be shared for reading with the organisation or a department. Levels are
+use (read, search, connect to own agents), edit (upload, delete documents, rename) and manage (editors,
+sharing, delete). Editors still in the group and organisation admins manage a group collection; admins
+outside the department see its name and count, never its documents. Agents search their own documents
+plus the connected collections their owner can read now; people an agent is shared with search those
+through the agent. Delegate searches everything the person can read. The uploader pays for an upload's
+graph extraction. Owner decisions 2026-12-22: a search spanning documents from more than one account
+uses text retrieval (graph mode reads one account); any editor of a group collection, or an
+organisation admin, can delete it. A department that still has collections can't be deleted
+(final review 2026-12-22): its collections are deleted first, and nothing about them changes
+before that. A copy connects only the collections its new owner can read. Known: a group
+collection's documents are extracted into the graph with its creator's active ontology.
+Plan 4 (sharing memory facts and app connections) built 2026-12-22, not
 merged yet: an owner shares a fact they stated (active, not sensitive, always applies) with their
 organisation or a department, read-only, in its own labelled and capped section of colleagues'
 Delegate and AI employee memory, never on helper, outside or private threads, the builder or

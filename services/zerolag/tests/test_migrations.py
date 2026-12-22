@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0079"]
+    assert script.get_heads() == ["0081"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 80)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 82)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1738,8 +1738,8 @@ def test_0075_payer_on_plan_versions_and_builds() -> None:
     command.upgrade(cfg, "head")
 
 
-def test_0076_memory_and_connection_shares() -> None:
-    """0076: a share may name a memory fact (use only) or an app connection (read, draft or
+def test_0078_memory_and_connection_shares() -> None:
+    """0078: a share may name a memory fact (use only) or an app connection (read, draft or
     act, with an optional approver, connections only); person shares stay agent and skill at
     edit. A deleted approver becomes NULL (the owner). The downgrade drops the new shares."""
     base = make_url(TEST_DB_URL)
@@ -1780,6 +1780,7 @@ def test_0076_memory_and_connection_shares() -> None:
         insert(f"c_{level}", "connection", "department", level, "'u2'")
     insert("a1", "agent", "organisation", "use")
     insert("k1", "skill", "organisation", "edit")
+    insert("w1", "wiki", "organisation", "use")  # plan 3's collections still share
     for sid, kind, audience, level, approver, check in (
         ("x1", "memory", "organisation", "edit", "NULL", "ck_shares_level"),
         ("x2", "connection", "organisation", "use", "NULL", "ck_shares_level"),
@@ -1787,14 +1788,14 @@ def test_0076_memory_and_connection_shares() -> None:
         ("x4", "agent", "organisation", "use", "'u2'", "ck_shares_approver"),
         ("x5", "memory", "person", "use", "NULL", "ck_shares_person_edit"),
         ("x6", "connection", "person", "act", "NULL", "ck_shares_person_edit"),
-        ("x7", "wiki", "organisation", "use", "NULL", "ck_shares_kind"),
+        ("x7", "note", "organisation", "use", "NULL", "ck_shares_kind"),
     ):
         with pytest.raises(ProgrammingError, match=check):
             insert(sid, kind, audience, level, approver)
     asyncio.run(run("DELETE FROM users WHERE id = 'u2'"))
     assert asyncio.run(run("SELECT DISTINCT approver_id FROM shares")) == [(None,)]
-    command.downgrade(cfg, "0075")
-    assert asyncio.run(run("SELECT id FROM shares ORDER BY id")) == [("a1",), ("k1",)]
+    command.downgrade(cfg, "0077")
+    assert asyncio.run(run("SELECT id FROM shares ORDER BY id")) == [("a1",), ("k1",), ("w1",)]
     cols = asyncio.run(
         run(
             "SELECT column_name FROM information_schema.columns WHERE table_name = 'shares' "
@@ -1813,8 +1814,8 @@ def test_0076_memory_and_connection_shares() -> None:
     command.upgrade(cfg, "head")
 
 
-def test_0077_memory_share_events() -> None:
-    """0077: memory events may record a fact being shared and unshared; the downgrade drops
+def test_0079_memory_share_events() -> None:
+    """0079: memory events may record a fact being shared and unshared; the downgrade drops
     those events and the old check comes back."""
     base = make_url(TEST_DB_URL)
     admin_url = base.set(database="postgres").render_as_string(hide_password=False)
@@ -1851,15 +1852,15 @@ def test_0077_memory_share_events() -> None:
         event(eid, name)
     with pytest.raises(ProgrammingError, match="ck_memory_events_event"):
         event("e4", "lent")
-    command.downgrade(cfg, "0076")
+    command.downgrade(cfg, "0078")
     assert asyncio.run(run("SELECT id FROM memory_events ORDER BY id")) == [("e1",)]
     with pytest.raises(ProgrammingError, match="ck_memory_events_event"):
         event("e5", "shared")
     command.upgrade(cfg, "head")
 
 
-def test_0078_app_call_connection() -> None:
-    """0078: an app call records the connection it used and in whose name it ran; older rows
+def test_0080_app_call_connection() -> None:
+    """0080: an app call records the connection it used and in whose name it ran; older rows
     keep NULL, and the downgrade drops both columns."""
     base = make_url(TEST_DB_URL)
     admin_url = base.set(database="postgres").render_as_string(hide_password=False)
@@ -1883,7 +1884,7 @@ def test_0078_app_call_connection() -> None:
         )
         return {r[0] for r in rows}
 
-    command.upgrade(cfg, "0077")
+    command.upgrade(cfg, "0079")
     asyncio.run(
         run(
             "INSERT INTO users (id, email, password_hash, created_at) "
@@ -1906,14 +1907,14 @@ def test_0078_app_call_connection() -> None:
             "WHERE id = 'c1'"
         )
     )
-    command.downgrade(cfg, "0077")
+    command.downgrade(cfg, "0079")
     assert not {"connection_id", "connection_owner_id"} & columns()
     assert asyncio.run(run("SELECT id FROM app_calls")) == [("c1",)]
     command.upgrade(cfg, "head")
 
 
-def test_0079_approval_approver() -> None:
-    """0079: a card on a colleague's shared connection is pinned to it and names who answers
+def test_0081_approval_approver() -> None:
+    """0081: a card on a colleague's shared connection is pinned to it and names who answers
     it; older cards keep NULL, and the downgrade drops both columns and the index."""
     base = make_url(TEST_DB_URL)
     admin_url = base.set(database="postgres").render_as_string(hide_password=False)
@@ -1941,7 +1942,7 @@ def test_0079_approval_approver() -> None:
         rows = asyncio.run(run("SELECT indexname FROM pg_indexes WHERE tablename = 'approvals'"))
         return {r[0] for r in rows}
 
-    command.upgrade(cfg, "0078")
+    command.upgrade(cfg, "0080")
     asyncio.run(
         run(
             "INSERT INTO users (id, email, password_hash, created_at) "
@@ -1959,7 +1960,7 @@ def test_0079_approval_approver() -> None:
     assert "ix_approvals_approver_id_status" in indexes()
     assert asyncio.run(run("SELECT connection_id, approver_id FROM approvals")) == [(None, None)]
     asyncio.run(run("UPDATE approvals SET connection_id = 'con_1', approver_id = 'u2'"))
-    command.downgrade(cfg, "0078")
+    command.downgrade(cfg, "0080")
     assert not {"connection_id", "approver_id"} & columns()
     assert "ix_approvals_approver_id_status" not in indexes()
     assert asyncio.run(run("SELECT id FROM approvals")) == [("a1",)]

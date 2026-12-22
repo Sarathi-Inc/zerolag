@@ -276,32 +276,26 @@ async def sync_app_permissions(
 async def attach_knowledge(
     db: AsyncSession, owner_id: str, agent_id: str, names: list[str]
 ) -> None:
-    """Connect the employee to the owner's company knowledge bases of these names (matched
-    without regard to case), creating the missing ones, so `knowledge_search` in its jobs
-    covers them."""
+    """Connect the employee to the collections of these names the owner can attach (matched
+    without regard to case, first in `attachable_bases` order), creating the missing ones as
+    the owner's personal collections, so `knowledge_search` in its jobs covers them."""
     from zerolag.knowledge.models import AgentConnection
+    from zerolag.knowledge.plan import attachable_bases, name_key
     from zerolag_knowledge.models import KnowledgeBase
 
     # One owner's bases are created one at a time (two employees naming the same new base).
     key = f"company_kb:{owner_id}"
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-    bases = (
-        await db.scalars(
-            select(KnowledgeBase)
-            .where(KnowledgeBase.account_id == owner_id, KnowledgeBase.level == "company")
-            .order_by(KnowledgeBase.id)
-        )
-    ).all()
     by_name: dict[str, str] = {}
-    for kb in bases:
-        by_name.setdefault(kb.name.strip().casefold(), kb.id)
+    for kb, _origin in await attachable_bases(db, owner_id):
+        by_name.setdefault(name_key(kb.name), kb.id)
     for name in names:
-        kb_id = by_name.get(name.casefold())
+        kb_id = by_name.get(name_key(name))
         if kb_id is None:
             kb_id = new_id("kb")
             db.add(KnowledgeBase(id=kb_id, account_id=owner_id, name=name, level="company"))
             await db.flush()
-            by_name[name.casefold()] = kb_id
+            by_name[name_key(name)] = kb_id
         await db.execute(
             insert(AgentConnection)
             .values(agent_id=agent_id, kb_id=kb_id, enabled=True)

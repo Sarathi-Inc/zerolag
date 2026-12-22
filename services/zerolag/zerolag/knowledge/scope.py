@@ -11,8 +11,12 @@ from zerolag.knowledge.models import (
     AgentKnowledge,
     DocumentSwitch,
     IngestJob,
+    KbEditor,
+    KbGroup,
     KbSetting,
 )
+from zerolag.orgs.access import readable_kb_ids
+from zerolag.orgs.models import Share
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Document, KnowledgeBase
 from zerolag_knowledge.scope import Scope
@@ -80,15 +84,11 @@ async def carry_switches(db: AsyncSession, old_document_id: str, new_document_id
         )
 
 
-async def delete_kb(db: AsyncSession, kb_id: str, owner_id: str) -> None:
-    """Delete a knowledge base the owner has: its documents (through the package's
-    provenance-safe delete), the base, then every connection, switch, own-agent link and queued
-    job that pointed at it. Agents' scopes drop it at once."""
-    kb = await db.scalar(
-        select(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.account_id == owner_id)
-    )
-    if kb is None:
-        raise LookupError("That collection doesn't exist.")
+async def delete_kb(db: AsyncSession, kb: KnowledgeBase) -> None:
+    """Delete a collection (the caller has checked the person may): its documents (through
+    the package's provenance-safe delete), the base, then every connection, switch, own-agent
+    link, group, editor, share and queued job that pointed at it. Every scope drops it at once."""
+    kb_id = kb.id
     doc_ids = list(await db.scalars(select(Document.id).where(Document.kb_id == kb_id)))
     for doc_id in doc_ids:
         await delete_document(db, doc_id, commit=False)
@@ -99,6 +99,9 @@ async def delete_kb(db: AsyncSession, kb_id: str, owner_id: str) -> None:
         await db.execute(delete(DocumentSwitch).where(DocumentSwitch.document_id.in_(doc_ids)))
     await db.execute(delete(AgentKnowledge).where(AgentKnowledge.kb_id == kb_id))
     await db.execute(delete(KbSetting).where(KbSetting.kb_id == kb_id))
+    await db.execute(delete(KbGroup).where(KbGroup.kb_id == kb_id))
+    await db.execute(delete(KbEditor).where(KbEditor.kb_id == kb_id))
+    await db.execute(delete(Share).where(Share.kind == "wiki", Share.thing_id == kb_id))
     await db.execute(
         delete(IngestJob).where(IngestJob.kb_id == kb_id, IngestJob.status == "queued")
     )
@@ -111,9 +114,10 @@ async def delete_kb(db: AsyncSession, kb_id: str, owner_id: str) -> None:
 
 
 async def scope_for_agent(db: AsyncSession, agent_id: str) -> Scope:
-    """The agent's own switched-on documents plus those of its connected, enabled company
-    knowledge bases. Everything is limited to the agent owner's account: a switch or connection
-    row that points elsewhere (or at something deleted) adds nothing. Documents default to on."""
+    """The agent's own switched-on documents plus those of its connected, enabled collections
+    that its owner can read now (`readable_kb_ids`): a connection to a collection the owner
+    lost (left the department, share withdrawn), or one elsewhere or deleted, adds nothing.
+    Documents default to on."""
     owner_id = await db.scalar(select(Project.owner_id).where(Project.id == agent_id))
     if owner_id is None:
         return Scope.of([])
@@ -129,8 +133,7 @@ async def scope_for_agent(db: AsyncSession, agent_id: str) -> Scope:
         .where(
             AgentConnection.agent_id == agent_id,
             AgentConnection.enabled.is_(True),
-            KnowledgeBase.account_id == owner_id,
-            KnowledgeBase.level == "company",
+            KnowledgeBase.id.in_(readable_kb_ids(owner_id)),
         )
     )
     off = select(DocumentSwitch.document_id).where(
@@ -147,16 +150,22 @@ async def scope_for_agent(db: AsyncSession, agent_id: str) -> Scope:
     return Scope.of(ids.all())
 
 
-async def scope_for_owner(db: AsyncSession, owner_id: str) -> Scope:
-    """Every indexed, current document in all of the owner's knowledge bases (company and
-    each agent's own): the owner's Assistant searches everything the owner has."""
-    ids = await db.scalars(
-        select(Document.id)
-        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
-        .where(
-            KnowledgeBase.account_id == owner_id,
-            Document.status == "indexed",
-            Document.superseded_by.is_(None),
-        )
+def readable_document_ids(owner_id: str):
+    """A select of every indexed, current document the person may read: their agents' own
+    documents and every collection `readable_kb_ids` gives (their personal ones, their
+    organisation's and departments' group ones, and those shared with them)."""
+    own_agents = select(KnowledgeBase.id).where(
+        KnowledgeBase.account_id == owner_id, KnowledgeBase.level == "agent"
     )
+    return select(Document.id).where(
+        Document.kb_id.in_(own_agents.union(readable_kb_ids(owner_id))),
+        Document.status == "indexed",
+        Document.superseded_by.is_(None),
+    )
+
+
+async def scope_for_owner(db: AsyncSession, owner_id: str) -> Scope:
+    """Every indexed, current document the person may read (`readable_document_ids`). Delegate
+    searches all of it."""
+    ids = await db.scalars(readable_document_ids(owner_id))
     return Scope.of(ids.all())

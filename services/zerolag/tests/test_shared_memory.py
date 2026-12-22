@@ -294,7 +294,7 @@ def test_not_in_builder_or_deployed_agent():
     assert leaks == []
 
 
-async def test_outside_audience_never_sees(mapp, people):
+async def test_outside_audience_never_sees(kdb, mapp, people):
     _, priya = await people("priya@x.io")
     _, rahul = await people("rahul@x.io")
     sam_c, sam = await people("sam@x.io")

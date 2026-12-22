@@ -98,21 +98,22 @@ class OrgInvite(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
-# Kept in step with migration 0076 and `orgs.access.LEVELS`.
-SHARE_KINDS_CHECK = "kind IN ('agent','skill','memory','connection')"
+# Kept in step with migration 0078 and `orgs.access.LEVELS`.
+SHARE_KINDS_CHECK = "kind IN ('agent','skill','wiki','memory','connection')"
 SHARE_LEVELS_CHECK = (
     "(kind IN ('agent','skill') AND level IN ('use','edit'))"
-    " OR (kind = 'memory' AND level = 'use')"
+    " OR (kind IN ('wiki','memory') AND level = 'use')"
     " OR (kind = 'connection' AND level IN ('read','draft','act'))"
 )
 
 
 class Share(Base):
-    """An owner's thing (an agent, a skill, a memory fact or an app connection) shared with an
-    organisation (Everyone), one of its departments, or one colleague (`person`: a co-editor of
-    an agent or a skill, always at edit level). Levels are per kind (`orgs.access.LEVELS`). A
-    connection share may name who approves its actions (`approver_id`). Reaches only people in
-    the owner's own organisation: see `orgs.access`."""
+    """An owner's thing (an agent, a skill, a personal collection: kind `wiki`, a memory fact
+    or an app connection) shared with an organisation (Everyone), one of its departments, or one
+    colleague (`person`: a co-editor of an agent or a skill, always at edit level; never a
+    collection). Levels are per kind (`orgs.access.LEVELS`). A connection share may name who
+    approves its actions (`approver_id`). Reaches only people in the owner's own organisation:
+    see `orgs.access`."""
 
     __tablename__ = "shares"
     __table_args__ = (
@@ -127,6 +128,11 @@ class Share(Base):
             "audience_kind <> 'person' OR level = 'edit'", name="ck_shares_person_edit"
         ),
         CheckConstraint("approver_id IS NULL OR kind = 'connection'", name="ck_shares_approver"),
+        # A collection is shared for use with a group only (migration 0077).
+        CheckConstraint(
+            "kind <> 'wiki' OR (level = 'use' AND audience_kind <> 'person')",
+            name="ck_shares_wiki_use",
+        ),
         UniqueConstraint(
             "kind", "thing_id", "audience_kind", "audience_id", name="uq_shares_thing_audience"
         ),
