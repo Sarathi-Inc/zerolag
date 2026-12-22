@@ -41,7 +41,7 @@ from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.models import Build
 from zerolag.handoffs.models import CanAsk
 from zerolag.ids import new_id
-from zerolag.knowledge.models import KnowledgeServiceBase
+from zerolag.knowledge.models import AgentConnection, KbGroup, KnowledgeServiceBase
 from zerolag.memory.models import Memory
 from zerolag.orgs import service as orgs
 from zerolag.orgs import shares
@@ -630,5 +630,122 @@ async def test_disabled_owners_agent_cannot_be_copied(app, kdb):
             select(func.count()).select_from(Project).where(Project.title == "Disabled owner's")
         )
     assert n == 1
+    await priya_c.aclose()
+    await rahul_c.aclose()
+
+
+# --- collections (Level 10 plan 3) -----------------------------------------------------------
+
+
+async def _group_collection(app, creator: str, name: str, department_id: str | None) -> str:
+    """A company (`department_id` None) or department collection of `creator`'s organisation,
+    with one indexed document."""
+    async with app.state.sessionmaker() as db:
+        kb = KnowledgeBase(id=new_id("kb"), account_id=creator, name=name, level="company")
+        db.add(kb)
+        await db.flush()
+        db.add(
+            KbGroup(
+                kb_id=kb.id,
+                org_id=(await orgs.membership(db, creator)).org_id,
+                department_id=department_id,
+                created_by=creator,
+            )
+        )
+        db.add(
+            Document(
+                id=new_id("doc"),
+                kb_id=kb.id,
+                title=f"PRIV-7f3 {name}",
+                filename="d.txt",
+                mime="text/plain",
+                sha256=new_id("h"),
+                size=1,
+                status="indexed",
+            )
+        )
+        await db.commit()
+        return kb.id
+
+
+async def _employee_with_collections(app, priya: str) -> tuple[str, str, str]:
+    """Priya's shared AI employee connected to the company's Handbook (Rahul reads it) and the
+    Finance department's Prices (Priya is in Finance, Rahul isn't). (pid, handbook, prices)."""
+    async with app.state.sessionmaker() as db:
+        owner = await db.get(User, priya)
+        finance = await orgs.create_department(db, owner, "Finance")
+        await orgs.set_department_members(db, owner, finance.id, [priya])
+        await db.commit()
+        finance_id = finance.id
+    handbook = await _group_collection(app, priya, "Handbook", None)
+    prices = await _group_collection(app, priya, "Prices", finance_id)
+    plan = employee_prd(
+        employee={**employee_prd()["employee"], "knowledgeBases": ["Handbook", "Prices"]}
+    )
+    pid = await _employee(app, priya, "Answers", plan)
+    async with app.state.sessionmaker() as db:
+        connected = set(
+            await db.scalars(select(AgentConnection.kb_id).where(AgentConnection.agent_id == pid))
+        )
+    assert connected == {handbook, prices}
+    await _share(app, priya, pid)
+    return pid, handbook, prices
+
+
+async def test_copy_connects_only_collections_the_copier_can_read(app, kdb):
+    priya_c, priya, rahul_c, rahul = await _people(app)
+    pid, handbook, prices = await _employee_with_collections(app, priya)
+    async with app.state.sessionmaker() as db:
+        before = await _counts(db, OWNERS, rahul)
+    out = await _make_copy(rahul_c, pid)
+    new = out["id"]
+    # the department collection Rahul isn't in is the owner's knowledge, left behind
+    assert out["notCopied"] == ["the owner's knowledge"]
+    async with app.state.sessionmaker() as db:
+        connections = (
+            await db.execute(
+                select(AgentConnection.kb_id, AgentConnection.enabled).where(
+                    AgentConnection.agent_id == new
+                )
+            )
+        ).all()
+        data = (await db.scalar(select(PrdVersion).where(PrdVersion.project_id == new))).data
+        after = await _counts(db, OWNERS, rahul)
+        referencing = await _counts(db, REFS, new)
+        made = (
+            await db.scalars(select(KnowledgeBase).where(KnowledgeBase.account_id == rahul))
+        ).all()
+    # the company collection he reads is connected to his copy, and named in its plan
+    assert connections == [(handbook, True)]
+    assert prices not in {kb for kb, _ in connections}
+    assert data["employee"]["knowledgeBases"] == ["Handbook"]
+    assert "Prices" not in str(data) and "PRIV-7f3" not in str(data)
+    # nothing else: no collection made for him, no other row pointing at the copy
+    assert made == []
+    assert set(referencing) <= COPY_ROWS | {"knowledge.agent_connections"}, referencing
+    assert referencing.get("knowledge.agent_connections") == 1
+    gained = {t for t in after if after[t] != before.get(t, 0)}
+    assert gained <= COPY_ROWS | {"projects"}, gained
+    await priya_c.aclose()
+    await rahul_c.aclose()
+
+
+async def test_copy_by_department_member_keeps_department_collection(app, kdb):
+    priya_c, priya, rahul_c, rahul = await _people(app)
+    pid, handbook, prices = await _employee_with_collections(app, priya)
+    async with app.state.sessionmaker() as db:
+        owner = await db.get(User, priya)
+        finance = await db.scalar(select(KbGroup.department_id).where(KbGroup.kb_id == prices))
+        await orgs.set_department_members(db, owner, finance, [priya, rahul])
+        await db.commit()
+    out = await _make_copy(rahul_c, pid)
+    assert out["notCopied"] == []
+    async with app.state.sessionmaker() as db:
+        connected = set(
+            await db.scalars(
+                select(AgentConnection.kb_id).where(AgentConnection.agent_id == out["id"])
+            )
+        )
+    assert connected == {handbook, prices}
     await priya_c.aclose()
     await rahul_c.aclose()

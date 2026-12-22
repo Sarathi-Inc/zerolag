@@ -8,7 +8,14 @@ import { relativeTime } from "@/components/studio/agent-row";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { levelLabel } from "./collections";
 import { chipFor } from "./doc-status";
+
+/** The small level label on a checklist entry (Personal, Company or the department's name). */
+function LevelLabel({ level }: { level: string | null }) {
+  if (!level) return null;
+  return <span className="shrink-0 rounded-full border border-border px-2 py-0.5 font-mono text-[11px] text-ink-3">{level}</span>;
+}
 
 type Connected = AgentKnowledge["connected"][number];
 
@@ -28,6 +35,7 @@ function ConnectedBase({
   const [open, setOpen] = useState(false);
   const ready = kb.documents.filter((d) => d.status === "ready").length;
   const listId = `kb-docs-${kb.id}`;
+  const hidden = kb.can_read === false;
   return (
     <li className="rounded-card border border-border bg-surface">
       <div className="flex items-center gap-3 px-4 py-3">
@@ -43,16 +51,26 @@ function ConnectedBase({
           {open ? <ChevronDown /> : <ChevronRight />}
         </Button>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[15px] font-medium text-text">{kb.name}</p>
+          <p className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[15px] font-medium text-text">{kb.name}</span>
+            <LevelLabel level={levelLabel(kb)} />
+          </p>
           <p className="text-[13px] text-muted">
-            {ready} {ready === 1 ? "document" : "documents"} ready
+            {hidden ? "Its documents are hidden from you." : `${ready} ${ready === 1 ? "document" : "documents"} ready`}
           </p>
         </div>
-        <Switch checked={kb.enabled} disabled={readOnly || pending(`kb:${kb.id}`)} aria-label={`Use ${kb.name}`} onCheckedChange={onBase} />
+        <Switch
+          checked={kb.enabled}
+          disabled={readOnly || pending(`kb:${kb.id}`)}
+          aria-label={`Use ${kb.name}`}
+          onCheckedChange={onBase}
+        />
       </div>
       {open ? (
         <ul id={listId} className="border-t border-border">
-          {kb.documents.length === 0 ? (
+          {hidden ? (
+            <li className="px-4 py-3 text-[14px] text-muted">Its documents are hidden from you.</li>
+          ) : kb.documents.length === 0 ? (
             <li className="px-4 py-3 text-[14px] text-muted">This collection has no documents yet.</li>
           ) : (
             kb.documents.map((d) => {
@@ -131,6 +149,7 @@ export function Checklist({
               {choices.map((a) => (
                 <li key={a.id} className="flex items-center gap-3">
                   <span className="min-w-0 flex-1 truncate text-[15px] text-text">{a.name}</span>
+                  <LevelLabel level={levelLabel(a)} />
                   <span className="text-[13px] text-muted">
                     {a.document_count} {a.document_count === 1 ? "document" : "documents"}
                   </span>

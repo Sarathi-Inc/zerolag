@@ -21,13 +21,15 @@ from zerolag.accounts.models import User
 from zerolag.http import require_json
 from zerolag.ids import new_id
 from zerolag.knowledge import jobs
-from zerolag.knowledge.models import AccountOntology, KbSetting, OntologySuggestion
+from zerolag.knowledge.models import AccountOntology, KbGroup, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology, active_version, load_version
-from zerolag.knowledge.routes import _kb
+from zerolag.knowledge.scope import readable_document_ids
+from zerolag.knowledge.wiki_routes import gone, wiki
+from zerolag.orgs.access import wiki_access
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.llm import LLMError
-from zerolag_knowledge.models import AttrValue, Chunk, Document, Entity, KnowledgeBase
+from zerolag_knowledge.models import AttrValue, Chunk, Document, Entity, KnowledgeBase, Mention
 from zerolag_ontology.coverage import coverage
 from zerolag_ontology.draft import draft as draft_ontology
 from zerolag_ontology.load import base as base_ontology
@@ -168,10 +170,18 @@ async def get_ontology(scope: Scope, request: Request) -> dict:
             "base": True,
         }
     )
+    # Only entities from documents the owner may read now: a group collection under their
+    # account whose department they left keeps its names to itself.
+    readable = readable_document_ids(owner)
+    seen = (
+        select(Mention.id)
+        .where(Mention.entity_id == Entity.id, Mention.document_id.in_(readable))
+        .exists()
+    )
     rows = (
         await db.execute(
             select(Entity.type, Entity.name).where(
-                Entity.account_id == owner, Entity.type != "Thing"
+                Entity.account_id == owner, Entity.type != "Thing", seen
             )
         )
     ).all()
@@ -179,7 +189,11 @@ async def get_ontology(scope: Scope, request: Request) -> dict:
         await db.execute(
             select(AttrValue.value, Entity.name)
             .join(Entity, Entity.id == AttrValue.entity_id)
-            .where(Entity.account_id == owner, AttrValue.name == "original_type")
+            .where(
+                Entity.account_id == owner,
+                AttrValue.name == "original_type",
+                AttrValue.document_id.in_(readable),
+            )
         )
     ).all()
     report = coverage(
@@ -270,7 +284,14 @@ def pick_samples(chunks_by_doc: dict[str, list]) -> list[tuple[str, list[str], s
 
 @router.post("/draft", dependencies=[Depends(require_json)])
 async def draft(body: DraftBody, scope: Scope, request: Request) -> dict:
-    kb = await _kb(scope, body.kb_id, level=None)
+    # The person's agent's own knowledge base, or a collection they may read now (a group one
+    # stays under its creator's account after they leave its group: that isn't enough).
+    kb = await scope.db.scalar(select(KnowledgeBase).where(KnowledgeBase.id == body.kb_id))
+    if kb is None or (kb.level == "agent" and kb.account_id != scope.owner_id):
+        raise gone()
+    if kb.level != "agent":
+        user = await scope.db.get(User, scope.owner_id)
+        await wiki(scope.db, user, kb.id, "read")
     rows = (
         await scope.db.execute(
             select(Chunk.id, Chunk.document_id, Chunk.page, Chunk.ordinal, Chunk.text)
@@ -413,6 +434,18 @@ async def _requeue(
     label. A document is re-read from its stored original (the newest finished upload, kept while
     the document is current); one whose original is gone is listed back to the owner instead."""
     db, owner = scope.db, scope.owner_id
+    # Group collections under the owner's account count only where they still edit them.
+    user = await db.get(User, owner)
+    editable: list[str] = []
+    for kb in await db.scalars(
+        select(KnowledgeBase)
+        .join(KbGroup, KbGroup.kb_id == KnowledgeBase.id)
+        .where(KnowledgeBase.account_id == owner)
+    ):
+        level, readable = await wiki_access(db, user, kb)
+        if readable and level in ("manage", "edit"):
+            editable.append(kb.id)
+    grouped = select(KbGroup.kb_id).where(KbGroup.kb_id == KnowledgeBase.id).exists()
     mention = (
         select(Chunk.id)
         .where(Chunk.document_id == Document.id, Chunk.text.ilike(_like(label), escape="\\"))
@@ -425,6 +458,7 @@ async def _requeue(
             .join(KbSetting, KbSetting.kb_id == KnowledgeBase.id)
             .where(
                 KnowledgeBase.account_id == owner,
+                ~grouped | KnowledgeBase.id.in_(editable),
                 KbSetting.graph_enabled.is_(True),
                 Document.status == "indexed",
                 Document.superseded_by.is_(None),

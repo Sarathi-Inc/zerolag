@@ -99,13 +99,14 @@ class OrgInvite(Base):
 
 
 class Share(Base):
-    """An owner's thing shared with an organisation (Everyone), one of its departments, or one
-    colleague (`person`: a co-editor, always at edit level). Reaches only people in the
-    owner's own organisation: see `orgs.access`."""
+    """An owner's thing (an agent, a skill, or a personal collection: kind `wiki`) shared
+    with an organisation (Everyone), one of its departments, or one colleague (`person`: a
+    co-editor, always at edit level; never a collection). Reaches only people in the owner's
+    own organisation: see `orgs.access`."""
 
     __tablename__ = "shares"
     __table_args__ = (
-        CheckConstraint("kind IN ('agent','skill')", name="ck_shares_kind"),
+        CheckConstraint("kind IN ('agent','skill','wiki')", name="ck_shares_kind"),
         CheckConstraint(
             "audience_kind IN ('organisation','department','person')",
             name="ck_shares_audience_kind",
@@ -114,6 +115,11 @@ class Share(Base):
         # A co-editor is always at edit level.
         CheckConstraint(
             "audience_kind <> 'person' OR level = 'edit'", name="ck_shares_person_edit"
+        ),
+        # A collection is shared for use with a group only (migration 0077).
+        CheckConstraint(
+            "kind <> 'wiki' OR (level = 'use' AND audience_kind <> 'person')",
+            name="ck_shares_wiki_use",
         ),
         UniqueConstraint(
             "kind", "thing_id", "audience_kind", "audience_id", name="uq_shares_thing_audience"

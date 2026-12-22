@@ -1,17 +1,20 @@
 """Sharing a thing you own with your organisation, one of its departments, or one colleague
-by name (a co-editor: an agent shared at edit level with a `person` audience). Who a share
-reaches is decided in `orgs.access`; this module only creates, lists and withdraws them."""
+by name (a co-editor: an agent shared at edit level with a `person` audience). A personal
+collection (kind `wiki`) is shared for use with the organisation or a department only. Who a
+share reaches is decided in `orgs.access`; this module only creates, lists and withdraws them."""
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
+from zerolag.knowledge.models import KbGroup
 from zerolag.orgs import service
 from zerolag.orgs.access import same_organisation
 from zerolag.orgs.models import Department, DepartmentMember, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
 from zerolag.skills.models import Skill
+from zerolag_knowledge.models import KnowledgeBase
 
 MAX_COEDITORS = 10
 NOT_IN_ORG = "Only people in your organisation can be co-editors."
@@ -26,6 +29,14 @@ async def _owns(db: AsyncSession, by: User, kind: str, thing_id: str) -> bool:
     if kind == "skill":
         s = await db.get(Skill, thing_id)
         return s is not None and s.owner_id == by.id
+    if kind == "wiki":  # a personal collection: a group one is read by its group already
+        kb = await db.get(KnowledgeBase, thing_id)
+        return (
+            kb is not None
+            and kb.level == "company"
+            and kb.account_id == by.id
+            and await db.get(KbGroup, thing_id) is None
+        )
     return False
 
 
@@ -39,6 +50,8 @@ async def share(
     level: str = "use",
 ) -> Share:
     if level not in ("use", "edit") or not await _owns(db, by, kind, thing_id):
+        raise OrgError(404, NOT_FOUND)
+    if kind == "wiki" and (level != "use" or audience_kind == "person"):
         raise OrgError(404, NOT_FOUND)
     m = await service.membership(db, by.id)
     if audience_kind == "person":

@@ -1140,7 +1140,8 @@ MAIN_PROMPT_SHA = "ee66a6493f743477e034ae77799e49388eb387957818ce28dc19d706a33fa
 # `skills`; list_skills is a new builder tool. Nothing else changed.
 # Level 10 plan 2c Task 2 (2026-12-22): a plan's skill gained an optional `ownerId` (a skill a
 # colleague shares), and the SkillRef description says so. The prompt is unchanged.
-MAIN_TOOLS_SHA = "7c0bea464654d02cefc873524a037de3d075197a01bc68659a6b21c3a1a8aa02"
+# Level 10 plan 3 Task 5 (2026-12-22): list_knowledge's description names levels.
+MAIN_TOOLS_SHA = "8a0c76ffb839c3d43f26b480e3bbeb00a9488063b2a00af5534cbaf3e6d9ed42"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

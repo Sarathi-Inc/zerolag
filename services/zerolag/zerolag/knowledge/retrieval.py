@@ -22,30 +22,36 @@ async def retrieve_passages(
     agent_scope: Scope,
     query: str,
     *,
-    owner_id: str,
     k: int | None = None,
 ) -> tuple[list[dict], bool]:
     """Cited passages {n, text, document, unit, page} for a query, and whether nothing
-    relevant was found. An empty scope refuses without touching the models. `owner_id`: the
-    account whose knowledge graph graph mode reads (the scope's agent's owner)."""
+    relevant was found. An empty scope refuses without touching the models.
+
+    Graph mode reads one account's graph, so it runs only when every in-scope document's
+    base belongs to the same account; a scope spanning accounts (a person's own collections
+    plus a colleague's group one) uses text retrieval."""
     if not agent_scope.document_ids:
         return [], True
     embedder, reranker = await jobs.models(app)
     cfg = KnowledgeSettings()
     # Each document's own base decides its floor (the base's calibrated one, else the default).
-    rows = await db.execute(
-        select(Document.id, KnowledgeBase.relevance_floor)
-        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
-        .where(Document.id.in_(agent_scope.document_ids))
-    )
-    floors = {doc_id: effective_floor(f, cfg.relevance_floor) for doc_id, f in rows.all()}
+    rows = (
+        await db.execute(
+            select(Document.id, KnowledgeBase.relevance_floor, KnowledgeBase.account_id)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .where(Document.id.in_(agent_scope.document_ids))
+        )
+    ).all()
+    floors = {doc_id: effective_floor(f, cfg.relevance_floor) for doc_id, f, _ in rows}
+    accounts = {account for _, _, account in rows}
     known = [f for f in floors.values() if f is not None]
     lowest = min(known) if known and len(known) == len(floors) else None
 
-    if cfg.retrieval_mode == "graph":
+    if cfg.retrieval_mode == "graph" and len(accounts) == 1:
+        (account_id,) = accounts
         result = await retrieve_context(
             db, agent_scope, query, embedder=embedder, reranker=reranker,
-            budget_tokens=cfg.context_tokens, mode="graph", account_id=owner_id,
+            budget_tokens=cfg.context_tokens, mode="graph", account_id=account_id,
             floor=lowest, two_pass=False,
         )  # fmt: skip
         keep = result.context.passages

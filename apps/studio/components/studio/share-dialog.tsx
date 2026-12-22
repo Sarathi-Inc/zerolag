@@ -192,7 +192,9 @@ export interface AudiencePanelProps {
  *  one department. One audience at a time; people it reaches use it on their own apps. */
 export function AudiencePanel(p: AudiencePanelProps) {
   const employee = p.employee ?? true;
-  const knowledge = p.shares ? knowledgeLine(p.shares.knowledge, p.shares.ownDocuments, employee) : null;
+  const knowledge = p.shares
+    ? knowledgeLine(p.shares.knowledge, p.shares.ownDocuments, p.shares.knowledgeLevels, p.value, employee)
+    : null;
   return (
     <section aria-labelledby="audience-h" className="flex flex-col gap-2">
       <h3 id="audience-h" className="text-[15px] font-semibold text-text">
@@ -266,7 +268,10 @@ function Audience({ projectId, open, employee }: { projectId: string; open: bool
         open={asking !== null}
         onOpenChange={(o) => !o && setAsking(null)}
         title={label ? `Share with ${label}?` : ""}
-        description={(shares && knowledgeLine(shares.knowledge, shares.ownDocuments, employee)) || levelLine(employee)}
+        description={
+          (shares && knowledgeLine(shares.knowledge, shares.ownDocuments, shares.knowledgeLevels, asking ?? value, employee)) ||
+          levelLine(employee)
+        }
         confirmLabel="Share"
         onConfirm={async () => {
           const next = asking;

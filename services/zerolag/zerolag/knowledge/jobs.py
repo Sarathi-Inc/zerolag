@@ -5,7 +5,8 @@ within the limits (2 running per account, 4 per process) and runs the package's 
 Jobs are rows, so a restart loses nothing: `recover_jobs` puts `running` jobs back in the queue.
 
 Model calls (graph extraction) go through Zerolag's own gateway with a `knowledge` token issued
-for the one job and revoked when it ends, so they are metered and held to the owner's daily cap.
+for the one job and revoked when it ends, so they are metered and held to the daily cap of
+whoever uploaded the file (`payer_id`; for older rows, the collection's own account).
 
 SINGLE PROCESS IS A HARD RULE for now: the per-account and per-process limits are counted in
 memory, and `recover_jobs` puts every `running` job back in the queue at startup, which would
@@ -29,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.ids import new_id
-from zerolag.knowledge.models import IngestJob, KbSetting, OntologySuggestion
+from zerolag.knowledge.models import IngestJob, KbGroup, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology
 from zerolag.knowledge.scope import carry_switches
 from zerolag.proxy.limits import limit_message
@@ -123,8 +124,12 @@ async def enqueue(
     *,
     settings: Any,
     commit: bool = True,
+    payer_id: str | None = None,
 ) -> IngestJob:
     """Save the upload under `knowledge_dir/<account>/<kb>/<job id>/<filename>` and queue a job.
+
+    `account_id` is the collection's own account (its storage, graph and ontology);
+    `payer_id` is who uploads and pays for its graph extraction (None: the account pays).
 
     The file keeps its own name (the package versions documents by filename); the job id keeps
     two uploads of one name apart. The job row is committed here, before the caller responds
@@ -144,6 +149,7 @@ async def enqueue(
         kb_id=kb_id,
         status="queued",
         filename=_safe_name(filename),
+        payer_id=payer_id,
     )
     db.add(job)
     if not commit:
@@ -396,6 +402,7 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
         if job is None:
             return False
         account_id, kb_id = job.account_id, job.kb_id
+        payer_id = job.payer_id or account_id  # the uploader pays; older rows: the account
         kb = await s.get(KnowledgeBase, kb_id)
         graph = bool(
             kb is not None
@@ -410,7 +417,7 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
         await _finish(app, job_id, "failed", error="The uploaded file is missing. Upload it again.")
         return False
     if graph:
-        sentence = await _cap_reached(app, account_id)
+        sentence = await _cap_reached(app, payer_id)
         if sentence is not None:
             await _finish(app, job_id, "failed", error=sentence)
             return False
@@ -424,13 +431,13 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
     try:
         abort_if = None
         if graph:
-            plaintext, token_id = await issue_job_token(app, account_id, job_id)
+            plaintext, token_id = await issue_job_token(app, payer_id, job_id)
             llm = _Watch(LLM(base_url=app.state.settings.agent_gateway_url, token=plaintext))
             watch = llm
 
             async def abort_if(stats: pipeline.ExtractionStats) -> str | None:
                 if stats.failed or watch.errors:
-                    capped = await _cap_reached(app, account_id)
+                    capped = await _cap_reached(app, payer_id)
                     if capped:  # the cap was hit while extracting: no partial graph
                         return capped
                     if watch.errors and not watch.ok:
@@ -551,7 +558,17 @@ async def record_suggestions(
     s: AsyncSession, account_id: str, document_id: str, ontology: Ontology | None = None
 ) -> None:
     """Entity labels the model used that the ontology has no type for (the extractor keeps them
-    as `original_type` on a Thing), merged by label into the account's suggestions."""
+    as `original_type` on a Thing), merged by label into the account's suggestions.
+
+    Not for a group collection's documents: the account's suggestions are its owner's to read,
+    and other members' uploads (or a department the owner has left) must not show there."""
+    grouped = await s.scalar(
+        select(KbGroup.kb_id)
+        .join(Document, Document.kb_id == KbGroup.kb_id)
+        .where(Document.id == document_id)
+    )
+    if grouped is not None:
+        return
     rows = (
         await s.execute(
             select(AttrValue.value, Entity.name)
