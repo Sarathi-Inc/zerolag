@@ -12,10 +12,12 @@ from sqlalchemy import select
 from agents.task.conftest import finished, make_project, new_task, store_for
 from agents.task.durable_support import PROBE
 from zerolag.agents.models import NativeTask
-from zerolag.agents.task import admission, durable
+from zerolag.agents.task import admission, durable, messages
+from zerolag.agents.version import RUNTIME_VERSION
+from zerolag.assistant import runtime as jobs
 
 NOOP = "agents.task.noop_task"
-BATCH = "agents.task.batch_task"
+BATCH = "agents.task.probe_batch_task"
 LONG = {"steps": 100, "delay": 0.1}
 
 
@@ -207,3 +209,69 @@ async def test_no_admission_without_dbos(app):
 
     assert await _start_task_agents(app) is None
     assert await admission.admit(app) == 0
+
+
+async def test_a_long_backlog_over_its_owners_limit_never_hides_another_owner(running):
+    """Owner A runs at their limit with over a thousand tasks queued (older than everyone
+    else's): owner B's new task still starts in the next pass."""
+    app = running
+    _limits(app, agent_tasks_per_owner_max=1)
+    a, _ = await make_project(app)
+    store_a = store_for(app, a)
+    await new_task(store_a, LONG, concurrency=10)
+    assert await admission.admit(app) == 1  # A is at their limit now
+    async with app.state.sessionmaker() as db:
+        db.add_all(
+            NativeTask(
+                project_id=a,
+                env="deployed",
+                session="",
+                id=f"task_backlog{i:05d}",
+                shape="research",
+                input=LONG,
+                limits={},
+                plan_snapshot={"shape": "research", "concurrency": 10},
+                runtime_version=RUNTIME_VERSION,
+            )
+            for i in range(1100)
+        )
+        await db.commit()
+    b, _ = await make_project(app)
+    store_b = store_for(app, b)
+    task_b = await new_task(store_b, LONG)
+    assert await admission.admit(app) == 1
+    assert (await store_b.get(task_b.id)).workflow_id == task_b.id
+
+
+async def test_a_task_whose_workflow_wont_start_ends_failed(running, monkeypatch):
+    app = running
+    store = store_for(app, (await make_project(app))[0])
+    task = await new_task(store, LONG)
+
+    async def broken(task_id, name):
+        raise ValueError("no")
+
+    real = durable._start_workflow
+    monkeypatch.setattr(durable, "_start_workflow", broken)
+    assert await admission.admit(app) == 0
+    got = await store.get(task.id)
+    assert got.status == "failed" and got.error == messages.UNEXPECTED
+    other = await new_task(store, LONG)  # its slot was given back
+    monkeypatch.setattr(durable, "_start_workflow", real)
+    assert await admission.admit(app) == 1
+    assert (await store.get(other.id)).workflow_id == other.id
+
+
+async def test_a_start_cut_off_by_dbos_stopping_leaves_the_task_queued(running, monkeypatch):
+    app = running
+    store = store_for(app, (await make_project(app))[0])
+    task = await new_task(store, LONG)
+
+    async def stopping(task_id, name):
+        await jobs.shutdown()
+        raise RuntimeError("DBOS is stopping")
+
+    monkeypatch.setattr(durable, "_start_workflow", stopping)
+    assert await admission.admit(app) == 0
+    got = await store.get(task.id)
+    assert got.status == "queued" and got.workflow_id is None and got.error is None

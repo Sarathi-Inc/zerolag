@@ -5,7 +5,9 @@ A task counts as running from the moment its workflow id is stored (`durable.sta
 reaches a final status, waits for approvals included. A queued task (no workflow id) starts,
 oldest first, when its agent (scope) runs fewer than its `concurrency`, its owner fewer than
 `agent_tasks_per_owner_max` and Zerolag fewer than `agent_tasks_max`; otherwise it waits (it
-is never refused here). `run_admission` admits every 2 s while DBOS runs; a request that
+is never refused here). Candidates are chosen fairly in SQL (`_candidates`): an agent or
+owner at its limit contributes none, so one backlog never hides another owner's task.
+`run_admission` admits every 2 s while DBOS runs; a request that
 creates a task admits at once. Batch items have their own ceiling (`durable.run_children`).
 """
 
@@ -25,7 +27,6 @@ from zerolag.builder.models import Project
 log = logging.getLogger(__name__)
 
 INTERVAL_S = 2.0
-SCAN_MAX = 1000  # queued tasks looked at per pass, oldest first
 
 
 def _lock(app: Any) -> asyncio.Lock:
@@ -39,6 +40,10 @@ async def admit(app: Any) -> int:
         return 0
     async with _lock(app):
         return await _admit(app)
+
+
+def _scope_key(t: Any) -> tuple[Any, Any, Any]:
+    return (t.project_id, t.env, t.session)
 
 
 async def _admit(app: Any) -> int:
@@ -70,30 +75,100 @@ async def _admit(app: Any) -> int:
                 ).all()
             }
         )
-        queued = (
-            await db.execute(
-                select(NativeTask, Project.owner_id)
-                .join(Project, Project.id == NativeTask.project_id)
-                .where(NativeTask.status.notin_(TERMINAL), NativeTask.workflow_id.is_(None))
-                .order_by(NativeTask.seq)
-                .limit(SCAN_MAX)
-            )
-        ).all()
-    total = sum(by_scope.values())
+        total = sum(by_scope.values())
+        free = total_max - total
+        queued = (await db.execute(_candidates(per_owner_max, free))).all() if free > 0 else []
     scopes = Counter(by_scope)
     started = 0
     for task, owner in queued:
         if total >= total_max:
             break
-        key = (task.project_id, task.env, task.session)
+        key = _scope_key(task)
         if by_owner[owner] >= per_owner_max or scopes[key] >= durable.concurrency(task):
             continue
-        if await _start(app, task):  # one that can't start has ended: it holds no slot
+        if await _start(app, task):  # one that can't start holds no slot
             started += 1
             total += 1
             by_owner[owner] += 1
             scopes[key] += 1
     return started
+
+
+def _candidates(per_owner_max: int, free: int) -> Any:
+    """The queued tasks that may start now, fairly: of each agent only as many of its oldest
+    as it has free slots (its `concurrency` less what it runs), of each owner only as many of
+    those as the owner has free slots, then the oldest `free` of what is left. An owner or
+    agent at its limit contributes nothing, so a long backlog never hides another owner's
+    task."""
+    scope_cols = (NativeTask.project_id, NativeTask.env, NativeTask.session)
+    running = (NativeTask.status.notin_(TERMINAL), NativeTask.workflow_id.is_not(None))
+    by_scope = (
+        select(*scope_cols, func.count().label("n"))
+        .where(*running)
+        .group_by(*scope_cols)
+        .subquery()
+    )
+    by_owner = (
+        select(Project.owner_id, func.count().label("n"))
+        .select_from(NativeTask)
+        .join(Project, Project.id == NativeTask.project_id)
+        .where(*running)
+        .group_by(Project.owner_id)
+        .subquery()
+    )
+    wanted = func.least(
+        func.greatest(
+            func.coalesce(
+                NativeTask.plan_snapshot["concurrency"].as_integer(), durable.DEFAULT_CONCURRENCY
+            ),
+            1,
+        ),
+        10,
+    )
+    scope_n = func.coalesce(by_scope.c.n, 0)
+    owner_n = func.coalesce(by_owner.c.n, 0)
+    per_scope = (
+        select(
+            NativeTask.seq,
+            Project.owner_id.label("owner_id"),
+            owner_n.label("owner_n"),
+            func.row_number().over(partition_by=scope_cols, order_by=NativeTask.seq).label("rn"),
+            (wanted - scope_n).label("scope_free"),
+        )
+        .join(Project, Project.id == NativeTask.project_id)
+        .outerjoin(
+            by_scope,
+            (by_scope.c.project_id == NativeTask.project_id)
+            & (by_scope.c.env == NativeTask.env)
+            & (by_scope.c.session == NativeTask.session),
+        )
+        .outerjoin(by_owner, by_owner.c.owner_id == Project.owner_id)
+        .where(
+            NativeTask.status.notin_(TERMINAL),
+            NativeTask.workflow_id.is_(None),
+            owner_n < per_owner_max,
+        )
+        .subquery()
+    )
+    per_owner = (
+        select(
+            per_scope.c.seq,
+            per_scope.c.owner_id,
+            func.row_number()
+            .over(partition_by=per_scope.c.owner_id, order_by=per_scope.c.seq)
+            .label("rn_owner"),
+            per_scope.c.owner_n,
+        )
+        .where(per_scope.c.rn <= per_scope.c.scope_free)
+        .subquery()
+    )
+    return (
+        select(NativeTask, per_owner.c.owner_id)
+        .join(per_owner, per_owner.c.seq == NativeTask.seq)
+        .where(per_owner.c.rn_owner <= per_owner_max - per_owner.c.owner_n)
+        .order_by(NativeTask.seq)
+        .limit(free)
+    )
 
 
 async def _start(app: Any, task: NativeTask) -> bool:
@@ -105,6 +180,8 @@ async def _start(app: Any, task: NativeTask) -> bool:
         ctx = await durable.task_ctx(app, task.id)
         await durable.start(app, ctx, task.id, durable.SHAPE_WORKFLOWS[task.shape])
         return True
+    except durable.NotRunning:
+        return False  # DBOS is stopping: it stays queued for the next start
     except Unreadable:
         error = UNREADABLE_MESSAGE
     except Exception:

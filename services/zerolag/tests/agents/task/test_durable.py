@@ -22,7 +22,7 @@ from zerolag.agents.task import durable, messages
 from zerolag.assistant import runtime as jobs
 
 NOOP = "agents.task.noop_task"
-BATCH = "agents.task.batch_task"
+BATCH = "agents.task.probe_batch_task"
 HOOK = "https://hooks.example.com/hook"
 
 
@@ -69,6 +69,31 @@ def test_a_duplicate_name_from_another_function_is_refused():
     noop_step.__module__ = "somewhere_else"
     with pytest.raises(ValueError, match="noop_step"):
         durable.step(noop_step)
+
+
+def test_shape_workflows_are_the_names_the_decorators_register():
+    """Admission starts these names: they are what `@workflow` registers for the template's
+    `research_task`, `batch_task` and `deliver_webhook` (not registered here: the real ones
+    are)."""
+
+    async def research_task(task_id):
+        return task_id
+
+    async def batch_task(task_id):
+        return task_id
+
+    async def deliver_webhook(task_id, event):
+        return event
+
+    assert durable.SHAPE_WORKFLOWS == {
+        "research": durable.workflow_name(research_task),
+        "batch": durable.workflow_name(batch_task),
+    }
+    assert durable.SHAPE_WORKFLOWS == {
+        "research": "agents.task.research_task",
+        "batch": "agents.task.batch_task",
+    }
+    assert durable.WEBHOOK_WORKFLOW == durable.workflow_name(deliver_webhook)
 
 
 def test_current_attempt_outside_a_step_is_one():
@@ -143,12 +168,32 @@ async def test_restart_task_forks_from_first_unfinished_step(running):
     old = await _start(app, store, task.id)
     await wait_for(lambda: _at_least(store, task.id, 3))  # step 2 is running
     assert await durable.restart_task(app, task.id) is True
-    assert await _status(old) == "CANCELLED"
+    await wait_for(lambda: _is(old, "CANCELLED"))  # once the step in flight has ended
     done = await finished(store, task.id)
     assert done.status == "succeeded"
     assert done.workflow_id == f"{task.id}@r1" and done.app_version == jobs.APP_VERSION
-    _events_ok(await steps_of(store, task.id))
+    assert await steps_of(store, task.id) == [0, 1, 2, 3, 4]  # the step in flight once too
     assert await durable.restart_task(app, task.id) is False  # it has ended
+
+
+async def test_restart_waits_for_a_long_step_and_never_runs_it_twice(running):
+    """A step running when the restart is asked for finishes and is recorded before the fork,
+    however long it takes (here longer than restart_task takes to return)."""
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 3, "delay": 1.5})
+    old = await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 1))  # step 0 is running
+    t0 = asyncio.get_running_loop().time()
+    assert await durable.restart_task(app, task.id) is True
+    assert asyncio.get_running_loop().time() - t0 < 1.0  # returned while the step runs
+    assert await durable.restart_task(app, task.id) is True  # under way already
+    assert await _status(old) == "PENDING"  # not cancelled while the step is in flight
+    done = await finished(store, task.id)
+    assert done.status == "succeeded" and done.workflow_id == f"{task.id}@r1"
+    assert await steps_of(store, task.id) == [0, 1, 2]
+    recorded = [s["function_name"] for s in await DBOS.list_workflow_steps_async(old)]
+    assert "agents.task.noop_step" in recorded  # step 0 was recorded on the old workflow
 
 
 async def test_restart_task_twice_and_a_cut_short_restart_is_finished_by_recover(running):
@@ -184,9 +229,9 @@ async def test_restart_a_batch_reattaches_to_its_items(running):
     done = await finished(store, task.id)
     assert done.status == "succeeded"
     assert (await store.item_counts(task.id)) == {"succeeded": 5}
-    # a finished item never ran again; one cut short ran again at most once
-    assert all(n <= 2 for n in PROBE.item_runs.values()), PROBE.item_runs
-    assert sum(PROBE.item_runs.values()) <= 5 + 2
+    # every item ran once: finished ones never again, and the ones in flight finished
+    # (DBOS doesn't interrupt a step) before their items were resumed
+    assert PROBE.item_runs == {f"{task.id}:{i}": 1 for i in range(5)}, PROBE.item_runs
 
 
 async def test_cancel_is_idempotent(running):

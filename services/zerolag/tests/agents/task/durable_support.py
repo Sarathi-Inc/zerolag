@@ -6,8 +6,8 @@ Each step appends a `note` event (without a key, so a step that runs twice shows
 then sleeps, which leaves time to stop DBOS mid-step. `"fail_at": i` makes step i raise, so
 the workflow ends in ERROR.
 
-`batch_task` runs one `batch_item` child per stored item, at most `input["window"]` at once
-(`run_children`); each item sleeps `input["delay"]`. `PROBE` counts what really runs at once.
+`probe_batch_task` runs one `probe_batch_item` child per stored item, at most
+`input["window"]` at once (`run_children`); each item sleeps `input["delay"]`. `PROBE` counts what really runs at once.
 """
 
 import asyncio
@@ -113,14 +113,14 @@ async def item_run(task_id: str, i: int) -> str:
 
 
 @workflow
-async def batch_item(task_id: str, i: int) -> str:
+async def probe_batch_item(task_id: str, i: int) -> str:
     return await item_run(task_id, i)
 
 
 @workflow
-async def batch_task(task_id: str) -> str:
+async def probe_batch_task(task_id: str) -> str:
     count, window = await batch_begin(task_id)
-    await durable.run_children("agents.task.batch_item", task_id, count, window)
+    await durable.run_children("agents.task.probe_batch_item", task_id, count, window)
     return await noop_end(task_id)
 
 
