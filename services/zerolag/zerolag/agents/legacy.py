@@ -5,8 +5,9 @@ tables) are copied into the project's deployed scope, ids and timestamps kept. C
 marked `runtime_version` `"container"` and carry the build the container served.
 
 The file is read from the agent's container (`copy_from_container`, running or stopped) or,
-when the container is gone, straight from its volume (`copy_from_volume`, through a
-container that is created from one of the agent's images, never started, and removed).
+when the container is gone, straight from its volume (`copy_from_volume`, only the agent's
+own: its owner and project labels; through a container that is created from one of the
+agent's images, else the API's own image, never started, and removed).
 
 Every copy can be repeated. Runs are append-only: one already there is skipped. Before the
 switch the container is the source of truth, so conversations, memories and feedback it
@@ -32,6 +33,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
 from zerolag.agents.models import NativeConversation, NativeFeedback, NativeMemory, NativeRun
+from zerolag.builder.models import Project
 from zerolag.generate.models import Build
 from zerolag.runtime import images
 from zerolag.runtime.models import AgentRuntime
@@ -103,27 +105,66 @@ async def copy_from_volume(
     app: Any, project_id: str, slug: str, build_id: str | None = None, *, update: bool = True
 ) -> CopyReport | None:
     """Copy the history on the agent's `zl-data-<slug>` volume (its container is gone). None
-    when there is no such volume of Zerolag's: there is nothing to move. A volume without the
-    file holds no history (`NOTHING`). The volume is read through one of the agent's own
-    images that is still there; with none, `LegacyUnreadable`."""
+    when there is no such volume of Zerolag's, or the project is gone: there is nothing to
+    move. A volume labelled as another owner's or project's is never read (`LegacyUnreadable`).
+    A volume without the file holds no history (`NOTHING`). The volume is read through one of
+    the agent's own images that is still there, else the API's own image (the container is
+    never started: any local image will do; none is pulled); with neither,
+    `LegacyUnreadable`."""
     volume = volume_name(slug)
-    # The target looks for the volume before it needs the image: no volume is None, whichever
-    # image is tried.
-    for tag in await _image_tags(app, project_id, slug, build_id):
-        try:
-            data = await app.state.target.read_volume_file(volume, LEGACY_DB, tag)
-        except ImageMissing:
-            continue
-        except VolumeFileMissing:
-            return NOTHING
-        except Exception as e:  # Docker unreachable, the file too large, a daemon error
-            log.warning("could not read %s: %r", volume, e)
-            raise LegacyUnreadable from e
-        if data is None:
-            return None
-        return await _import(app, project_id, data, build_id, update, volume)
-    log.warning("no image of the agent's is left to read %s through", volume)
-    raise LegacyUnreadable
+    owner_id, tags = await _volume_source(app, project_id, slug, build_id)
+    if owner_id is None:
+        return None  # the project is gone: there is no agent to move it into
+    for tag in tags:
+        read = await _read_volume(app, volume, tag, owner_id, project_id)
+        if read is not _NO_IMAGE:
+            break
+    else:
+        own = await _own_image(app)
+        read = (
+            _NO_IMAGE if own is None else await _read_volume(app, volume, own, owner_id, project_id)
+        )
+    if read is _NO_IMAGE:
+        log.warning("no image is left to read %s through (not even the API's own)", volume)
+        raise LegacyUnreadable
+    if read is None or read is NOTHING:
+        return read
+    assert isinstance(read, bytes)
+    return await _import(app, project_id, read, build_id, update, volume)
+
+
+_NO_IMAGE = object()
+
+
+async def _read_volume(
+    app: Any, volume: str, image: str, owner_id: str, project_id: str
+) -> bytes | CopyReport | object | None:
+    """The history file's bytes, `NOTHING` (no file on the volume), None (no such volume of
+    this agent's) or `_NO_IMAGE` (that image isn't here)."""
+    try:
+        data = await app.state.target.read_volume_file(
+            volume, LEGACY_DB, image, owner_id=owner_id, project_id=project_id
+        )
+    except ImageMissing:
+        return _NO_IMAGE
+    except VolumeFileMissing:
+        return NOTHING
+    except Exception as e:  # Docker unreachable, the file too large, a daemon error
+        log.warning("could not read %s: %r", volume, e)
+        raise LegacyUnreadable from e
+    return data
+
+
+async def _own_image(app: Any) -> str | None:
+    """The API's own image: `ZEROLAG_API_IMAGE`, else the one its container runs."""
+    configured = getattr(app.state.settings, "api_image", "")
+    if configured:
+        return configured
+    try:
+        return await app.state.target.own_image()
+    except Exception as e:  # noqa: BLE001 - Docker unreachable: no fallback image
+        log.warning("could not find the API's own image: %r", e)
+        return None
 
 
 async def has_deployed_rows(app: Any, project_id: str) -> bool:
@@ -136,9 +177,13 @@ async def has_deployed_rows(app: Any, project_id: str) -> bool:
         return bool(await s.scalar(select(or_(*clauses))))
 
 
-async def _image_tags(app: Any, project_id: str, slug: str, build_id: str | None) -> list[str]:
-    """The agent's images to try: the given build's, then its newest ready builds'."""
+async def _volume_source(
+    app: Any, project_id: str, slug: str, build_id: str | None
+) -> tuple[str | None, list[str]]:
+    """(the agent's owner, None when its project is gone; the agent's images to try: the
+    given build's, then its newest ready builds')."""
     async with app.state.sessionmaker() as s:
+        owner_id = await s.scalar(select(Project.owner_id).where(Project.id == project_id))
         if build_id is None:
             build_id = await s.scalar(
                 select(AgentRuntime.deployed_build_id).where(AgentRuntime.project_id == project_id)
@@ -152,7 +197,7 @@ async def _image_tags(app: Any, project_id: str, slug: str, build_id: str | None
             )
         )
     ids = ([build_id] if build_id else []) + recent
-    return [images.image_tag(slug, b) for b in dict.fromkeys(ids)][:IMAGE_TRIES]
+    return owner_id, [images.image_tag(slug, b) for b in dict.fromkeys(ids)][:IMAGE_TRIES]
 
 
 async def _import(

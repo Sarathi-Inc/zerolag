@@ -634,8 +634,11 @@ async def test_startup_finishes_a_move_from_the_volume_once_the_container_is_gon
     await a["c"].aclose()
 
 
+OURS = {"owner_id": "u", "project_id": "p"}  # the labels the volume tests' volumes carry
+
+
 async def test_fake_target_reads_only_deployed_volumes(fake_target: FakeTarget):
-    from zerolag.runtime.target import ImageMissing, VolumeFileMissing
+    from zerolag.runtime.target import ImageMissing, VolumeFileMissing, VolumeNotTheAgents
 
     labels = {"zerolag.owner": "u", "zerolag.project": "p"}
     await fake_target.run(
@@ -643,14 +646,18 @@ async def test_fake_target_reads_only_deployed_volumes(fake_target: FakeTarget):
     )
     fake_target.images["zerolag-agent/x:b"] = {}
     fake_target.volume_files["zl-data-x"] = {DB_PATH: b"data"}
-    assert await fake_target.read_volume_file("zl-data-x", DB_PATH, "zerolag-agent/x:b") == b"data"
-    assert await fake_target.read_volume_file("zl-data-y", DB_PATH, "zerolag-agent/x:b") is None
+    read = fake_target.read_volume_file
+    assert await read("zl-data-x", DB_PATH, "zerolag-agent/x:b", **OURS) == b"data"
+    assert await read("zl-data-y", DB_PATH, "zerolag-agent/x:b", **OURS) is None
     with pytest.raises(ImageMissing):
-        await fake_target.read_volume_file("zl-data-x", DB_PATH, "zerolag-agent/x:gone")
+        await read("zl-data-x", DB_PATH, "zerolag-agent/x:gone", **OURS)
     with pytest.raises(VolumeFileMissing):
-        await fake_target.read_volume_file("zl-data-x", "/agent/data/none", "zerolag-agent/x:b")
+        await read("zl-data-x", "/agent/data/none", "zerolag-agent/x:b", **OURS)
     with pytest.raises(ValueError):
-        await fake_target.read_volume_file("zl-pdata-x", DB_PATH, "zerolag-agent/x:b")
+        await read("zl-pdata-x", DB_PATH, "zerolag-agent/x:b", **OURS)
+    for other in ({"owner_id": "v", "project_id": "p"}, {"owner_id": "u", "project_id": "q"}):
+        with pytest.raises(VolumeNotTheAgents):
+            await read("zl-data-x", DB_PATH, "zerolag-agent/x:b", **other)
 
 
 async def test_local_docker_reads_a_volume_through_a_container_it_never_starts():
@@ -660,7 +667,7 @@ async def test_local_docker_reads_a_volume_through_a_container_it_never_starts()
     import docker.errors
     from test_runtime_target import StubClient, StubContainer, StubVolume, local
 
-    from zerolag.runtime.target import ImageMissing, VolumeFileMissing
+    from zerolag.runtime.target import ImageMissing, VolumeFileMissing, VolumeNotTheAgents
 
     def archive(content: bytes) -> list[bytes]:
         buf = io.BytesIO()
@@ -699,7 +706,8 @@ async def test_local_docker_reads_a_volume_through_a_container_it_never_starts()
 
     client.containers.create = create
     target = local(client)
-    assert await target.read_volume_file("zl-data-a", DB_PATH, "zerolag-agent/a:b") == b"history"
+    read = target.read_volume_file
+    assert await read("zl-data-a", DB_PATH, "zerolag-agent/a:b", **OURS) == b"history"
     [(image, kw)] = made
     assert image == "zerolag-agent/a:b"
     assert kw["volumes"] == {"zl-data-a": {"bind": "/agent/data", "mode": "ro"}}
@@ -707,13 +715,93 @@ async def test_local_docker_reads_a_volume_through_a_container_it_never_starts()
     assert kw["labels"] == {**ours, "zerolag.role": "deployed"}
     assert kw["name"].startswith("zl-move_zl-data-a_")
     assert started == [] and client.containers.items == []  # never started, removed
-    assert await target.read_volume_file("zl-data-b", DB_PATH, "zerolag-agent/a:b") is None
-    assert await target.read_volume_file("zl-data-c", DB_PATH, "zerolag-agent/a:b") is None
-    assert len(made) == 1  # neither of those made a container
+    assert await read("zl-data-b", DB_PATH, "zerolag-agent/a:b", **OURS) is None
+    assert await read("zl-data-c", DB_PATH, "zerolag-agent/a:b", **OURS) is None
+    with pytest.raises(VolumeNotTheAgents):  # another owner's agent
+        await read("zl-data-a", DB_PATH, "zerolag-agent/a:b", owner_id="v", project_id="p")
+    with pytest.raises(VolumeNotTheAgents):  # another project
+        await read("zl-data-a", DB_PATH, "zerolag-agent/a:b", owner_id="u", project_id="q")
+    assert len(made) == 1  # none of those made a container
     with pytest.raises(ImageMissing):
-        await target.read_volume_file("zl-data-a", DB_PATH, "zerolag-agent/a:gone")
+        await read("zl-data-a", DB_PATH, "zerolag-agent/a:gone", **OURS)
     with pytest.raises(VolumeFileMissing):
-        await target.read_volume_file("zl-data-a", "/agent/data/none", "zerolag-agent/a:b")
+        await read("zl-data-a", "/agent/data/none", "zerolag-agent/a:b", **OURS)
     assert client.containers.items == []
     with pytest.raises(ValueError):
-        await target.read_volume_file("zl-pdata-a", DB_PATH, "zerolag-agent/a:b")
+        await read("zl-pdata-a", DB_PATH, "zerolag-agent/a:b", **OURS)
+
+
+async def test_volume_moves_through_the_apis_own_image_when_the_agents_are_gone(
+    app, upstream_mock, fake_target
+):
+    """Image cleanup pruned every image of the agent's: the volume is read through the API's
+    own (local) image instead, and the history still moves."""
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    c, pid = a["c"], a["pid"]
+    assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
+    assert not any(t.startswith("zerolag-agent/") for t in fake_target.images)
+    fake_target.api_image = "sha256:zerolag-api"
+    fake_target.images["sha256:zerolag-api"] = {}
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200, r.text
+    await deploy.settle(app, pid)
+    assert (await runtime(app, pid)).legacy_copied_at is not None
+    assert await counts(app, pid) == {"runs": 3, "conversations": 1, "memories": 3, "feedback": 1}
+    await c.aclose()
+
+
+async def test_the_configured_api_image_reads_the_volume(app, upstream_mock, fake_target):
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    c, pid = a["c"], a["pid"]
+    assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
+    app.state.settings = app.state.settings.model_copy(update={"api_image": "zerolag-api:local"})
+    fake_target.images["zerolag-api:local"] = {}
+    report = await legacy.copy_from_volume(app, pid, "refund-helper", a["build_id"])
+    assert report is not None and report.runs == 3
+    await c.aclose()
+
+
+async def test_another_agents_volume_is_never_read(app, upstream_mock, fake_target):
+    """A volume under the agent's name whose labels name another owner or project: the deploy
+    is refused with the move sentence and nothing is copied."""
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    c, pid = a["c"], a["pid"]
+    assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
+    fake_target.images[image_of(a)] = {}
+    fake_target.volumes[VOLUME] = {**fake_target.volumes[VOLUME], "zerolag.owner": "someone"}
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 503 and r.json() == {"detail": MOVE_FAILED}, r.text
+    assert await counts(app, pid) == {"runs": 0, "conversations": 0, "memories": 0, "feedback": 0}
+    with pytest.raises(legacy.LegacyUnreadable):
+        await legacy.copy_from_volume(app, pid, "refund-helper", a["build_id"])
+    await c.aclose()
+
+
+async def test_local_docker_own_image_is_the_api_containers(monkeypatch):
+    """Read from the API's own container (its hostname is its id), never changed; outside a
+    container there is none."""
+    import socket
+    from types import SimpleNamespace
+
+    import docker.errors
+    from test_runtime_target import StubClient, local
+
+    client = StubClient()
+    me = SimpleNamespace(image=SimpleNamespace(id="sha256:api"))
+    asked: list[str] = []
+
+    def get(name):
+        asked.append(name)
+        if name == "abc123":
+            return me
+        raise docker.errors.NotFound("no such container")
+
+    client.containers.get = get
+    monkeypatch.setattr(socket, "gethostname", lambda: "abc123")
+    assert await local(client).own_image() == "sha256:api"
+    monkeypatch.setattr(socket, "gethostname", lambda: "laptop.local")
+    assert await local(client).own_image() is None
+    assert asked == ["abc123", "laptop.local"]

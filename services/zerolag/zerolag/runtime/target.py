@@ -12,6 +12,7 @@ import itertools
 import os
 import re
 import secrets
+import socket
 import tarfile
 import tempfile
 from collections.abc import Callable, Mapping
@@ -111,9 +112,21 @@ class VolumeFileMissing(RunFailed):
         super().__init__(f"{path} isn't on the volume {volume}.")
 
 
+class VolumeNotTheAgents(RunFailed):
+    """The volume is Zerolag's but labelled as another owner's or project's agent."""
+
+    def __init__(self, volume: str) -> None:
+        super().__init__(f"The volume {volume} belongs to another agent.")
+
+
 class NameConflict(RunFailed):
     def __init__(self, name: str) -> None:
         super().__init__(f"A container that Zerolag didn't create already uses the name {name}.")
+
+
+def _volume_of(labels: Mapping[str, str], owner_id: str, project_id: str) -> bool:
+    """Whether a volume's labels say it is `owner_id`'s agent `project_id`'s."""
+    return labels.get("zerolag.owner") == owner_id and labels.get("zerolag.project") == project_id
 
 
 def container_name(role: str, slug: str) -> str:
@@ -246,12 +259,21 @@ class DeployTarget(Protocol):
         None when the container or the file doesn't exist; `RunFailed` past 512 MB."""
         ...
 
-    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+    async def read_volume_file(
+        self, volume: str, path: str, image: str, *, owner_id: str, project_id: str
+    ) -> bytes | None:
         """One file from a deployed agent's data volume (`zl-data-*`, Zerolag's and labelled
-        `deployed`), read through a container made from `image` that is created with the
-        volume mounted read-only, never started, and removed. None when there is no such
-        volume; `ImageMissing` without the image, `VolumeFileMissing` without the file,
-        `RunFailed` past 512 MB."""
+        `deployed`), read through a container made from `image` (any local image: it never
+        runs) that is created with the volume mounted read-only, never started, and removed.
+        None when there is no such volume; `VolumeNotTheAgents` when its labels name another
+        owner or project than `owner_id`'s `project_id`; `ImageMissing` without the image,
+        `VolumeFileMissing` without the file, `RunFailed` past 512 MB. Never pulls."""
+        ...
+
+    async def own_image(self) -> str | None:
+        """The image the API itself runs from (its container's, read, never touched), a local
+        image a volume can be read through when the agent's own are gone; None when the API
+        isn't in a container here."""
         ...
 
     async def remove_image(self, tag: str) -> None:
@@ -302,8 +324,13 @@ class Unavailable:
     async def read_file(self, name: str, path: str) -> bytes | None:
         raise RuntimeUnavailable
 
-    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+    async def read_volume_file(
+        self, volume: str, path: str, image: str, *, owner_id: str, project_id: str
+    ) -> bytes | None:
         raise RuntimeUnavailable
+
+    async def own_image(self) -> str | None:
+        return None
 
     async def remove_image(self, tag: str) -> None:
         _check_agent_image(tag)  # no daemon: no image to remove
@@ -480,7 +507,9 @@ class LocalDocker:
             return None
         return _archived_file(c, path)
 
-    def _read_volume_file(self, client: Any, volume: str, path: str, image: str) -> bytes | None:
+    def _read_volume_file(
+        self, client: Any, volume: str, path: str, image: str, owner_id: str, project_id: str
+    ) -> bytes | None:
         _check_deployed_volume(volume)
         try:
             found = client.volumes.get(volume)
@@ -493,6 +522,8 @@ class LocalDocker:
             or any(not have.get(k) for k in REQUIRED_LABELS)
         ):
             return None  # never a volume Zerolag didn't make for a deployed agent
+        if not _volume_of(have, owner_id, project_id):
+            raise VolumeNotTheAgents(volume)  # never another agent's history
         labels = {MANAGED: "true", **{k: have[k] for k in REQUIRED_LABELS}, ROLE: "deployed"}
         name = f"{MOVE_PREFIX}{volume}_{secrets.token_hex(4)}"
         try:
@@ -580,9 +611,23 @@ class LocalDocker:
     async def read_file(self, name: str, path: str) -> bytes | None:
         return await self._call(self._read_file, name, path)
 
-    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+    async def read_volume_file(
+        self, volume: str, path: str, image: str, *, owner_id: str, project_id: str
+    ) -> bytes | None:
         _check_deployed_volume(volume)  # before touching the daemon
-        return await self._call(self._read_volume_file, volume, path, image)
+        return await self._call(self._read_volume_file, volume, path, image, owner_id, project_id)
+
+    async def own_image(self) -> str | None:
+        return await self._call(self._own_image)
+
+    @staticmethod
+    def _own_image(client: Any) -> str | None:
+        # Inside a container the hostname is its id (Docker's default); only read.
+        try:
+            c = client.containers.get(socket.gethostname())
+            return str(c.image.id) or None
+        except (docker.errors.NotFound, docker.errors.APIError):
+            return None
 
     async def remove_image(self, tag: str) -> None:
         _check_agent_image(tag)  # before touching the daemon
@@ -665,6 +710,7 @@ class FakeTarget:
     files: dict[str, dict[str, bytes]] = field(default_factory=dict)
     # volume name -> {absolute path in the container: content}: what `read_volume_file` finds
     volume_files: dict[str, dict[str, bytes]] = field(default_factory=dict)
+    api_image: str | None = None  # what `own_image` answers (an image in `images`, or not)
     _ids: Any = field(default_factory=lambda: itertools.count(1))
 
     async def build(self, tag: str, files: dict[str, str]) -> str:
@@ -731,17 +777,24 @@ class FakeTarget:
             return None
         return self.files.get(name, {}).get(path)
 
-    async def read_volume_file(self, volume: str, path: str, image: str) -> bytes | None:
+    async def read_volume_file(
+        self, volume: str, path: str, image: str, *, owner_id: str, project_id: str
+    ) -> bytes | None:
         _check_deployed_volume(volume)
         labels = self.volumes.get(volume)
         if labels is None or labels.get(ROLE, "deployed") != "deployed":
             return None
+        if not _volume_of(labels, owner_id, project_id):
+            raise VolumeNotTheAgents(volume)
         if image not in self.images:
             raise ImageMissing(image)
         data = self.volume_files.get(volume, {}).get(path)
         if data is None:
             raise VolumeFileMissing(volume, path)
         return data
+
+    async def own_image(self) -> str | None:
+        return self.api_image
 
     async def remove_image(self, tag: str) -> None:
         _check_agent_image(tag)

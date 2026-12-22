@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     # Agent runtime: containers join this network only (no host ports). It is the agents'
     # own network, not the one Postgres is on; the API joins it to serve the gateway.
     docker_network: str = "zerolag_agents"
+    # A local image a container agent's data volume can be read through when the agent's own
+    # images are gone (never run, never pulled). Empty: the image the API's container runs.
+    api_image: str = ""
     # The model gateway as seen from inside an agent container.
     agent_gateway_url: str = "http://api:8000/gateway"
     # The tool gateway as seen from inside an agent container (ZEROLAG_TOOLS_URL).
