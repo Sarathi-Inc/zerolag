@@ -58,6 +58,22 @@ overrides:
   STRIPE_LIST_PAYMENT_INTENTS: read
   STRIPE_RETRIEVE_PAYMENT_INTENT: read
 
+# Drafts (Level 10, plan 4): writes that only make something in the connection owner's own
+# account and publish nothing: no one is sent, invited, notified or shown anything, and the
+# owner can still look before it goes anywhere. A connection shared at the Draft level runs
+# these without approval, besides reads (connections/risk.py `draft_actions`).
+#
+# A judgement list, kept short on purpose: an action that isn't listed needs the Act level, and
+# a listed action that doesn't classify as `write` is never treated as a draft. Left out:
+# sending a draft (a send), Notion pages (a new page takes its parent's sharing, so the
+# workspace may see it), calendar events (they invite), labels, moves and edits of existing
+# items (they change what the owner already has).
+draft:
+  - GMAIL_CREATE_EMAIL_DRAFT
+  - OUTLOOK_CREATE_DRAFT
+  # A new Google Doc starts private in the owner's Drive.
+  - GOOGLEDOCS_CREATE_DOCUMENT
+
 # SQL actions: the argument that holds the query. A call whose query is clearly read-only
 # (one SELECT/WITH, no writes, only common pure functions) runs as a read; any other call
 # keeps the action's own risk (connections/sql_risk.py).

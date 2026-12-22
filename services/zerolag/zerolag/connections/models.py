@@ -66,6 +66,7 @@ class AgentAppPermission(Base):
 
 class AppCall(Base):
     """Audit row for one app call. Holds a hash of the arguments, never the arguments.
+    `owner_id` is the person who made the call; `connection_owner_id`, in whose name it ran.
 
     outcome: ok, refused, error; pending (waiting for the owner's approval); auto_approved
     (ran under a standing permission)."""
@@ -78,6 +79,7 @@ class AppCall(Base):
         ),
         Index("ix_app_calls_owner_id_created_at", "owner_id", "created_at"),
         Index("ix_app_calls_agent_id_outcome_created_at", "agent_id", "outcome", "created_at"),
+        Index("ix_app_calls_connection_id_created_at", "connection_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("apc"))
@@ -92,6 +94,11 @@ class AppCall(Base):
     args_sha256: Mapped[str] = mapped_column(String)
     # The "always allow" rule that let an auto_approved call run.
     rule_id: Mapped[str | None] = mapped_column(String, default=None)
+    # The connection it used, and in whose name it ran: the connection's owner, who is someone
+    # else when the person used a colleague's shared connection. No foreign keys: the audit row
+    # outlives a disconnect. NULL when refused before a connection was found.
+    connection_id: Mapped[str | None] = mapped_column(String, default=None)
+    connection_owner_id: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

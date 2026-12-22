@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.connections.models import Connection
+from zerolag.connections.risk import is_draft
 from zerolag.memory.models import Memory
 from zerolag.orgs.models import Department, DepartmentMember, OrgMember, Share
 from zerolag.sharing.models import ProjectCollaborator
@@ -195,3 +196,56 @@ async def connection_approver(db: AsyncSession, share: Share) -> str:
     if not await same_organisation(db, share.owner_id, approver_id):
         return share.owner_id
     return approver_id
+
+
+# Risks a shared connection never runs, at any level and with any approval.
+NEVER_ON_SHARED = ("delete", "pay")
+
+
+def connection_allows(level: str, action: str, risk: str) -> bool:
+    """What a connection shared at this level lets a colleague run, by the action's risk (from
+    `connections.risk.classify`, never the model): `read`, reads only; `draft`, also the
+    listed drafts (`config/app_risk.yaml` `draft:`); `act`, every other write and send too, but
+    never a delete or a payment."""
+    if level not in LEVELS["connection"]:
+        return False
+    if risk == "read":
+        return True
+    if is_draft(action, risk):  # type: ignore[arg-type]
+        return level in ("draft", "act")
+    return level == "act" and risk not in NEVER_ON_SHARED
+
+
+async def connection_shares(
+    db: AsyncSession, user: User, app_slug: str | None = None
+) -> list[tuple[Share, Connection]]:
+    """Colleagues' connections shared with the person (live: active, the owner enabled and in
+    their organisation), each with a share that reaches them, oldest share first; only one
+    app's when `app_slug` is given. Read on every call, never cached."""
+    stmt = (
+        _reaching(user, "connection")
+        .join(Connection, Connection.id == Share.thing_id)
+        .add_columns(Connection)
+        .order_by(Share.created_at, Share.id)
+    )
+    if app_slug is not None:
+        stmt = stmt.where(Connection.app == app_slug)
+    return [(s, c) for s, c in (await db.execute(stmt)).all()]
+
+
+def best_connection_shares(
+    rows: list[tuple[Share, Connection]],
+) -> dict[str, tuple[Share, Connection]]:
+    """One shared connection per app: the one with the oldest share (deterministic), at the
+    highest level any of its shares gives the person (the oldest of those)."""
+    rank = _RANK["connection"]
+    chosen: dict[str, str] = {}  # app -> connection id
+    best: dict[str, tuple[Share, Connection]] = {}
+    for s, c in rows:
+        chosen.setdefault(c.app, c.id)
+        if chosen[c.app] != c.id:
+            continue
+        have = best.get(c.app)
+        if have is None or rank.get(s.level, 0) > rank.get(have[0].level, 0):
+            best[c.app] = (s, c)
+    return best

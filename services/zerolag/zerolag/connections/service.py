@@ -1,6 +1,6 @@
 """Which provider serves which connection, and the owner's connection lookups."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from sqlalchemy import select
@@ -10,6 +10,9 @@ from zerolag.connections.composio import ComposioProvider, composio_configured
 from zerolag.connections.custom import CustomProvider
 from zerolag.connections.models import Connection
 from zerolag.connections.provider import ConnectionProvider
+
+if TYPE_CHECKING:
+    from zerolag.orgs.models import Share
 
 NOT_CONNECTED = "That app isn't connected."
 NEEDS_RECONNECT = "That app needs reconnecting."
@@ -68,6 +71,29 @@ async def connection_for(db: AsyncSession, owner_id: str, app_slug: str) -> Conn
         if row.status == "active":
             return row
     return rows[0] if rows else None
+
+
+async def connection_for_run(
+    db: AsyncSession, person_id: str, app_slug: str
+) -> "tuple[Connection | None, Share | None]":
+    """The connection a person's run uses for an app, and the share it came through (None for
+    their own). Their own connection always wins, in any state (one that needs reconnecting
+    says so; a colleague's is never used instead). With none, a colleague's connection shared
+    with them now (`orgs.access`): the oldest share wins. Read on every call."""
+    own = await connection_for(db, person_id, app_slug)
+    if own is not None:
+        return own, None
+    from zerolag.accounts.models import User
+    from zerolag.orgs.access import best_connection_shares, connection_shares
+
+    person = await db.get(User, person_id)
+    if person is None:
+        return None, None
+    best = best_connection_shares(await connection_shares(db, person, app_slug))
+    if app_slug not in best:
+        return None, None
+    share, conn = best[app_slug]
+    return conn, share
 
 
 def refusal_for(connection: Connection | None) -> str | None:

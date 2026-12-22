@@ -3,6 +3,14 @@ callback and custom (API-key or MCP) connections.
 
 Everything is scoped to the signed-in owner; another owner's connection is a 404. Secrets
 are never returned (`has_secret` says whether one is stored). Errors are plain sentences.
+
+Sharing a connection (Level 10, plan 4): `GET`/`PUT /{id}/shares` are the owner's, one
+audience at a time (the organisation or a department; `only_me` withdraws), at `read`, `draft`
+or `act`, with who approves its actions (someone in the organisation; none means the owner).
+The owner's view also lists recent calls colleagues made through it (who, which action, the
+outcome; never the arguments). `GET /shared` lists what colleagues share with the person, from
+a small dict: the app, its label, who shared it, the level and the approver only (never
+secrets, `provider_ref` or `config`).
 """
 
 import asyncio
@@ -15,19 +23,25 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.connections.composio import ComposioError
 from zerolag.connections.custom import CustomError, build_connection
-from zerolag.connections.models import AgentAppPermission, Connection
+from zerolag.connections.models import AgentAppPermission, AppCall, Connection
 from zerolag.connections.provider import ConnectionProvider
 from zerolag.connections.service import provider_for, providers
 from zerolag.employees.names import join_shown_name, shown_name
 from zerolag.http import require_json
 from zerolag.ids import new_id
+from zerolag.orgs import service as orgs
+from zerolag.orgs import shares
+from zerolag.orgs.access import LEVELS, connection_approver, connection_shares
+from zerolag.orgs.models import Department, Organisation
+from zerolag.orgs.service import OrgError
 from zerolag.scoped import OwnerScope, owner_scope
 
 log = logging.getLogger(__name__)
@@ -35,6 +49,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/connections", dependencies=[Depends(require_json)])
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
+Person = Annotated[User, Depends(current_user)]
 
 NOT_FOUND = "That connection isn't yours or no longer exists."
 NOT_IN_CATALOGUE = "That app isn't in the catalogue."
@@ -42,6 +57,9 @@ NOT_SET_UP = "App connections aren't set up on this Zerolag."
 PAGE_SIZE = 24
 MAX_PAGE_SIZE = 60
 LOGO_WAIT_SECONDS = 3.0
+BAD_LEVEL = "A connection is shared to read, draft or act."
+AUDIENCES = ("organisation", "department")
+SHARED_CALLS_SHOWN = 50
 
 
 class ComposioConnect(BaseModel):
@@ -56,6 +74,20 @@ class CustomConnect(BaseModel):
     auth_header: str | None = Field(default=None, max_length=100)
     auth_prefix: str | None = Field(default=None, max_length=50)
     secret: str | None = Field(default=None, max_length=4000)
+
+
+class DepartmentAudience(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_id: str = Field(min_length=1, max_length=64)
+
+
+class ShareIn(BaseModel):
+    """Who the connection is shared with, at which level, and who approves its actions."""
+
+    model_config = ConfigDict(extra="forbid")
+    audience: Literal["only_me", "organisation"] | DepartmentAudience
+    level: str = "read"
+    approver_id: str | None = Field(default=None, max_length=64)
 
 
 def _dto(c: Connection) -> dict:
@@ -164,6 +196,34 @@ async def list_connections(request: Request, scope: Scope) -> dict:
             }
             for c in rows
         ],
+    }
+
+
+@router.get("/shared")
+async def shared_with_me(db: Db, user: Person) -> dict:
+    """Colleagues' connections shared with the person, oldest share first: the app, its label,
+    who shared it, the level and who approves its actions. Nothing else of the connection."""
+    rows = await connection_shares(db, user)
+    people = {s.owner_id for s, _ in rows}
+    approvers = {s.id: await connection_approver(db, s) for s, _ in rows}
+    people |= set(approvers.values())
+    emails = dict(
+        (await db.execute(select(User.id, User.email).where(User.id.in_(people)))).all()
+        if people
+        else []
+    )
+    return {
+        "shared": [
+            {
+                "id": s.id,
+                "app": c.app,
+                "label": c.label or c.app,
+                "shared_by": emails.get(s.owner_id, ""),
+                "level": s.level,
+                "approver": emails.get(approvers[s.id], ""),
+            }
+            for s, c in rows
+        ]
     }
 
 
@@ -345,3 +405,128 @@ async def disconnect(connection_id: str, request: Request, scope: Scope) -> None
             log.info("disconnect at the provider failed for %s", conn.id)
     await scope.db.delete(conn)
     await scope.db.commit()
+
+
+# --- sharing (the owner's) ----------------------------------------------------------------------
+
+
+async def _own_connection(db: Db, user: User, connection_id: str) -> Connection:
+    conn = await db.get(Connection, connection_id)
+    if conn is None or conn.owner_id != user.id:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return conn
+
+
+async def _share_view(db: Db, user: User, conn: Connection) -> dict:
+    m = await orgs.membership(db, user.id)
+    org = await db.get(Organisation, m.org_id)
+    assert org is not None
+    departments = list(
+        await db.scalars(
+            select(Department)
+            .where(Department.org_id == m.org_id, Department.is_default.is_(False))
+            .order_by(Department.name, Department.id)
+        )
+    )
+    rows = await shares.shares_of(db, "connection", conn.id, AUDIENCES)
+    names = {org.id: org.name} | {d.id: d.name for d in departments}
+    calls = list(
+        (
+            await db.execute(
+                select(AppCall, User.email)
+                .join(User, User.id == AppCall.owner_id)
+                .where(AppCall.connection_id == conn.id, AppCall.owner_id != user.id)
+                .order_by(AppCall.created_at.desc(), AppCall.id)
+                .limit(SHARED_CALLS_SHOWN)
+            )
+        ).all()
+    )
+    approver_ids = {s.approver_id for s in rows if s.approver_id}
+    emails = dict(
+        (await db.execute(select(User.id, User.email).where(User.id.in_(approver_ids)))).all()
+        if approver_ids
+        else []
+    )
+    return {
+        "audiences": [{"kind": "organisation", "id": org.id, "name": org.name}]
+        + [{"kind": "department", "id": d.id, "name": d.name} for d in departments],
+        "shares": [
+            {
+                "id": s.id,
+                "audience_kind": s.audience_kind,
+                "audience_id": s.audience_id,
+                "name": names.get(s.audience_id, ""),
+                "level": s.level,
+                "approver_id": s.approver_id,
+                "approver_email": emails.get(s.approver_id) if s.approver_id else None,
+            }
+            for s in rows
+        ],
+        # Calls colleagues made through it: who, what and how it went; never the arguments.
+        "calls": [
+            {
+                "by": email,
+                "action": call.action,
+                "risk": call.risk,
+                "outcome": call.outcome,
+                "at": call.created_at.isoformat() if call.created_at else None,
+            }
+            for call, email in calls
+        ],
+    }
+
+
+@router.get("/{connection_id}/shares")
+async def get_connection_shares(connection_id: str, db: Db, user: Person) -> dict:
+    conn = await _own_connection(db, user, connection_id)
+    try:
+        return await _share_view(db, user, conn)
+    except OrgError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from None
+
+
+@router.put("/{connection_id}/shares")
+async def set_connection_shares(connection_id: str, body: ShareIn, db: Db, user: Person) -> dict:
+    """Share the connection with one audience, replacing any earlier one; `only_me` withdraws
+    it. Colleagues' next calls use the new level (or nothing). Locks the connection, so two
+    changes at once leave one audience."""
+    conn = await _own_connection(db, user, connection_id)
+    if body.audience != "only_me" and body.level not in LEVELS["connection"]:
+        raise HTTPException(status_code=400, detail=BAD_LEVEL)
+    await db.refresh(conn, with_for_update=True)
+    try:
+        keep: str | None = None
+        if body.audience == "organisation":
+            org_id = (await orgs.membership(db, user.id)).org_id
+            row = await shares.share(
+                db,
+                user,
+                "connection",
+                conn.id,
+                "organisation",
+                org_id,
+                body.level,
+                body.approver_id,
+            )
+            keep = row.id
+        elif isinstance(body.audience, DepartmentAudience):
+            row = await shares.share(
+                db,
+                user,
+                "connection",
+                conn.id,
+                "department",
+                body.audience.department_id,
+                body.level,
+                body.approver_id,
+            )
+            keep = row.id
+        for s in await shares.shares_of(db, "connection", conn.id, AUDIENCES):
+            if s.id != keep:
+                await shares.withdraw(db, user, s.id)
+        out = await _share_view(db, user, conn)
+    except OrgError as e:
+        await db.rollback()
+        raise HTTPException(status_code=e.status, detail=e.detail) from None
+    await db.commit()
+    return out

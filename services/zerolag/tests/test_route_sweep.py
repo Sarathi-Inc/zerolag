@@ -919,6 +919,8 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/knowledge/ontology/suggestions/{suggestion_id}"): _create_suggestion,
     ("POST", "/api/connections/{connection_id}/refresh"): _create_connection,
     ("DELETE", "/api/connections/{connection_id}"): _create_connection,
+    ("GET", "/api/connections/{connection_id}/shares"): _create_connection,
+    ("PUT", "/api/connections/{connection_id}/shares"): _create_connection,
     ("GET", "/api/approvals/{approval_id}"): _create_approval,
     ("POST", "/api/approvals/{approval_id}/decision"): _create_approval,
     # Task 3's route (both ids are A's approval id here; B is refused before the item lookup).

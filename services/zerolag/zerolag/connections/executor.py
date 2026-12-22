@@ -182,6 +182,7 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
             outcome="ok" if ok else "error",
             duration_ms=duration_ms,
             args=args or {},
+            connection=conn,
         )
         if who.token_id is not None:
             async with sm() as db:

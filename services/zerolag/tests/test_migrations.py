@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0077"]
+    assert script.get_heads() == ["0078"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 78)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 79)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1855,4 +1855,58 @@ def test_0077_memory_share_events() -> None:
     assert asyncio.run(run("SELECT id FROM memory_events ORDER BY id")) == [("e1",)]
     with pytest.raises(ProgrammingError, match="ck_memory_events_event"):
         event("e5", "shared")
+    command.upgrade(cfg, "head")
+
+
+def test_0078_app_call_connection() -> None:
+    """0078: an app call records the connection it used and in whose name it ran; older rows
+    keep NULL, and the downgrade drops both columns."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def columns() -> set[str]:
+        rows = asyncio.run(
+            run("SELECT column_name FROM information_schema.columns WHERE table_name = 'app_calls'")
+        )
+        return {r[0] for r in rows}
+
+    command.upgrade(cfg, "0077")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    call = (
+        "INSERT INTO app_calls (id, owner_id, app, action, risk, outcome, duration_ms, "
+        "args_sha256, created_at) VALUES ('{id}', 'u1', 'gmail', 'A', 'read', 'ok', 0, 'h', now())"
+    )
+    asyncio.run(run(call.format(id="c1")))
+    command.upgrade(cfg, "head")
+    assert {"connection_id", "connection_owner_id"} <= columns()
+    assert asyncio.run(
+        run("SELECT connection_id, connection_owner_id FROM app_calls WHERE id = 'c1'")
+    ) == [(None, None)]
+    asyncio.run(
+        run(
+            "UPDATE app_calls SET connection_id = 'con_1', connection_owner_id = 'u2' "
+            "WHERE id = 'c1'"
+        )
+    )
+    command.downgrade(cfg, "0077")
+    assert not {"connection_id", "connection_owner_id"} & columns()
+    assert asyncio.run(run("SELECT id FROM app_calls")) == [("c1",)]
     command.upgrade(cfg, "head")
