@@ -1,0 +1,182 @@
+"""Making your own copy of an agent or AI employee you can use (Level 10, plan 2c).
+
+The copy is the copier's: a new project with its own id (so a fresh slug, keys and webhook
+secret come only when they deploy it or turn outside access on). It carries the title, the
+current plan, the pinned skills the copier can use and the saved test cases that came from the
+build. Routines come as definitions turned off; the plan's apps act only through the copier's
+own connections, with no standing permission. A chat, io or task agent is built again on the
+copier's account (they pay); an AI employee is activated for them.
+
+It never carries the builder transcript, feedback, saved cases from feedback or the owner,
+memory, approvals, standing permissions, connections, runs, version history, autonomy or
+auto-approve settings, outside access, the Can ask list, team members, the agent's own
+documents or links to the owner's company knowledge. What a copier might miss is listed back.
+"""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.accounts.models import User
+from zerolag.builder.models import PrdVersion, Project
+from zerolag.builder.prd import PrdView
+from zerolag.employees.identity import activate
+from zerolag.employees.models import Employee
+from zerolag.generate.build import start_build
+from zerolag.handoffs.models import CanAsk
+from zerolag.orgs.access import can
+from zerolag.skills import library
+from zerolag.versions import cases as saved
+from zerolag.versions.cases import plan_data
+from zerolag_knowledge.models import Document, KnowledgeBase
+
+NOT_FOUND = "Not found"
+NOTHING_TO_COPY = "This agent has no approved plan to copy yet."
+CANT_COPY = "This agent's plan can't be copied."
+OWN_DOCUMENTS = "its own documents"
+OWNER_KNOWLEDGE = "the owner's knowledge"
+TEAM_MEMBERS = "team members"
+CAN_ASK = "the agents it can ask"
+
+
+def skills_line(n: int) -> str:
+    return f"{n} skill{'' if n == 1 else 's'} not shared with you"
+
+
+async def _source_plan(db: AsyncSession, project: Project) -> dict[str, Any] | None:
+    """The plan the agent runs now: an AI employee's active plan, else the current build's
+    or the latest approved one. None when it has no approved plan."""
+    employee = await db.scalar(select(Employee).where(Employee.project_id == project.id))
+    if employee is not None:
+        data = await db.scalar(
+            select(PrdVersion.data).where(
+                PrdVersion.project_id == project.id, PrdVersion.version == employee.prd_version
+            )
+        )
+        return data if isinstance(data, dict) else None
+    approved = await db.scalar(
+        select(PrdVersion.id).where(
+            PrdVersion.project_id == project.id, PrdVersion.approved_at.is_not(None)
+        )
+    )
+    if approved is None:
+        return None
+    data = await plan_data(db, project.id)
+    return data or None
+
+
+async def _usable_pins(
+    db: AsyncSession, owner_id: str, person: User, pins: list[Any]
+) -> tuple[list[Any], int]:
+    """The pins the copier can use (a Zerolag starter, or their own skill), and how many were
+    left out. A pin resolves in the agent owner's library, as when the agent runs; a skill of
+    the copier's of the same name is a different skill and never stands in for it."""
+    kept: list[Any] = []
+    dropped = 0
+    for pin in pins:
+        name = pin.get("name") if isinstance(pin, dict) else None
+        skill = await library.get(db, owner_id, name) if isinstance(name, str) else None
+        if skill is not None and skill.owner_id in (None, person.id):
+            kept.append(pin)
+        else:
+            dropped += 1
+    return kept, dropped
+
+
+async def _has_own_documents(db: AsyncSession, project: Project) -> bool:
+    found = await db.scalar(
+        select(Document.id)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .where(
+            KnowledgeBase.account_id == project.owner_id,
+            KnowledgeBase.level == "agent",
+            KnowledgeBase.agent_id == project.id,
+            Document.superseded_by.is_(None),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def _stripped(
+    db: AsyncSession, source: Project, person: User, data: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """The plan for the copy (version 1), and what was left out of it, in the order shown."""
+    plan = dict(data)
+    dropped: list[str] = []
+    if await _has_own_documents(db, source):
+        dropped.append(OWN_DOCUMENTS)
+    knowledge = plan.get("knowledge")
+    owner_knowledge = False
+    if isinstance(knowledge, dict) and knowledge.get("companyKnowledge"):
+        # a knowledge agent keeps its purpose; it answers from documents the copier adds
+        plan["knowledge"] = {**knowledge, "companyKnowledge": [], "ownDocuments": True}
+        owner_knowledge = True
+    employee = plan.get("employee")
+    if isinstance(employee, dict) and employee.get("knowledgeBases"):
+        plan["employee"] = {**employee, "knowledgeBases": []}
+        owner_knowledge = True
+    if owner_knowledge:
+        dropped.append(OWNER_KNOWLEDGE)
+    pins = plan.get("skills") if isinstance(plan.get("skills"), list) else []
+    plan["skills"], skills_dropped = await _usable_pins(db, source.owner_id, person, pins)
+    if skills_dropped:
+        dropped.append(skills_line(skills_dropped))
+    if plan.get("team") is not None:
+        plan["team"] = None
+        dropped.append(TEAM_MEMBERS)
+    can_ask = select(CanAsk.member_project_id).where(CanAsk.employee_project_id == source.id)
+    if await db.scalar(can_ask.limit(1)) is not None:
+        dropped.append(CAN_ASK)
+    plan["version"], plan["changed"] = 1, []
+    view = PrdView.model_validate(plan)
+    return view.model_dump(by_alias=True, mode="json"), dropped
+
+
+async def copy_agent(
+    app: FastAPI, db: AsyncSession, person: User, project_id: str
+) -> tuple[Project, list[str]]:
+    """Make `person`'s own copy of the agent; (the new project, what was not copied). Raises
+    HTTPException 404 without use access, 409 when the agent has no approved plan (or
+    one that no longer validates). Commits."""
+    source = await db.scalar(
+        select(Project).where(Project.id == project_id, Project.kind == "agent")
+    )
+    if source is None or not await can(db, person, "use", "agent", source.owner_id, source.id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    data = await _source_plan(db, source)
+    if data is None:
+        raise HTTPException(status_code=409, detail=NOTHING_TO_COPY)
+    try:
+        plan, dropped = await _stripped(db, source, person, data)
+    except ValueError:  # a stored plan that no longer validates
+        raise HTTPException(status_code=409, detail=CANT_COPY) from None
+    project = Project(owner_id=person.id, title=source.title, prompt="", status="approved")
+    db.add(project)
+    await db.flush()
+    db.add(
+        PrdVersion(
+            project_id=project.id,
+            owner_id=person.id,
+            version=1,
+            data=plan,
+            approved_at=datetime.now(UTC),
+        )
+    )
+    await db.flush()
+    await saved.copy_build_source_cases(db, source.id, project.id, person.id)
+    if plan.get("template") == "employee":
+        # activated for the copier, never built; its routines wait for them to turn them on
+        await activate(db, project, 1, routines_on=False)
+        project.status = "ready"
+        await db.commit()
+        from zerolag.autonomy import pools  # pools run agents, which import this module
+
+        pools.after_plan_version(app, project.id, person.id)
+    else:
+        # built again on the copier's account: its model calls are theirs (commits)
+        await start_build(app, db, project, 1)
+    return project, dropped

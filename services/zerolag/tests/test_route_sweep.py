@@ -275,9 +275,12 @@ async def _create_assistant_employee(client: httpx.AsyncClient):
 
 async def _make_employee(client: httpx.AsyncClient):
     from sqlalchemy import select
+    from test_builder_employees import employee_prd
     from test_employees import _plan
+    from test_generate_build import PRD
 
     from zerolag.builder.models import PrdVersion, Project
+    from zerolag.builder.prd import PrdView
     from zerolag.employees.identity import activate
     from zerolag.employees.models import EmployeeRoutine
 
@@ -300,7 +303,14 @@ async def _make_employee(client: httpx.AsyncClient):
                 project_id=project.id,
                 owner_id=owner,
                 version=1,
-                data={"template": "employee", "employee": _plan(routines=[routine])},
+                # a whole stored plan, so a copy of it can be made (plan 2c)
+                data=PrdView.model_validate(
+                    {
+                        **employee_prd(employee=_plan(routines=[routine])),
+                        "modelTier": PRD["modelTier"],
+                        "version": 1,
+                    }
+                ).model_dump(by_alias=True, mode="json"),
             )
         )
         await s.flush()
@@ -769,6 +779,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/sharing"): _create_project,
     ("GET", "/api/agents/{project_id}/shares"): _create_shares,
     ("PUT", "/api/agents/{project_id}/shares"): _create_shares,
+    ("POST", "/api/agents/{project_id}/copy"): _create_project,
     ("DELETE", "/api/shares/{share_id}"): _create_share,
     ("GET", "/api/agents/{project_id}/coeditors"): _create_coeditors,
     ("POST", "/api/agents/{project_id}/coeditors"): _create_coeditors,
@@ -1049,6 +1060,10 @@ SHARED_USE_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         200,
         "the owner's auto-approve limit, read-only: it applies to the person's runs (Task 3)",
     ),
+    ("POST", "/api/agents/{project_id}/copy"): (
+        201,
+        "making their own copy, which carries none of A's private things (plan 2c, Task 1)",
+    ),
 }
 
 # Every route Level 10 plan 2a opened to a person with a use share. SHARED_USE_ALLOWED may hold
@@ -1064,6 +1079,8 @@ OPENED_FOR_USE = {
     ("DELETE", "/api/agents/{agent_id}/permissions/{app_slug}/{action}"),
     ("DELETE", "/api/agents/{agent_id}/permissions/{rule_id}"),
     ("GET", "/api/agents/{agent_id}/auto-limit"),
+    # plan 2c: anyone who can use it makes their own copy
+    ("POST", "/api/agents/{project_id}/copy"),
 }
 
 
@@ -1544,6 +1561,9 @@ EDITOR_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         "searching the agent's own knowledge, as collaborators do (Task 2)",
     ),
     # B's own use of the employee, as with a use share (SHARED_USE_ALLOWED)
+    ("POST", "/api/agents/{project_id}/copy"): SHARED_USE_ALLOWED[
+        ("POST", "/api/agents/{project_id}/copy")
+    ],
     ("GET", "/api/agents/{agent_id}/permissions"): SHARED_USE_ALLOWED[
         ("GET", "/api/agents/{agent_id}/permissions")
     ],

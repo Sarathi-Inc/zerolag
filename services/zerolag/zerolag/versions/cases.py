@@ -223,6 +223,35 @@ async def _copy(db: AsyncSession, settings: Any, build: Build) -> int:
     return added
 
 
+async def copy_build_source_cases(
+    db: AsyncSession, from_project_id: str, to_project_id: str, owner_id: str
+) -> int:
+    """Copy an agent's saved cases that came from its build (source "build") to a copy of it,
+    owned by `owner_id`. Never the cases from feedback, the owner's own, generated ones or a
+    collaborator's or a token's: those can hold real runs' private text."""
+    rows = await db.scalars(
+        select(SavedCase)
+        .where(SavedCase.project_id == from_project_id, SavedCase.source == "build")
+        .order_by(SavedCase.created_at, SavedCase.id)
+        .limit(MAX_SAVED_CASES)
+    )
+    added = 0
+    for r in rows:
+        db.add(
+            SavedCase(
+                project_id=to_project_id,
+                owner_id=owner_id,
+                source="build",
+                pool=r.pool,
+                case_ciphertext=r.case_ciphertext,
+                case_hash=r.case_hash,
+            )
+        )
+        added += 1
+    await db.flush()
+    return added
+
+
 # The keys of a per-case result a collaborator on an AI employee (helper mode) still sees for
 # a case they can't see: whether it passed, never its input, output, failures or tools.
 HIDDEN_RESULT_KEYS = ("caseId", "index", "passed", "live", "candidate", "regression", "pool")
