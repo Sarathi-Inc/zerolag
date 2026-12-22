@@ -160,3 +160,19 @@ async def test_owner_case_run_records_runtime_version(app, upstream_mock):
     async with app.state.sessionmaker() as s:
         row = await s.get(CaseRun, body["id"])
     assert row is not None and row.runtime_version == RUNTIME_VERSION
+
+
+async def test_runtime_of_is_native_only_for_chat_and_io_builds(app):
+    """A task build's saved cases still run in a subprocess or container: no native runtime."""
+    from test_generate_runner import _owner
+    from test_runtime_preview import _ready_task_project
+
+    from agents.native_helpers import deploy_native
+
+    owner = await _owner(app)
+    chat = await deploy_native(app, owner)
+    _pid, task_build = await _ready_task_project(app, owner)
+    async with app.state.sessionmaker() as s:
+        assert await runs.runtime_of(s, chat.build_id) == RUNTIME_VERSION
+        assert await runs.runtime_of(s, task_build) is None
+        assert await runs.runtime_of(s, None) is None

@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from zerolag.agents import config as agent_config
 from zerolag.agents.version import RUNTIME_VERSION
 from zerolag.assistant.runtime import seal, unseal
 from zerolag.connections.crypto import ConnectionsError
@@ -48,10 +49,18 @@ RUN_BASE = timedelta(minutes=15)
 RUN_MAX = timedelta(hours=6)
 
 
-def runtime_of(build_id: str | None) -> str | None:
-    """The runtime a version's saved cases run on: a build (a chat or io agent) runs inside
-    Zerolag; an AI employee's version (no build) records none."""
-    return RUNTIME_VERSION if build_id is not None else None
+async def runtime_of(db: Any, build_id: str | None) -> str | None:
+    """The runtime a version's saved cases run on: a chat or io build runs inside Zerolag
+    (`RUNTIME_VERSION`); a task build (a subprocess or container still) and an AI employee's
+    version (no build) record none."""
+    if build_id is None:
+        return None
+    build = await db.get(Build, build_id)
+    if build is None:
+        return None
+    plan = await agents.plan_of(db, build)
+    native = agent_config.is_native_template(str(plan.get("template") or ""))
+    return RUNTIME_VERSION if native else None
 
 
 def run_lifetime(n_cases: int) -> timedelta:
@@ -451,7 +460,7 @@ async def store_run(
             owner_id=owner_id,
             version_number=version_number,
             status="done",
-            runtime_version=runtime_of(build_id),
+            runtime_version=await runtime_of(s, build_id),
             results_json=seal(results, app.state.settings),
             total=len(results),
             passed=sum(1 for r in results if r.get("passed")),
