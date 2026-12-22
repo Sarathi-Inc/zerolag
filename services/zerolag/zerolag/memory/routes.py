@@ -26,7 +26,7 @@ from zerolag.memory import store
 from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
 from zerolag.orgs import service as orgs
 from zerolag.orgs import shares
-from zerolag.orgs.access import visible_ids
+from zerolag.orgs.access import reaching_shares, visible_ids
 from zerolag.orgs.models import Department, Organisation, Share
 from zerolag.orgs.service import OrgError
 
@@ -257,18 +257,20 @@ async def shared_with_me(db: Db, owner: Owner) -> dict[str, Any]:
     ids = list(await visible_ids(db, owner, "memory"))
     if not ids:
         return {"shared": []}
+    # "When" is the oldest share that reaches the person, never one made to others.
+    reach = reaching_shares(owner, "memory").subquery()
     rows = await db.execute(
-        select(Memory.text, User.email, func.min(Share.created_at))
+        select(Memory.text, User.email, func.min(reach.c.created_at))
         .join(User, User.id == Memory.owner_id)
-        .join(Share, (Share.kind == "memory") & (Share.thing_id == Memory.id))
+        .join(reach, reach.c.thing_id == Memory.id)
         .where(
             Memory.id.in_(ids),
             Memory.owner_id != owner.id,
             Memory.status == "active",
-            Share.owner_id == Memory.owner_id,
+            reach.c.owner_id == Memory.owner_id,
         )
         .group_by(Memory.id, Memory.text, User.email)
-        .order_by(func.min(Share.created_at).desc(), Memory.id)
+        .order_by(func.min(reach.c.created_at).desc(), Memory.id)
     )
     return {
         "shared": [
@@ -332,6 +334,7 @@ async def set_memory_shares(memory_id: str, db: Db, owner: Owner, body: ShareIn)
     if body.audience != "only_me" and not store.shareable(row):
         raise HTTPException(409, NOT_SHAREABLE)
     try:
+        before = {s.id for s in await shares.shares_of(db, "memory", row.id, AUDIENCES)}
         keep: str | None = None
         if body.audience == "organisation":
             org_id = (await orgs.membership(db, owner.id)).org_id
@@ -339,15 +342,13 @@ async def set_memory_shares(memory_id: str, db: Db, owner: Owner, body: ShareIn)
         elif isinstance(body.audience, DepartmentAudience):
             dep = body.audience.department_id
             keep = (await shares.share(db, owner, "memory", row.id, "department", dep)).id
-        withdrawn = False
+        # Each withdraw records `unshared` (`shares.withdraw`); a new audience `shared`, and
+        # the same audience again nothing.
         for s in await shares.shares_of(db, "memory", row.id, AUDIENCES):
             if s.id != keep:
                 await shares.withdraw(db, owner, s.id)
-                withdrawn = True
-        if keep is not None:
+        if keep is not None and keep not in before:
             store._event(db, owner.id, "shared", actor="owner", memory_id=row.id)
-        elif withdrawn:
-            store._event(db, owner.id, "unshared", actor="owner", memory_id=row.id)
         await db.flush()
         out = await _share_view(db, owner, row)
     except OrgError as e:

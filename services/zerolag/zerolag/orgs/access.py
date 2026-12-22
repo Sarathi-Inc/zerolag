@@ -111,6 +111,12 @@ def _reaching(user: User, kind: str):
     return _reaching_id(user.id, kind)
 
 
+def reaching_shares(user: User, kind: str) -> Select:
+    """A select of the shares of this kind that reach the person now (`_reaching_id`), for
+    callers that need the shares themselves (when one was made), not only the things."""
+    return _reaching(user, kind)
+
+
 def _reaching_id(user_id: str, kind: str):
     """Shares of this kind that reach the person: made to their organisation, to a
     department they are in, or to them by name (a co-editor), by an owner who is still in

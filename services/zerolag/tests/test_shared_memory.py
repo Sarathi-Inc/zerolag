@@ -549,3 +549,38 @@ async def test_memory_list_marks_shareable_and_shared(mapp, people):
     assert (await _put(priya_c, mine, "organisation")).status_code == 200
     body = (await priya_c.get("/api/memory")).json()
     assert rows(body)[mine]["shared"] is True and rows(body)[inferred]["shared"] is False
+
+
+async def test_generic_delete_and_repeat_put_record_events_once(mapp, people):
+    priya_c, priya = await people("priya@x.io")
+    _, rahul = await people("rahul@x.io")
+    await _join(mapp, priya, rahul)
+    mid = await _fact(mapp, priya)
+    assert (await _put(priya_c, mid, "organisation")).status_code == 200
+    # The same audience again changes nothing: no second `shared` event.
+    assert (await _put(priya_c, mid, "organisation")).status_code == 200
+    assert await _events(mapp, priya, mid) == ["shared"]
+    # Withdrawn through the generic share route: recorded like Only me.
+    (share,) = await _shares_of(mapp, mid)
+    r = await priya_c.delete(f"/api/shares/{share.id}")
+    assert r.status_code == 204, r.text
+    assert await _events(mapp, priya, mid) == ["shared", "unshared"]
+
+
+async def test_shared_list_when_comes_from_a_share_that_reaches(mapp, people):
+    _, priya = await people("priya@x.io")
+    rahul_c, rahul = await people("rahul@x.io")
+    _, asha = await people("asha@x.io")
+    for person in (rahul, asha):
+        await _join(mapp, priya, person)
+    dep = await _department(mapp, priya, "Finance", [asha])
+    mid = await _fact(mapp, priya)
+    async with mapp.state.sessionmaker() as db:
+        owner = await db.get(User, priya)
+        await shares.share(db, owner, "memory", mid, "department", dep)  # not Rahul's
+        await db.commit()
+    await _share_org(mapp, priya, mid)
+    org_share = next(s for s in await _shares_of(mapp, mid) if s.audience_kind == "organisation")
+    (item,) = (await rahul_c.get("/api/memory/shared")).json()["shared"]
+    when = org_share.created_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    assert item["shared_at"] == when

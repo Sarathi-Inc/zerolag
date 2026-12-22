@@ -229,6 +229,12 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
     await db.flush()
     if s.kind == "connection":  # the cards pinned to it, and the jobs waiting on those
         await _connection_changed(db, s)
+    if s.kind == "memory":  # in the fact's history, whichever route withdrew it
+        from zerolag.memory import store
+
+        actor = "owner" if by.id == s.owner_id else "system"
+        store._event(db, s.owner_id, "unshared", actor=actor, memory_id=s.thing_id)
+        await db.flush()
     # Their jobs on it stop now, and the cards those wait on expire.
     if audience:
         from zerolag.assistant import runtime as jobs
