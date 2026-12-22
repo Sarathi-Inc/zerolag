@@ -273,7 +273,7 @@ async def test_handover_moves_agent_and_its_parts(app):
             db.add(AgentAutonomy(project_id=pid, owner_id=rahul))
         db.add_all(
             [
-                BuilderTurn(project_id=pid, owner_id=rahul, input_json="{}"),
+                BuilderTurn(project_id=pid, owner_id=rahul, input_json="{}", status="done"),
                 AgentChange(project_id=pid, owner_id=rahul, kind="version", summary="v1"),
                 SavedCase(
                     project_id=pid, owner_id=rahul, source="owner", case_ciphertext="x",
@@ -281,13 +281,13 @@ async def test_handover_moves_agent_and_its_parts(app):
                 ),
                 CaseRun(project_id=pid, owner_id=rahul, version_number=1, status="done"),
                 AgentRuntime(project_id=pid, owner_id=rahul),
-                TeamBuild(lead_project_id=pid, owner_id=rahul, prd_version=1),
+                TeamBuild(lead_project_id=pid, owner_id=rahul, prd_version=1, status="ready"),
                 DeployEvent(project_id=pid, owner_id=rahul, version_number=1),
                 ReleaseWatch(
                     project_id=pid, owner_id=rahul, version_number=1, kind="rules", stage="closed"
                 ),
                 Notice(owner_id=rahul, project_id=pid, kind="released", title="t", body="b"),
-                Improvement(project_id=pid, owner_id=rahul, base_version_id=version.id),
+                Improvement(project_id=pid, owner_id=rahul, base_version_id=version.id, status="review"),
                 FeedbackItem(
                     project_id=pid, owner_id=rahul, source="owner", run_id="r", rating="up",
                     content_ciphertext="x",
@@ -589,23 +589,31 @@ def test_every_owned_agent_table_moves_or_stays():
     """A table with an owner and an agent column is either moved by a handover or stays
     with the giver for a stated reason: a new table can't be missed silently."""
     import_all_models()
-    agent_cols = {
-        "project_id",
-        "agent_id",
-        "lead_project_id",
-        "callee_project_id",
-        "employee_project_id",
-        "member_project_id",
-        "employee_id",
-        "routine_id",
-    }
+    owner_cols = {"owner_id", "account_id", "user_id", "person_id", "created_by"}
+
+    def names_an_agent(col: str) -> bool:
+        return col.endswith(("agent_id", "project_id", "project_ids")) or col in {
+            "employee_id",
+            "routine_id",
+            "skill_id",
+        }
+
     found = set()
     for metadata in (Base.metadata, KnowledgeServiceBase.metadata, kmodels.Base.metadata):
         for table in metadata.sorted_tables:
             cols = set(table.c.keys())
-            if cols & {"owner_id", "account_id"} and cols & agent_cols:
+            if cols & owner_cols and any(names_an_agent(c) for c in cols):
                 found.add(table.fullname)
     assert "knowledge.knowledge_bases" in found  # the knowledge package's tables are read
+    for name in (
+        "memories",
+        "personal_tokens",
+        "preview_sessions",
+        "project_collaborators",
+        "project_invite_links",
+        "skill_prefs",
+    ):
+        assert name in found, name
     unlisted = found - set(handover.MOVES) - set(handover.STAYS)
     assert not unlisted, f"say whether a handover moves these: {sorted(unlisted)}"
     assert not set(handover.MOVES) & set(handover.STAYS)
@@ -631,3 +639,110 @@ async def test_handover_is_one_transaction(app):
         await db.rollback()
         assert (await db.get(Project, pid)).owner_id == ids["rahul"]
         assert (await db.execute(text("SELECT 1"))).scalar() == 1
+
+
+async def test_former_members_thing_shared_in_their_new_org_is_not_taken(app):
+    """Rahul shared X with A, left, joined B and shared X there too: A's admin can't take it
+    (nor delete B's shares). A thing shared only with A still can be."""
+    ids = await _org(app)
+    rahul = ids["rahul"]
+    x = await _employee(app, rahul, "X")
+    only_a = await _employee(app, rahul, "Only A")
+    await _share(app, rahul, "agent", x)
+    await _share(app, rahul, "agent", only_a)
+    await _leave(app, rahul)
+    bob = await _person(app, "bob@z.io")
+    await _join(app, bob, rahul)
+    b_share = await _share(app, rahul, "agent", x)
+
+    out = await _candidates(app, ids["priya"], rahul)
+    assert [a["id"] for a in out["agents"]] == [only_a]
+    async with app.state.sessionmaker() as db:
+        listed = await handover.former_members(db, await db.get(User, ids["priya"]))
+        await db.commit()
+    assert listed == [{"user_id": rahul, "email": "rahul@x.io", "things": 1}]
+    with pytest.raises(OrgError) as e:
+        await _hand_over(app, ids["priya"], rahul, ids["anita"], [x])
+    assert e.value.status == 404
+    async with app.state.sessionmaker() as db:
+        assert (await db.get(Project, x)).owner_id == rahul
+        assert await db.get(Share, b_share) is not None
+
+
+@pytest.mark.parametrize("work", ["build", "builder_turn", "improver"])
+async def test_handover_refused_while_work_is_in_flight(app, monkeypatch, work):
+    ids = await _org(app)
+    pid = await _employee(app, ids["rahul"], "Helper")
+    await _share(app, ids["rahul"], "agent", pid)
+    if work == "build":
+        from zerolag.generate import build as build_module
+
+        monkeypatch.setattr(build_module, "_running", {pid})
+    async with app.state.sessionmaker() as db:
+        if work == "builder_turn":
+            db.add(
+                BuilderTurn(
+                    project_id=pid, owner_id=ids["rahul"], input_json="{}", status="running"
+                )
+            )
+        if work == "improver":
+            version = await db.scalar(select(AgentVersion).where(AgentVersion.project_id == pid))
+            db.add(
+                Improvement(
+                    project_id=pid, owner_id=ids["rahul"], base_version_id=version.id,
+                    status="running",
+                )
+            )  # fmt: skip
+        await db.commit()
+    with pytest.raises(OrgError) as e:
+        await _hand_over(app, ids["priya"], ids["rahul"], ids["anita"], [pid])
+    assert (e.value.status, e.value.detail) == (
+        409,
+        "Helper is being built or changed right now. Try again in a minute.",
+    )
+    async with app.state.sessionmaker() as db:
+        assert (await db.get(Project, pid)).owner_id == ids["rahul"]
+
+
+async def test_a_share_made_during_the_handover_follows_the_receiver(app, monkeypatch):
+    """A share the giver made while the handover ran (`share()` reads the project unlocked)
+    is caught up after the commit: owned by the receiver; one with the receiver goes."""
+    priya, priya_id = await _signup(app, "priya@x.io")
+    rahul = await _person(app, "rahul@x.io")
+    anita = await _person(app, "anita@x.io")
+    chen = await _person(app, "chen@x.io")
+    for uid in (rahul, anita, chen):
+        await _join(app, priya_id, uid)
+    pid = await _employee(app, rahul, "Helper")
+    await _share(app, rahul, "agent", pid)
+    real = handover.catch_up_shares
+    late: list[str] = []
+
+    async def racing(sessionmaker, giver_id, receiver_id, project_ids, skill_ids):
+        async with sessionmaker() as db:
+            for audience in (chen, anita):
+                row = Share(
+                    kind="agent", thing_id=pid, owner_id=rahul, audience_kind="person",
+                    audience_id=audience, level="edit", created_by=rahul,
+                )  # fmt: skip
+                db.add(row)
+                await db.flush()
+                late.append(row.id)
+            await db.commit()
+        await real(sessionmaker, giver_id, receiver_id, project_ids, skill_ids)
+
+    monkeypatch.setattr(handover, "catch_up_shares", racing)
+    try:
+        r = await priya.post(
+            f"/api/organisation/members/{rahul}/handover",
+            json={"to_user_id": anita, "project_ids": [pid], "skill_ids": []},
+        )
+        assert r.status_code == 200, r.text
+    finally:
+        await priya.aclose()
+    async with app.state.sessionmaker() as db:
+        to_chen, to_anita = await db.get(Share, late[0]), await db.get(Share, late[1])
+        assert (to_chen.owner_id, to_chen.created_by) == (anita, anita)
+        assert to_anita is None
+        owners = set(await db.scalars(select(Share.owner_id).where(Share.thing_id == pid)))
+        assert owners == {anita}

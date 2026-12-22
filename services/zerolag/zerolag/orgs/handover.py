@@ -55,6 +55,10 @@ def not_a_member(email: str) -> str:
     return f"{email} isn't a member of your organisation."
 
 
+def being_changed(title: str) -> str:
+    return f"{title} is being built or changed right now. Try again in a minute."
+
+
 def handed_over(email: str) -> str:
     return f"Handed over to {email}."
 
@@ -102,6 +106,12 @@ STAYS: dict[str, str] = {
     "employee_tasks": "outside tasks the giver's keys started",
     "employee_keys": "the giver's outside-access keys: revoked, never moved",
     "employee_routine_people": "per-person routine state: the giver's and receiver's removed",
+    "memories": "the giver's own memory (its source agent is only where it was learnt)",
+    "personal_tokens": "the giver's own tokens: the moved agents are pruned from project_ids",
+    "preview_sessions": "per-person previews: the giver's preview of a moved agent is stopped",
+    "project_collaborators": "helper-mode collaborators keep their row; the receiver's goes",
+    "project_invite_links": "the giver's unused invite links to a moved agent are revoked",
+    "skill_prefs": "each person's own Delegate choice for a skill, the giver's included",
 }
 
 _GIVER_LOCK = "handover:"
@@ -168,8 +178,23 @@ async def _shared_ids(db: AsyncSession, org_id: str, giver_id: str) -> tuple[set
             )
         )
     ).all()
-    agents = {t for k, t in rows if k == "agent"}
-    skills = {t for k, t in rows if k == "skill"}
+    things = set(rows)
+    if not member and things:
+        # Someone who left: a thing they share in the organisation they are in now is in use
+        # there, and isn't this organisation's to hand over.
+        now_in = await db.scalar(select(OrgMember.org_id).where(OrgMember.user_id == giver_id))
+        if now_in is not None:
+            things -= set(
+                (
+                    await db.execute(
+                        select(Share.kind, Share.thing_id).where(
+                            Share.owner_id == giver_id, _in_org(now_in, people=True)
+                        )
+                    )
+                ).all()
+            )
+    agents = {t for k, t in things if k == "agent"}
+    skills = {t for k, t in things if k == "skill"}
     return agents, skills
 
 
@@ -248,16 +273,12 @@ async def former_members(db: AsyncSession, admin: User) -> list[dict[str, Any]]:
     )
     out = []
     for owner_id in owners.all():
-        live = await db.scalar(
-            select(func.count(func.distinct(Share.thing_id))).where(
-                Share.owner_id == owner_id,
-                _live_owned(owner_id),
-                _in_org(m.org_id, people=False),
-            )
-        )
+        agent_ids, skill_ids = await _shared_ids(db, m.org_id, owner_id)
         person = await db.get(User, owner_id)
-        if live and person is not None:
-            out.append({"user_id": owner_id, "email": person.email, "things": int(live)})
+        if (agent_ids or skill_ids) and person is not None:
+            out.append(
+                {"user_id": owner_id, "email": person.email, "things": len(agent_ids | skill_ids)}
+            )
     return sorted(out, key=lambda r: r["email"])
 
 
@@ -302,6 +323,8 @@ async def hand_over(
                 moved.append(p)
     if set(moved) & deploying:
         raise OrgError(409, DEPLOYING)
+    if (busy := await _busy(db, moved)) is not None:
+        raise OrgError(409, being_changed(busy))
     locked = (
         await db.scalars(
             select(Project)
@@ -325,6 +348,55 @@ async def hand_over(
     # shared with the organisation, as anyone does).
     await service._stop_out_of_reach(db, [giver_id])
     return Result(receiver.email, moved, skills)
+
+
+async def _busy(db: AsyncSession, ids: list[str]) -> str | None:
+    """The title of a project with work in flight that writes its rows as the owner it
+    started under: a build, a builder turn, an improver run or a team build. None if none."""
+    from zerolag.generate.build import build_running
+
+    busy = {p for p in ids if build_running(p)}
+    for col, table, active in (
+        (BuilderTurn.project_id, BuilderTurn, BuilderTurn.status.in_(("queued", "running"))),
+        (Improvement.project_id, Improvement, Improvement.status == "running"),
+        (TeamBuild.lead_project_id, TeamBuild, TeamBuild.status == "building"),
+    ):
+        busy |= set(await db.scalars(select(col).where(col.in_(ids), active)))
+    if not busy:
+        return None
+    return await db.scalar(
+        select(Project.title).where(Project.id.in_(busy)).order_by(Project.title).limit(1)
+    )
+
+
+async def catch_up_shares(
+    sessionmaker: Any,
+    giver_id: str,
+    receiver_id: str,
+    project_ids: list[str],
+    skill_ids: list[str],
+) -> None:
+    """After the handover committed, in a short transaction of its own: a share of a moved
+    thing the giver made meanwhile (`shares.share` reads the thing without a lock) becomes the
+    receiver's too; one with the receiver by name goes."""
+    things = []
+    if project_ids:
+        things.append(and_(Share.kind == "agent", Share.thing_id.in_(project_ids)))
+    if skill_ids:
+        things.append(and_(Share.kind == "skill", Share.thing_id.in_(skill_ids)))
+    if not things:
+        return
+    late = and_(or_(*things), Share.owner_id == giver_id)
+    async with sessionmaker() as db:
+        await db.execute(
+            delete(Share).where(
+                late, Share.audience_kind == "person", Share.audience_id == receiver_id
+            )
+        )
+        await db.execute(
+            update(Share).where(late).values(owner_id=receiver_id, created_by=receiver_id)
+        )
+        await db.commit()
 
 
 def _renamed(name: str, giver_email: str, taken: set[str]) -> str:
