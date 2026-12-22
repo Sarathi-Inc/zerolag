@@ -810,7 +810,7 @@ async def test_handover_refused_while_a_team_build_runs(app):
 
 async def test_a_failed_share_catch_up_still_answers_and_cleans_up(app, monkeypatch, caplog):
     """The handover is committed: a failing catch-up is logged, the answer is still a success,
-    and the after-steps (previews, relabel) still run."""
+    and the after-steps (previews, redeploy) still run."""
     from zerolag.orgs import routes as org_routes
 
     priya, priya_id = await _signup(app, "priya@x.io")

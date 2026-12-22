@@ -78,10 +78,15 @@ def _money(x: Decimal) -> str:
     return f"{x:.2f}"
 
 
-async def _spend_fields(db: AsyncSession, person: User, settings: Settings, now: datetime) -> dict:
-    """What an admin sees of a member's money: their share and today's spend total, only."""
+async def _spend_fields(
+    db: AsyncSession, org: Organisation, person: User, settings: Settings, now: datetime
+) -> dict:
+    """What an admin sees of a member's money: their share, the most it can be set to, and
+    today's spend total, only."""
+    ceiling = service.share_ceiling(org, settings.default_daily_cap_usd, person)
     return {
         "share_usd": _money(effective_cap(person, settings)),
+        "share_ceiling_usd": _money(ceiling),
         "share_is_default": person.daily_cap_usd is None,
         "spent_today": _money(await spent_today(db, person.id, now, tz=person.timezone)),
     }
@@ -162,7 +167,7 @@ async def get_organisation(request: Request, db: Db, user: Person) -> dict:
             "departments": in_departments[m.user_id],
         }
         if admin:
-            row |= await _spend_fields(db, person, settings, now)
+            row |= await _spend_fields(db, org, person, settings, now)
         members.append(row)
     invites: list[dict] = []
     if admin:
@@ -222,9 +227,11 @@ async def revoke_invite(invite_id: str, db: Db, user: Person) -> Response:
 
 
 @router.post("/invites/{invite_id}/accept", dependencies=[Json])
-async def accept_invite(invite_id: str, db: Db, user: Person) -> dict:
+async def accept_invite(invite_id: str, request: Request, db: Db, user: Person) -> dict:
     try:
-        m = await service.accept(db, user, invite_id)
+        m = await service.accept(
+            db, user, invite_id, request.app.state.settings.default_daily_cap_usd
+        )
     except OrgError as e:
         raise _refuse(e) from None
     out = {"id": m.org_id, "role": m.role}
@@ -269,7 +276,8 @@ async def set_share(user_id: str, body: ShareIn, request: Request, db: Db, user:
         "role": m.role,
         "departments": [d.id for d in await service.departments_of(db, person.id)],
     }
-    out |= await _spend_fields(db, person, settings, datetime.now(UTC))
+    org = await db.get(Organisation, m.org_id)
+    out |= await _spend_fields(db, org, person, settings, datetime.now(UTC))
     await db.commit()
     return out
 
@@ -394,9 +402,9 @@ async def hand_over(user_id: str, body: HandoverIn, request: Request, db: Db, us
 
 async def _after_handover(app, giver_id: str, project_ids: list[str]) -> None:
     """After the commit: the giver's previews of the moved agents stop, and each deployed one
-    is redeployed on the build it runs (same key, same address) so its container carries the
-    receiver's label. Its traffic already bills the receiver (the runtime's owner); a redeploy
-    that can't start now (Docker down, a deploy in flight) leaves that for the next deploy."""
+    is redeployed on the build it runs (same key, same address) under the receiver. Its traffic
+    already bills the receiver (the runtime's owner); a redeploy that can't start now (Docker
+    down, a deploy in flight) leaves that for the next deploy."""
     from zerolag.runtime import deploy, preview
     from zerolag.runtime.models import AgentRuntime
 
@@ -418,5 +426,5 @@ async def _after_handover(app, giver_id: str, project_ids: list[str]) -> None:
     for pid, build_id in running:
         try:
             await deploy._start_deploy(app, pid, False, build_id=build_id)
-        except Exception as e:  # noqa: BLE001 - the handover is done; the label can wait
-            log.warning("could not relabel deployed agent %s after a handover: %r", pid, e)
+        except Exception as e:  # noqa: BLE001 - the handover is done; the redeploy can wait
+            log.warning("could not redeploy agent %s after a handover: %r", pid, e)

@@ -15,7 +15,12 @@ from zerolag.proxy import tokens
 from zerolag.proxy.limits import limit_refusal
 
 MEMBER_KEYS = {"user_id", "email", "role", "departments"}
-ADMIN_MEMBER_KEYS = MEMBER_KEYS | {"share_usd", "share_is_default", "spent_today"}
+ADMIN_MEMBER_KEYS = MEMBER_KEYS | {
+    "share_usd",
+    "share_ceiling_usd",
+    "share_is_default",
+    "spent_today",
+}
 INVITES_LIMIT = "Your organisation has sent 20 invites today. Try again tomorrow."
 
 
@@ -200,3 +205,17 @@ async def test_with_an_organisation_total_the_ceiling_is_the_total(app, pair):
     r = await a.put(url, json={"daily_cap_usd": "50.01"})
     assert (r.status_code, r.json()["detail"]) == (400, _ceiling("50.00"))
     assert (await a.get("/api/organisation")).json()["budget"]["share_ceiling_usd"] == "50.00"
+
+
+async def test_clearing_to_a_default_above_the_total_is_refused(app, pair):
+    a, b = pair
+    a_id, b_id = await _id(a), await _id(b)
+    await _set_org_daily(app, a_id, Decimal(10))
+    url = f"/api/organisation/members/{b_id}/share"
+    assert (await a.put(url, json={"daily_cap_usd": "4"})).status_code == 200
+    r = await a.put(url, json={"daily_cap_usd": None})
+    assert (r.status_code, r.json()["detail"]) == (400, _ceiling("10.00"))
+    member = next(
+        m for m in (await a.get("/api/organisation")).json()["members"] if m["user_id"] == b_id
+    )
+    assert (member["share_usd"], member["share_ceiling_usd"]) == ("4.00", "10.00")

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.accounts.service import normalize_email
+from zerolag.config import Settings
 from zerolag.knowledge.models import KbEditor, KbGroup
 from zerolag.orgs.models import Department, DepartmentMember, Organisation, OrgInvite, OrgMember
 from zerolag_knowledge.models import KnowledgeBase
@@ -188,11 +189,15 @@ async def invite(db: AsyncSession, by: User, email: str, role: Role) -> OrgInvit
     return inv
 
 
-def share_ceiling(org: Organisation, default_cap: Decimal) -> Decimal:
+def share_ceiling(org: Organisation, default_cap: Decimal, person: User | None = None) -> Decimal:
     """The most an organisation admin may set a share to: the organisation's daily total when
-    Zerolag set one, else the platform's default daily cap. So no admin, including a one-person
-    organisation's own, can lift a share past what Zerolag allows."""
-    return org.daily_cap_usd if org.daily_cap_usd is not None else default_cap
+    Zerolag set one, else the platform's default daily cap, and, for a person, never above the
+    ceiling the platform admin gave them (`users.max_share_usd`). So no admin, including a
+    one-person organisation's own, can lift a share past what Zerolag allows."""
+    ceiling = org.daily_cap_usd if org.daily_cap_usd is not None else default_cap
+    if person is not None and person.max_share_usd is not None:
+        ceiling = min(ceiling, person.max_share_usd)
+    return ceiling
 
 
 def share_too_high(ceiling: Decimal) -> str:
@@ -203,21 +208,36 @@ async def set_share(
     db: AsyncSession, by: User, user_id: str, cap: Decimal | None, default_cap: Decimal
 ) -> User:
     """An organisation admin sets a member's daily share (`users.daily_cap_usd`), up to
-    `share_ceiling`, or clears it back to the default (None). Someone outside the admin's
-    organisation is a 404."""
+    `share_ceiling`, or clears it back to the default (None) when the default is within it.
+    Someone outside the admin's organisation is a 404."""
     m = await _admin(db, by)
     target = await db.scalar(
         select(OrgMember).where(OrgMember.org_id == m.org_id, OrgMember.user_id == user_id)
     )
     if target is None:
         raise OrgError(404, NOT_FOUND)
-    ceiling = share_ceiling(await db.get(Organisation, m.org_id), default_cap)
-    if cap is not None and cap > ceiling:
-        raise OrgError(400, share_too_high(ceiling))
     person = await db.get(User, user_id)
+    ceiling = share_ceiling(await db.get(Organisation, m.org_id), default_cap, person)
+    if (cap if cap is not None else default_cap) > ceiling:
+        raise OrgError(400, share_too_high(ceiling))
     person.daily_cap_usd = cap
     await db.flush()
     return person
+
+
+async def clamp_shares(db: AsyncSession, org: Organisation, default_cap: Decimal) -> None:
+    """After an organisation's daily total is lowered or cleared: every member's share above
+    their new ceiling comes down to it (a default share too, when the default is above it).
+    Shares within it stay as they are."""
+    people = await db.scalars(
+        select(User).join(OrgMember, OrgMember.user_id == User.id).where(OrgMember.org_id == org.id)
+    )
+    for person in people:
+        ceiling = share_ceiling(org, default_cap, person)
+        share = person.daily_cap_usd if person.daily_cap_usd is not None else default_cap
+        if share > ceiling:
+            person.daily_cap_usd = ceiling
+    await db.flush()
 
 
 async def pending_invites_for(db: AsyncSession, user: User) -> list[OrgInvite]:
@@ -242,7 +262,13 @@ async def _my_invite(db: AsyncSession, user: User, invite_id: str) -> OrgInvite:
     return inv
 
 
-async def accept(db: AsyncSession, user: User, invite_id: str) -> OrgMember:
+async def accept(
+    db: AsyncSession, user: User, invite_id: str, default_cap: Decimal | None = None
+) -> OrgMember:
+    """`default_cap` is the platform's default daily cap (the settings' when not given): a
+    total cleared here clamps shares to it."""
+    if default_cap is None:
+        default_cap = Settings.model_fields["default_daily_cap_usd"].default
     inv = await _my_invite(db, user, invite_id)
     current = await membership(db, user.id)
     await _lock_orgs(db, current.org_id, inv.org_id)
@@ -272,12 +298,16 @@ async def accept(db: AsyncSession, user: User, invite_id: str) -> OrgMember:
         org = await db.get(Organisation, inv.org_id)
         org.daily_cap_usd = None
         org.monthly_cap_usd = None
+    else:
+        org = None
     member = OrgMember(
         org_id=inv.org_id, user_id=user.id, role=inv.role, joined_at=datetime.now(UTC)
     )
     db.add(member)
     inv.accepted_at = datetime.now(UTC)
     await db.flush()
+    if org is not None:
+        await clamp_shares(db, org, default_cap)
     await _stop_out_of_reach(db, [user.id])
     return member
 

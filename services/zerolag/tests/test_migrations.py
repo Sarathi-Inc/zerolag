@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0084"]
+    assert script.get_heads() == ["0085"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 85)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 86)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -2081,6 +2081,50 @@ def test_0083_org_totals_from_one_person_caps() -> None:
         run(
             "SELECT column_name FROM information_schema.columns WHERE table_name = "
             "'organisations' AND column_name IN ('daily_cap_usd', 'monthly_cap_usd', 'timezone')"
+        )
+    )
+    assert cols == []
+    command.upgrade(cfg, "head")
+
+
+def test_0085_max_share_from_explicit_daily_caps() -> None:
+    """0085: every explicit per-person daily cap becomes that person's ceiling
+    (`max_share_usd`); a default one stays without. The downgrade drops the column."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0084")
+    for uid, daily in (("u1", "2"), ("u2", "NULL")):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at, daily_cap_usd) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now(), {daily})"
+            )
+        )
+    command.upgrade(cfg, "0085")
+    rows = asyncio.run(run("SELECT id, daily_cap_usd, max_share_usd FROM users ORDER BY id"))
+    assert [(r[0], r[1] and float(r[1]), r[2] and float(r[2])) for r in rows] == [
+        ("u1", 2.0, 2.0),
+        ("u2", None, None),
+    ]
+    command.downgrade(cfg, "0084")
+    cols = asyncio.run(
+        run(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'users' "
+            "AND column_name = 'max_share_usd'"
         )
     )
     assert cols == []

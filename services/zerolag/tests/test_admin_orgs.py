@@ -238,3 +238,152 @@ async def test_platform_admin_still_sets_any_daily_cap(founder, team, db):
     assert r.status_code == 200, r.text
     db.expire_all()
     assert (await db.get(User, uid)).daily_cap_usd == Decimal(5000)
+
+
+# --- The platform admin's per-person cap is a ceiling an organisation admin can't exceed ---
+
+
+def _too_high(amount: str) -> str:
+    return f"A share can't be more than ${amount}. Zerolag sets your organisation's totals."
+
+
+async def _fresh_user(db, uid) -> User:
+    return await db.scalar(
+        select(User).where(User.id == uid).execution_options(populate_existing=True)
+    )
+
+
+async def test_platform_admin_cap_writes_and_clears_the_ceiling(founder, team, db):
+    c, _ = founder
+    uid = team[1]["b@x.io"]
+    r = await c.patch(f"/api/admin/users/{uid}", json={"daily_cap_usd": "3"})
+    assert r.status_code == 200, r.text
+    u = await _fresh_user(db, uid)
+    assert (u.daily_cap_usd, u.max_share_usd) == (Decimal(3), Decimal(3))
+    r = await c.patch(f"/api/admin/users/{uid}", json={"daily_cap_usd": None})
+    assert r.status_code == 200, r.text
+    u = await _fresh_user(db, uid)
+    assert (u.daily_cap_usd, u.max_share_usd) == (None, None)
+
+
+async def test_scenario_a_a_lowered_person_cant_undo_it_as_their_own_admin(app2, founder, db):
+    c, _ = founder
+    x, x_id = await _signed_in(app2, "x@x.io")
+    r = await c.patch(f"/api/admin/users/{x_id}", json={"daily_cap_usd": "2"})
+    assert r.status_code == 200, r.text
+    url = f"/api/organisation/members/{x_id}/share"
+    for body in ({"daily_cap_usd": None}, {"daily_cap_usd": "2.01"}, {"daily_cap_usd": "20"}):
+        r = await x.put(url, json=body)
+        assert (r.status_code, r.json()["detail"]) == (400, _too_high("2.00")), body
+    assert (await _fresh_user(db, x_id)).daily_cap_usd == Decimal(2)
+    # Lowering is always allowed; back up to the ceiling too.
+    assert (await x.put(url, json={"daily_cap_usd": "1"})).json()["share_usd"] == "1.00"
+    r = await x.put(url, json={"daily_cap_usd": "2"})
+    assert r.status_code == 200 and r.json()["share_ceiling_usd"] == "2.00"
+    member = next(m for m in (await x.get("/api/organisation")).json()["members"])
+    assert member["share_ceiling_usd"] == "2.00"
+    await x.aclose()
+
+
+async def test_scenario_b_totals_clearing_on_join_dont_lift_max_share(app2, db):
+    x, x_id = await _signed_in(app2, "x@x.io")
+    y, y_id = await _signed_in(app2, "y@x.io")
+    # As migrated: X's own cap became their organisation's total and their ceiling.
+    u = await db.get(User, x_id)
+    u.daily_cap_usd = u.max_share_usd = Decimal(2)
+    org_id = (await service.membership(db, x_id)).org_id
+    (await db.get(Organisation, org_id)).daily_cap_usd = Decimal(2)
+    await db.commit()
+    inv = await x.post("/api/organisation/invites", json={"email": "y@x.io", "role": "member"})
+    assert inv.status_code == 201, inv.text
+    r = await y.post(f"/api/organisation/invites/{inv.json()['id']}/accept", json={})
+    assert r.status_code == 200, r.text
+    org = await db.scalar(
+        select(Organisation)
+        .where(Organisation.id == org_id)
+        .execution_options(populate_existing=True)
+    )
+    assert org.daily_cap_usd is None
+    url = f"/api/organisation/members/{x_id}/share"
+    for body in ({"daily_cap_usd": None}, {"daily_cap_usd": "20"}):
+        r = await x.put(url, json=body)
+        assert (r.status_code, r.json()["detail"]) == (400, _too_high("2.00")), body
+    # Y has no ceiling of their own: X can raise Y to the default.
+    r = await x.put(f"/api/organisation/members/{y_id}/share", json={"daily_cap_usd": "20"})
+    assert r.status_code == 200, r.text
+    await x.aclose()
+    await y.aclose()
+
+
+async def test_without_max_share_a_share_rises_to_the_org_total(app2, founder, team, db):
+    c, _ = founder
+    org_id, ids = team
+    assert (
+        await c.patch(f"/api/admin/organisations/{org_id}", json={"daily_cap_usd": "50"})
+    ).status_code == 200
+    a = await db.get(User, ids["a@x.io"])
+    await service.set_share(db, a, ids["b@x.io"], Decimal(50), Decimal(20))
+    await db.commit()
+    assert (await _fresh_user(db, ids["b@x.io"])).daily_cap_usd == Decimal(50)
+
+
+# --- Lowering or clearing a total clamps shares above the new ceiling ---
+
+
+async def _caps(db, ids):
+    return {e: (await _fresh_user(db, uid)).daily_cap_usd for e, uid in ids.items()}
+
+
+async def test_lowering_a_total_clamps_shares_above_it(founder, team, db):
+    c, _ = founder
+    org_id, ids = team
+    a = await db.get(User, ids["a@x.io"])
+    b = await db.get(User, ids["b@x.io"])
+    a.daily_cap_usd = Decimal(30)
+    b.daily_cap_usd = Decimal(4)
+    await db.commit()
+    r = await c.patch(f"/api/admin/organisations/{org_id}", json={"daily_cap_usd": "10"})
+    assert r.status_code == 200, r.text
+    caps = await _caps(db, {e: ids[e] for e in ("a@x.io", "b@x.io")})
+    assert caps == {"a@x.io": Decimal(10), "b@x.io": Decimal(4)}
+    # A default share (20) is above the new total: it becomes the total.
+    b = await _fresh_user(db, ids["b@x.io"])
+    b.daily_cap_usd = None
+    await db.commit()
+    r = await c.patch(f"/api/admin/organisations/{org_id}", json={"daily_cap_usd": "5"})
+    assert r.status_code == 200
+    caps = await _caps(db, {e: ids[e] for e in ("a@x.io", "b@x.io")})
+    assert caps == {"a@x.io": Decimal(5), "b@x.io": Decimal(5)}
+    # The other organisation is untouched.
+    assert (await _fresh_user(db, ids["c@x.io"])).daily_cap_usd is None
+
+
+async def test_clearing_a_total_clamps_shares_to_the_default_or_max_share(founder, team, db):
+    c, _ = founder
+    org_id, ids = team
+    url = f"/api/admin/organisations/{org_id}"
+    assert (await c.patch(url, json={"daily_cap_usd": "100"})).status_code == 200
+    a = await db.get(User, ids["a@x.io"])
+    b = await db.get(User, ids["b@x.io"])
+    a.daily_cap_usd = Decimal(80)
+    b.daily_cap_usd, b.max_share_usd = Decimal(60), Decimal(60)
+    await db.commit()
+    assert (await c.patch(url, json={"daily_cap_usd": None})).status_code == 200
+    caps = await _caps(db, {e: ids[e] for e in ("a@x.io", "b@x.io")})
+    assert caps == {"a@x.io": Decimal(20), "b@x.io": Decimal(20)}
+
+
+async def test_join_clearing_totals_clamps_shares(app2, db):
+    x, x_id = await _signed_in(app2, "x@x.io")
+    y, _ = await _signed_in(app2, "y@x.io")
+    # An organisation admin raised X's share to a $50 total before anyone joined.
+    org_id = (await service.membership(db, x_id)).org_id
+    (await db.get(Organisation, org_id)).daily_cap_usd = Decimal(50)
+    (await db.get(User, x_id)).daily_cap_usd = Decimal(50)
+    await db.commit()
+    inv = await x.post("/api/organisation/invites", json={"email": "y@x.io", "role": "member"})
+    r = await y.post(f"/api/organisation/invites/{inv.json()['id']}/accept", json={})
+    assert r.status_code == 200, r.text
+    assert (await _fresh_user(db, x_id)).daily_cap_usd == Decimal(20)
+    await x.aclose()
+    await y.aclose()

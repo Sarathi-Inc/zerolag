@@ -12,6 +12,7 @@ from zerolag.accounts.deps import Db, require_admin
 from zerolag.accounts.models import User
 from zerolag.accounts.routes import _EMAIL_RE
 from zerolag.http import require_json
+from zerolag.orgs import service as org_service
 from zerolag.orgs.models import Organisation, OrgMember
 from zerolag.proxy.limits import (
     effective_cap,
@@ -136,7 +137,8 @@ async def patch_user(user_id: str, body: UserPatch, request: Request, admin: Adm
         else:
             target.disabled_at = None
     if "daily_cap_usd" in sent:
-        target.daily_cap_usd = body.daily_cap_usd
+        # The same amount is the ceiling an organisation admin can't set this share above.
+        target.daily_cap_usd = target.max_share_usd = body.daily_cap_usd
     if "monthly_cap_usd" in sent:
         target.monthly_cap_usd = body.monthly_cap_usd
     await db.flush()
@@ -202,6 +204,8 @@ async def patch_organisation(
     org = await _org(db, org_id, lock=True)
     if "daily_cap_usd" in sent:
         org.daily_cap_usd = body.daily_cap_usd
+        # A lowered or cleared total brings shares above the new ceiling down to it.
+        await org_service.clamp_shares(db, org, request.app.state.settings.default_daily_cap_usd)
     if "monthly_cap_usd" in sent:
         org.monthly_cap_usd = body.monthly_cap_usd
     await db.flush()
