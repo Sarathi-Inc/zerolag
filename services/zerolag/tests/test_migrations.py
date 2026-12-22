@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0068"]
+    assert script.get_heads() == ["0069"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 69)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 70)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1320,4 +1320,133 @@ def test_0067_routine_threads_per_person() -> None:
         run("SELECT id, routine_id, archived_at IS NOT NULL FROM assistant_threads ORDER BY id")
     )
     assert [tuple(r) for r in rows] == [("t1", "r1", False), ("t2", None, True)]
+    command.upgrade(cfg, "head")
+
+
+def test_migration_moves_in_org_collaborators_keeps_outside_ones() -> None:
+    """0069: a collaborator in the owner's organisation becomes a co-editor (an edit person
+    share) and their collaborator row goes; one outside it keeps the collaborator row (helper
+    mode); open, unused invite links are revoked. The downgrade turns co-editors back into
+    collaborators."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from zerolag.accounts.models import User
+    from zerolag.orgs.access import can
+    from zerolag.sharing.access import agent_access
+
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0068")
+    for uid in ("owner", "inside", "outside"):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now())"
+            )
+        )
+    for oid in ("o1", "o2"):
+        asyncio.run(
+            run(f"INSERT INTO organisations (id, name, created_at) VALUES ('{oid}', 'O', now())")
+        )
+    for oid, uid in (("o1", "owner"), ("o1", "inside"), ("o2", "outside")):
+        asyncio.run(
+            run(
+                "INSERT INTO org_members (org_id, user_id, role, joined_at) "
+                f"VALUES ('{oid}', '{uid}', 'admin', now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, kind, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'owner', 'agent', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    for uid in ("inside", "outside"):
+        asyncio.run(
+            run(
+                "INSERT INTO project_collaborators (project_id, user_id, added_by, created_at) "
+                f"VALUES ('p1', '{uid}', 'owner', '2026-12-01T00:00:00Z')"
+            )
+        )
+    for lid, used, revoked in (
+        ("l_open", "NULL", "NULL"),
+        ("l_used", "now()", "NULL"),
+        ("l_cancelled", "NULL", "'2026-12-02T00:00:00Z'"),
+    ):
+        asyncio.run(
+            run(
+                "INSERT INTO project_invite_links (id, project_id, token_hash, created_by, "
+                f"created_at, expires_at, used_at, revoked_at) VALUES ('{lid}', 'p1', '{lid}', "
+                f"'owner', now(), now() + interval '7 days', {used}, {revoked})"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+    rows = asyncio.run(
+        run(
+            "SELECT kind, thing_id, owner_id, audience_kind, audience_id, level, created_by, "
+            "created_at = '2026-12-01T00:00:00Z', id LIKE 'shr_%' FROM shares"
+        )
+    )
+    assert [tuple(r) for r in rows] == [
+        ("agent", "p1", "owner", "person", "inside", "edit", "owner", True, True)
+    ]
+    rows = asyncio.run(run("SELECT user_id FROM project_collaborators"))
+    assert [tuple(r) for r in rows] == [("outside",)]
+    rows = asyncio.run(
+        run(
+            "SELECT id, revoked_at IS NOT NULL, revoked_at = '2026-12-02T00:00:00Z' "
+            "FROM project_invite_links ORDER BY id"
+        )
+    )
+    assert [tuple(r) for r in rows] == [
+        ("l_cancelled", True, True),
+        ("l_open", True, False),
+        ("l_used", False, None),
+    ]
+
+    async def access() -> tuple[str, bool]:
+        engine = create_async_engine(migrate_url)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            outside = await s.get(User, "outside")
+            inside = await s.get(User, "inside")
+            role = (await agent_access("p1", s, outside)).role
+            edits = await can(s, inside, "edit", "agent", "owner", "p1")
+        await engine.dispose()
+        return role, edits
+
+    assert asyncio.run(access()) == ("collaborator", True)
+
+    command.downgrade(cfg, "0068")
+    rows = asyncio.run(
+        run(
+            "SELECT user_id, added_by, created_at = '2026-12-01T00:00:00Z' "
+            "FROM project_collaborators ORDER BY user_id"
+        )
+    )
+    assert [tuple(r) for r in rows] == [("inside", "owner", True), ("outside", "owner", True)]
+    assert asyncio.run(run("SELECT id FROM shares")) == []
+    with pytest.raises(ProgrammingError, match="ck_shares_audience_kind"):
+        asyncio.run(
+            run(
+                "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+                "level, created_by, created_at) VALUES ('s', 'agent', 'p1', 'owner', 'person', "
+                "'inside', 'edit', 'owner', now())"
+            )
+        )
     command.upgrade(cfg, "head")

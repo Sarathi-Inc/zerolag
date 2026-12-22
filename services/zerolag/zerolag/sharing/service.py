@@ -1,4 +1,8 @@
-"""Invite links and collaborators: creating, judging and accepting links."""
+"""Invite links and collaborators: judging and accepting links.
+
+No new links are made (Level 10, 2b): colleagues in the owner's organisation are added as
+co-editors (`orgs.shares`), and the migration to co-editors revoked every open link. Links
+and collaborators outside the owner's organisation remain from before."""
 
 import secrets
 from dataclasses import dataclass
@@ -20,6 +24,8 @@ MAX_COLLABORATORS = 10
 LINK_DAYS = 7
 MAX_ALLOWANCE = Decimal(1000)
 BAD_ALLOWANCE = "The helper allowance must be between $0 and $1,000."
+
+NO_NEW_LINKS = "Invite colleagues from your organisation as co-editors instead."
 
 MESSAGES = {
     "expired": "This invite link has expired.",
@@ -81,10 +87,6 @@ async def allowance_view(
     }
 
 
-def link_url(settings: Settings, token: str) -> str:
-    return f"{settings.studio_base_url.rstrip('/')}/invite/{token}"
-
-
 async def collaborator_count(db: AsyncSession, project_id: str) -> int:
     return (
         await db.scalar(
@@ -98,6 +100,7 @@ async def collaborator_count(db: AsyncSession, project_id: str) -> int:
 async def create_link(
     db: AsyncSession, project_id: str, user_id: str
 ) -> tuple[ProjectInviteLink, str]:
+    """A link as they were made before co-editors (no route makes one now)."""
     token = secrets.token_urlsafe(32)
     link = ProjectInviteLink(
         project_id=project_id,

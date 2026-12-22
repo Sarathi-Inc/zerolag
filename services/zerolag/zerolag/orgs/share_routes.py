@@ -30,6 +30,8 @@ router = APIRouter(tags=["sharing"], dependencies=[Depends(session_only)])
 Json = Depends(require_json)
 Person = Annotated[User, Depends(current_user)]
 
+# The audiences this route chooses between; co-editors (person shares) are kept apart.
+AUDIENCES = ("organisation", "department")
 USE_ONLY = "For now you can share an AI employee for use only."
 EMPLOYEES_ONLY = "Only AI employees can be shared with your organisation for now."
 
@@ -127,7 +129,7 @@ async def _view(db: AsyncSession, user: User, project: Project) -> dict:
         .where(Department.org_id == m.org_id, Department.is_default.is_(False))
         .order_by(Department.name, Department.id)
     )
-    rows = await shares.shares_of(db, "agent", project.id)
+    rows = await shares.shares_of(db, "agent", project.id, AUDIENCES)
     names = await _names(db, rows)
     return {
         # Everyone is the organisation itself: it is not listed again as a department.
@@ -162,7 +164,8 @@ async def get_shares(project_id: str, db: Db, user: Person) -> dict:
 @router.put("/api/agents/{project_id}/shares", dependencies=[Json])
 async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) -> dict:
     """Share it with one audience for use, replacing any earlier one; `only_me` withdraws
-    them all. Builder's call for 2a: one audience at a time."""
+    them all. Builder's call for 2a: one audience at a time. Co-editors are left as they
+    are."""
     project = await _owned(db, user, project_id)
     if body.level != "use":
         raise HTTPException(status_code=400, detail=USE_ONLY)
@@ -181,7 +184,7 @@ async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) ->
                     db, user, "agent", project.id, "department", body.audience.department_id
                 )
             ).id
-        for s in await shares.shares_of(db, "agent", project.id):
+        for s in await shares.shares_of(db, "agent", project.id, AUDIENCES):
             if s.id != keep:
                 await shares.withdraw(db, user, s.id)
         out = await _view(db, user, project)
