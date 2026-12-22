@@ -130,7 +130,7 @@ async def approve_team(
         raise TeamRefused(refusal)
     drafts = await drafts_of(db, lead.id)
     now = _now()
-    payer_id = editor.id if editor is not None else None  # kept for a retry
+    payer_id = editor.id if editor is not None else None  # kept on the plan versions it approves
     steps: list[dict[str, Any]] = []
     for member in team.members:
         if member.agent_id is not None:
@@ -219,10 +219,12 @@ def _step(
     }
 
 
-async def retry_team(app: FastAPI, db: AsyncSession, lead: Project) -> TeamBuild:
+async def retry_team(
+    app: FastAPI, db: AsyncSession, lead: Project, payer_id: str | None = None
+) -> TeamBuild:
     """Resume the lead's failed team build at its first unfinished step. The caller holds the
-    lead's row lock. Commits. Raises `TeamRefused`. It is on whoever approved the team plan (the
-    co-editor kept on the lead's plan version), as the team build was."""
+    lead's row lock. Commits. Raises `TeamRefused`. `payer_id`: whoever pressed Try again, when
+    a co-editor (None: the owner): what it builds and the tests it writes are on them."""
     if team_running(lead.id) or lead.status == "building":
         raise TeamRefused(TEAM_BUSY)
     row = await latest_team_build(db, lead.id)
@@ -234,7 +236,6 @@ async def retry_team(app: FastAPI, db: AsyncSession, lead: Project) -> TeamBuild
         )
     )
     plan = approved.data if approved is not None else None
-    payer_id = approved.payer_id if approved is not None else None
     if isinstance(plan, dict) and plan.get("team") is not None:
         refusal = await check_team(
             db, lead.owner_id, lead.id, TeamPlan.model_validate(plan["team"])

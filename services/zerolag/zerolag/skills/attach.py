@@ -129,6 +129,7 @@ async def set_skills(
                 project,
                 version,
                 slots,
+                # only a co-editor has a payer today: their change is named on them
                 actor="owner" if payer_id is None else "editor",
                 keep_status=True,
                 actor_id=payer_id,
@@ -142,7 +143,7 @@ async def set_skills(
 
 async def _activate(app: Any, db: AsyncSession, project: Project, row: PrdVersion) -> None:
     before = await current_version(db, project.id)
-    payer_id = row.payer_id
+    payer_id = row.payer_id  # only a co-editor has a payer today: their change is named on them
     await activate(
         db,
         project,

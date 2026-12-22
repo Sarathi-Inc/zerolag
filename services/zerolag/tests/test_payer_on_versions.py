@@ -174,17 +174,22 @@ async def test_team_build_and_skills_attach_bill_starter(app, kdb, monkeypatch):
         [first] = await s.scalars(select(Build).where(Build.project_id == ids["a"]))
         assert first.payer_id == eid
 
-    # the owner's Try again finishes the co-editor's team build on the co-editor's account
+    # the owner's Try again is the owner's own: what it builds and the tests it writes are on
+    # the owner; the first build, from the co-editor's approval, stays the co-editor's
     fail.clear()
     r = await owner.post(f"/api/projects/{lead_id}/team-build/retry", json={})
     assert r.status_code == 200, r.text
     await settle()
     assert (await _tb(app, lead_id)).status == "ready"
-    assert builds.seen == [eid, eid]
+    assert builds.seen == [eid, None]
     async with app.state.sessionmaker() as s:
-        rows = list(await s.scalars(select(Build).where(Build.project_id == ids["a"])))
-        assert [b.payer_id for b in rows] == [eid, eid]
-    assert sorted(tests_for) == sorted([(ids["a"], eid), (ids["e"], eid), (lead_id, eid)])
+        rows = list(
+            await s.scalars(
+                select(Build).where(Build.project_id == ids["a"]).order_by(Build.created_at)
+            )
+        )
+        assert [b.payer_id for b in rows] == [eid, None]
+    assert sorted(tests_for) == sorted([(ids["a"], None), (ids["e"], None), (lead_id, None)])
 
     # a skills change starts a build (or an employee's tests) on whoever set them
     builds.seen.clear()
