@@ -573,6 +573,63 @@ async def test_ontology_draft_and_relabel_skip_collections_out_of_reach(company,
     assert kbs == {mine}
 
 
+async def test_ontology_views_skip_names_from_collections_out_of_reach(company, kapp):  # noqa: F811
+    """Coverage and suggestions are the creator's account-wide views; once they leave a group
+    collection's department, none of its entity names show there. Their own documents still do."""
+    from zerolag_knowledge.models import AttrValue, Chunk, Entity, Mention
+
+    priya, rahul = company["priya"], company["rahul"]
+    pitches = (await _create(rahul, "Pitches", {"kind": "department", "id": company["sales"]}))[
+        "id"
+    ]
+    mine = (await _create(rahul, "Mine"))["id"]
+    for kb in (pitches, mine):
+        r = await _upload(rahul.c, f"{BASE}/bases/{kb}/documents", f"{kb}.txt", ALPHA)
+        assert r.status_code == 202
+    await _wait_jobs(kapp)
+    names = {pitches: "Hidden", mine: "Mine"}
+    async with kapp.state.sessionmaker() as db:
+        for kb, prefix in names.items():
+            doc = await db.scalar(select(Document).where(Document.kb_id == kb))
+            chunk = await db.scalar(select(Chunk.id).where(Chunk.document_id == doc.id))
+            typed, thing = f"e_{prefix}_t", f"e_{prefix}_g"
+            db.add_all(
+                [
+                    Entity(id=typed, account_id=rahul.id, type="Zorblax",
+                           name=f"{prefix} Zorb", norm_name=f"{prefix} zorb"),
+                    Entity(id=thing, account_id=rahul.id, type="Thing",
+                           name=f"{prefix} Gadget", norm_name=f"{prefix} gadget"),
+                ]
+            )  # fmt: skip
+            await db.flush()
+            db.add_all(
+                [
+                    Mention(id=f"m_{typed}", account_id=rahul.id, entity_id=typed,
+                            chunk_id=chunk, document_id=doc.id, name=f"{prefix} Zorb"),
+                    Mention(id=f"m_{thing}", account_id=rahul.id, entity_id=thing,
+                            chunk_id=chunk, document_id=doc.id, name=f"{prefix} Gadget"),
+                    AttrValue(id=f"a_{thing}", entity_id=thing, name="original_type",
+                              value="Gizmo", chunk_id=chunk, document_id=doc.id),
+                ]
+            )  # fmt: skip
+            await db.flush()
+            await jobs.record_suggestions(db, rahul.id, doc.id)
+    r = await priya.c.put(
+        f"/api/organisation/departments/{company['sales']}/members", json={"user_ids": [priya.id]}
+    )
+    assert r.status_code == 200, r.text
+
+    r = await rahul.c.get("/api/knowledge/ontology")
+    assert r.status_code == 200, r.text
+    unmatched = {u["label"]: (u["count"], u["examples"]) for u in r.json()["coverage"]["unmatched"]}
+    assert unmatched == {"Zorblax": (1, ["Mine Zorb"]), "Gizmo": (1, ["Mine Gadget"])}
+    r = await rahul.c.get("/api/knowledge/ontology/suggestions")
+    assert r.status_code == 200, r.text
+    assert [(s["label"], s["count"], s["examples"]) for s in r.json()] == [
+        ("Gizmo", 1, ["Mine Gadget"])
+    ]
+
+
 async def _planned_employee(app, owner: Person, bases: list[str]) -> str:
     from test_employees import _plan
 

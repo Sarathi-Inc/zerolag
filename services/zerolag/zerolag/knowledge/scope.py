@@ -150,18 +150,22 @@ async def scope_for_agent(db: AsyncSession, agent_id: str) -> Scope:
     return Scope.of(ids.all())
 
 
-async def scope_for_owner(db: AsyncSession, owner_id: str) -> Scope:
-    """Every indexed, current document the person may read: their agents' own documents and
-    every collection `readable_kb_ids` gives (their personal ones, their organisation's and
-    departments' group ones, and those shared with them). Delegate searches all of it."""
+def readable_document_ids(owner_id: str):
+    """A select of every indexed, current document the person may read: their agents' own
+    documents and every collection `readable_kb_ids` gives (their personal ones, their
+    organisation's and departments' group ones, and those shared with them)."""
     own_agents = select(KnowledgeBase.id).where(
         KnowledgeBase.account_id == owner_id, KnowledgeBase.level == "agent"
     )
-    ids = await db.scalars(
-        select(Document.id).where(
-            Document.kb_id.in_(own_agents.union(readable_kb_ids(owner_id))),
-            Document.status == "indexed",
-            Document.superseded_by.is_(None),
-        )
+    return select(Document.id).where(
+        Document.kb_id.in_(own_agents.union(readable_kb_ids(owner_id))),
+        Document.status == "indexed",
+        Document.superseded_by.is_(None),
     )
+
+
+async def scope_for_owner(db: AsyncSession, owner_id: str) -> Scope:
+    """Every indexed, current document the person may read (`readable_document_ids`). Delegate
+    searches all of it."""
+    ids = await db.scalars(readable_document_ids(owner_id))
     return Scope.of(ids.all())

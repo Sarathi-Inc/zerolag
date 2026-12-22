@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.ids import new_id
-from zerolag.knowledge.models import IngestJob, KbSetting, OntologySuggestion
+from zerolag.knowledge.models import IngestJob, KbGroup, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology
 from zerolag.knowledge.scope import carry_switches
 from zerolag.proxy.limits import limit_message
@@ -558,7 +558,17 @@ async def record_suggestions(
     s: AsyncSession, account_id: str, document_id: str, ontology: Ontology | None = None
 ) -> None:
     """Entity labels the model used that the ontology has no type for (the extractor keeps them
-    as `original_type` on a Thing), merged by label into the account's suggestions."""
+    as `original_type` on a Thing), merged by label into the account's suggestions.
+
+    Not for a group collection's documents: the account's suggestions are its owner's to read,
+    and other members' uploads (or a department the owner has left) must not show there."""
+    grouped = await s.scalar(
+        select(KbGroup.kb_id)
+        .join(Document, Document.kb_id == KbGroup.kb_id)
+        .where(Document.id == document_id)
+    )
+    if grouped is not None:
+        return
     rows = (
         await s.execute(
             select(AttrValue.value, Entity.name)

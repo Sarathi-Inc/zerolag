@@ -23,12 +23,13 @@ from zerolag.ids import new_id
 from zerolag.knowledge import jobs
 from zerolag.knowledge.models import AccountOntology, KbGroup, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology, active_version, load_version
+from zerolag.knowledge.scope import readable_document_ids
 from zerolag.knowledge.wiki_routes import gone, wiki
 from zerolag.orgs.access import wiki_access
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.llm import LLMError
-from zerolag_knowledge.models import AttrValue, Chunk, Document, Entity, KnowledgeBase
+from zerolag_knowledge.models import AttrValue, Chunk, Document, Entity, KnowledgeBase, Mention
 from zerolag_ontology.coverage import coverage
 from zerolag_ontology.draft import draft as draft_ontology
 from zerolag_ontology.load import base as base_ontology
@@ -169,10 +170,18 @@ async def get_ontology(scope: Scope, request: Request) -> dict:
             "base": True,
         }
     )
+    # Only entities from documents the owner may read now: a group collection under their
+    # account whose department they left keeps its names to itself.
+    readable = readable_document_ids(owner)
+    seen = (
+        select(Mention.id)
+        .where(Mention.entity_id == Entity.id, Mention.document_id.in_(readable))
+        .exists()
+    )
     rows = (
         await db.execute(
             select(Entity.type, Entity.name).where(
-                Entity.account_id == owner, Entity.type != "Thing"
+                Entity.account_id == owner, Entity.type != "Thing", seen
             )
         )
     ).all()
@@ -180,7 +189,11 @@ async def get_ontology(scope: Scope, request: Request) -> dict:
         await db.execute(
             select(AttrValue.value, Entity.name)
             .join(Entity, Entity.id == AttrValue.entity_id)
-            .where(Entity.account_id == owner, AttrValue.name == "original_type")
+            .where(
+                Entity.account_id == owner,
+                AttrValue.name == "original_type",
+                AttrValue.document_id.in_(readable),
+            )
         )
     ).all()
     report = coverage(
