@@ -26,6 +26,7 @@ from zerolag.orgs import shares
 from zerolag.orgs.models import Share
 from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
+from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE
 from zerolag.proxy.tokens import ModelToken
 
 NOT_FOUND = {"detail": "That agent wasn't found."}
@@ -33,7 +34,9 @@ TOO_LOW = 403
 
 
 @pytest.fixture(autouse=True)
-def _key(app):
+def _key(app, kdb):
+    """A key (sealed cases) and the knowledge tables (a shared agent's views hide the owner's
+    knowledge names)."""
     app.state.settings = app.state.settings.model_copy(
         update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
     )
@@ -127,7 +130,7 @@ async def test_use_share_token_cannot_build_or_change_403(app, client):
         ).all() == []
 
 
-async def test_edit_share_token_can_build(app, kdb, client, upstream_mock):
+async def test_edit_share_token_can_build(app, client, upstream_mock):
     w = await _world(app)
     t, plain = await _make(app, w["cid"], permissions=["read", "build", "deploy", "admin"])
     h = _auth(plain)
@@ -216,7 +219,7 @@ async def test_withdrawn_share_drops_token_reach_next_call(app, client):
         assert await tokens.limited_reach(s, _t.id) == set()
 
 
-async def test_token_never_lists_owners_other_agents(app, kdb, client, upstream_mock):
+async def test_token_never_lists_owners_other_agents(app, client, upstream_mock):
     w = await _world(app)
     t, plain = await _make(app, w["cid"], permissions=["read", "build"])
     h = _auth(plain)
@@ -331,8 +334,7 @@ async def test_a_coeditors_request_is_theirs_to_answer(app):
             share = await s.scalar(select(Share).where(Share.thing_id == w["edited"]))
             await shares.withdraw(s, owner, share.id)
             await s.commit()
-        with pytest.raises(OutsideRefused):
-            await requests.decide(app, colleague, later, True)
+        assert (await requests.decide(app, colleague, later, True)).status == "stale"
         assert len(seen) == 1
     finally:
         for call in ("t_edit", "t_owner"):
@@ -367,3 +369,76 @@ async def test_a_coeditors_token_keeps_an_improvement_as_theirs(app, client, mon
         )
     assert row.released_by == "editor"
     assert (line.actor, line.actor_id) == ("token", eid)
+
+
+async def test_a_shared_agents_build_error_never_shows_the_owners_limit(app, client):
+    """The owner's build stopped on their spending limit: a token on the shared agent (use or
+    edit level) reads the plain sentence, never the owner's amount or when it renews."""
+    from zerolag.generate.models import Build
+
+    w = await _world(app)
+    refusal = "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC."
+    async with app.state.sessionmaker() as s:
+        for pid in (w["edited"], w["used"]):
+            s.add(
+                Build(
+                    project_id=pid,
+                    owner_id=w["oid"],
+                    prd_version=1,
+                    status="build_failed",
+                    error=refusal,
+                )
+            )
+        await s.commit()
+    _t, plain = await _make(app, w["cid"], permissions=["read", "build"])
+    h = _auth(plain)
+    for path in (
+        f"/v1/agents/{w['used']}",
+        f"/v1/agents/{w['edited']}",
+        f"/v1/agents/{w['edited']}/plan",
+    ):
+        r = await client.get(path, headers=h)
+        assert r.status_code == 200, (path, r.text)
+        assert "$1.00" not in r.text and "renews" not in r.text, (path, r.text)
+    body = (await client.get(f"/v1/agents/{w['used']}", headers=h)).json()
+    assert body["build"]["error"] == OWNER_LIMIT_MESSAGE
+    # the owner's own token still reads it whole
+    _o, owners = await _make(app, w["oid"], permissions=["read"])
+    r = await client.get(f"/v1/agents/{w['used']}", headers=_auth(owners))
+    assert r.json()["build"]["error"] == refusal
+
+
+async def test_a_request_whose_share_dropped_is_declined(app):
+    """A co-editor asked, then the share went below edit: answering it ends it as stale with a
+    plain sentence (never left pending), and nothing runs."""
+    from zerolag.public_api import requests
+
+    w = await _world(app)
+    t, _plain = await _make(app, w["cid"], permissions=["build"])
+    ran: list = []
+
+    async def executor(app_, person, project, pin, payload):
+        ran.append(project.id)
+        return {}
+
+    async def stale(db, project, pin, payload):
+        return False
+
+    requests.register("t_edit2", executor, stale, edit=True)
+    try:
+        async with app.state.sessionmaker() as s:
+            project = await s.get(Project, w["edited"])
+            token = await s.get(type(t), t.id)
+            asked = (await requests.create(s, token, "t_edit2", project, "Do it", {}, {})).id
+            owner = await s.get(User, w["oid"])
+            share = await s.scalar(select(Share).where(Share.thing_id == w["edited"]))
+            await shares.withdraw(s, owner, share.id)
+            await s.commit()
+            colleague = await s.get(User, w["cid"])
+        done = await requests.decide(app, colleague, asked, True)
+        assert (done.status, done.error) == ("stale", requests.NOT_SHARED)
+        assert ran == []
+    finally:
+        requests.EXECUTORS.pop("t_edit2", None)
+        requests._STALE.pop("t_edit2", None)
+        requests._EDIT.discard("t_edit2")

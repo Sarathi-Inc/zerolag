@@ -17,6 +17,7 @@ from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.public_api import views
 from zerolag.public_api.core import Ctx, agent, call
+from zerolag.sharing.access import not_owner
 from zerolag.versions import cases as saved
 from zerolag.versions import routes as version_routes
 from zerolag.versions import runs
@@ -86,7 +87,9 @@ async def get_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
 async def get_agent_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     access = await agent(ctx, project_id, "use")
     (row,) = await _agent_rows(ctx, [access.project])
-    draft = await builder_routes._draft(ctx.db, access.project, ctx.request.app.state.settings)
+    settings = ctx.request.app.state.settings
+    # on a shared agent the owner's spending refusals read as the plain sentence
+    draft = await builder_routes._draft(ctx.db, access.project, settings, not_owner(access))
     build = draft["build"]
     # the team can name the owner's other agents: only those in the token's reach show
     reach = {p.id for p in await tokens.reachable_projects(ctx.db, ctx.token)}
@@ -111,7 +114,9 @@ async def get_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
 async def get_plan_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     access = await agent(ctx, project_id, "edit")
     versions = await builder_routes.list_versions(access)
-    draft = await builder_routes._draft(ctx.db, access.project, ctx.request.app.state.settings)
+    settings = ctx.request.app.state.settings
+    # on a shared agent the owner's spending refusals read as the plain sentence
+    draft = await builder_routes._draft(ctx.db, access.project, settings, not_owner(access))
     if not versions or draft["prd"] is None:
         raise OutsideRefused(404, NO_PLAN)
     return {

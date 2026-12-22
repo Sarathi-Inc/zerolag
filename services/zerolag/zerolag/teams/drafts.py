@@ -75,7 +75,13 @@ async def check_team(
     personal token's agents), an agent out of it is not found. With `editor` (a co-editor's
     plan or approval), an agent the team didn't have (`kept`) must be one they can edit
     themselves: never another of the owner's agents (asked first, so the answer says nothing
-    of whether it exists)."""
+    of whether it exists).
+
+    A co-editor's personal token has both: `reach` is what its person reaches (their own
+    agents and those shared with them), so a member the owner named that isn't shared with the
+    co-editor is out of reach and the team is refused with MEMBER_NOT_FOUND, though `kept`
+    would allow it. That fails safe: the token never keeps or names an owner's agent it can't
+    see; the co-editor approves in the Studio, or the owner does."""
     if editor is not None:
         for member in team.members:
             agent_id = member.agent_id

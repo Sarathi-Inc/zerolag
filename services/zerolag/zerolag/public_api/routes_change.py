@@ -1,12 +1,14 @@
 """`/v1` calls that change a built agent: start, keep and discard an improvement, revert to an
 earlier version, and set an AI employee's Can ask list. Needs `build`. Each runs the Studio's
-own logic as the owner.
+own logic as the token's person: the owner, or a co-editor for the improvement calls (revert
+and Can ask stay the owner's).
 
 With the token's `confirm_risky` on, keeping an improvement and reverting become confirmation
 requests when the agent is an AI employee (its new version is live at once) or deployed and
-running (it redeploys); a Can ask change does when the AI employee is active. The owner answers
-in Zerolag; approving runs the same logic as the owner ("owner" is the actor, as the Studio's
-own button), so a release or a redeploy starts in the background as it does there. With it
+running (it redeploys); a Can ask change does when the AI employee is active. The token's person
+answers in Zerolag; approving runs the same logic as them (the owner, or a co-editor keeping an
+improvement, their access decided again then), as the Studio's own button does, so a release
+or a redeploy starts in the background as it does there. With it
 off, the token's keep and revert run at once and are recorded as "token"."""
 
 from typing import Any

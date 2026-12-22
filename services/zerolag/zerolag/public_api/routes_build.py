@@ -2,9 +2,10 @@
 turn back, and approve the plan. The builder runs in the background (`builder.turns`); the
 caller polls `get_turn`. Needs `build`. A token reaches the agents it starts.
 
-Approving a plan runs the Studio's approval as the owner. With the token's `confirm_risky` on,
-an AI employee's plan (it goes live at once) and a plan adding risky actions
-(`risk.risky_additions`) become confirmation requests the owner answers in Zerolag."""
+Approving a plan runs the Studio's approval as the token's person: the owner, or a co-editor on
+an agent shared with them. With the token's `confirm_risky` on, an AI employee's plan (it goes
+live at once) and a plan adding risky actions (`risk.risky_additions`) become confirmation
+requests that person answers in Zerolag (a co-editor's access is decided again then)."""
 
 from datetime import UTC, datetime
 from typing import Any
