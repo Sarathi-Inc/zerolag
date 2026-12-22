@@ -1,7 +1,7 @@
 import re
 from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from zerolag.db import Base
@@ -43,6 +43,8 @@ class AgentRuntime(Base):
     # The same key, sealed (`assistant/runtime.seal`): the proxy hands it to the container in
     # place of a use token. None before the first deploy since plan 3, and once undeployed.
     agent_key_sealed: Mapped[str | None] = mapped_column(String, default=None)
+    # The agent's own token for the native runtime, sealed; None until it is deployed there.
+    agent_token_sealed: Mapped[str | None] = mapped_column(Text, default=None)
     agent_token_id: Mapped[str | None] = mapped_column(
         ForeignKey("model_tokens.id", ondelete="SET NULL"), default=None
     )
