@@ -311,3 +311,44 @@ async def test_config_from_the_package(make_native_agent):
         "Ask for the order number before anything else",
         "Never promise a refund",
     )
+
+
+async def test_io_json_check_runs_off_the_event_loop(make_native_agent, monkeypatch):
+    """The JSON check (up to a 2 s regex budget) runs in a thread: the API keeps serving
+    while a slow pattern is checked."""
+    import asyncio
+    import time
+
+    from zerolag.agents import output
+
+    real = output.check
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def slow(value, schema):
+        loop.call_soon_threadsafe(started.set)
+        time.sleep(0.5)  # a pattern that takes its time, blocking whoever calls it
+        return real(value, schema)
+
+    monkeypatch.setattr(output, "check", slow)
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    async with make_native_agent(template="io", replies=['{"total": 3}'], prd=JSON_PRD) as agent:
+        run = asyncio.create_task(
+            agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)
+        )
+        tick = asyncio.create_task(ticker())
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            before = ticks
+            r = await run
+        finally:
+            tick.cancel()
+    assert r.status_code == 200 and r.json()["status"] == "succeeded", r.text
+    assert ticks - before >= 10  # the loop went on during the 0.5 s check

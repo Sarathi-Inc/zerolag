@@ -9,6 +9,7 @@ Every run is recorded in its scope, with its tool calls, whatever happens; a bad
 refused before anything runs.
 """
 
+import asyncio
 import logging
 import time
 from datetime import UTC, datetime
@@ -113,8 +114,9 @@ class Runner:
         try:
             text = await run_loop(self.model, system, messages, tools, run_id, state)
             if not self.chat and self.config.output_format == "json":
-                text, error = output.check_json(
-                    text, state.usage.truncated, self.config.output_schema
+                # In a thread: a slow pattern (up to its 2 s budget) never stalls the API.
+                text, error = await asyncio.to_thread(
+                    output.check_json, text, state.usage.truncated, self.config.output_schema
                 )
         except ModelError as e:
             error = str(e)
