@@ -42,5 +42,5 @@ def test_testdb_keeps_nothing_and_skips_disk_syncs():
     ):
         assert flag in cmd
     assert "volumes" not in svc  # data lives on tmpfs only
-    assert svc["tmpfs"] == ["/var/lib/postgresql/data:size=4g"]
+    assert svc["tmpfs"] == ["/var/lib/postgresql/data:size=8g"]
     assert svc["environment"]["POSTGRES_DB"] == "zerolag_test"
