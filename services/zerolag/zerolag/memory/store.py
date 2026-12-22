@@ -21,6 +21,7 @@ from zerolag.config import Settings
 from zerolag.memory import checks, history
 from zerolag.memory.embed import embed_text
 from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
+from zerolag.orgs.models import Share
 
 MEMORY_OFF = "Memory is off, so nothing was saved."
 NEVER_SAVE = "Not saved: that looks like a number or secret Zerolag never stores."
@@ -121,6 +122,50 @@ async def _active_count(db: AsyncSession, owner_id: str) -> int:
     )
 
 
+def shareable(row: Memory, now: datetime | None = None) -> bool:
+    """Whether the owner may share this fact with colleagues: an active, unexpired fact they
+    stated, not sensitive, about them always (not one agent or task). `orgs.access` applies the
+    same rule on every read of a share."""
+    now = now or _now()
+    return (
+        row.status == "active"
+        and row.removes_id is None
+        and row.basis == "stated"
+        and not row.sensitive
+        and row.applies_to == "always"
+        and (row.expires_at is None or row.expires_at > now)
+    )
+
+
+async def unshare(db: AsyncSession, owner_id: str, memory_id: str, *, actor: str) -> bool:
+    """Withdraw every share of the owner's fact (an `unshared` event when there was one)."""
+    gone = await db.execute(
+        sql_delete(Share)
+        .where(Share.kind == "memory", Share.thing_id == memory_id, Share.owner_id == owner_id)
+        .returning(Share.id)
+    )
+    if not gone.all():
+        return False
+    _event(db, owner_id, "unshared", actor=actor, memory_id=memory_id)
+    return True
+
+
+async def unshare_if_unfit(db: AsyncSession, row: Memory, *, actor: str) -> None:
+    """A fact that can no longer be shared (closed, made sensitive, ...) stops being shared."""
+    if not shareable(row):
+        await unshare(db, row.owner_id, row.id, actor=actor)
+
+
+async def _unshare_all(db: AsyncSession, owner_id: str, *, actor: str) -> None:
+    gone = await db.execute(
+        sql_delete(Share)
+        .where(Share.kind == "memory", Share.owner_id == owner_id)
+        .returning(Share.thing_id)
+    )
+    for memory_id in dict.fromkeys(gone.scalars().all()):
+        _event(db, owner_id, "unshared", actor=actor, memory_id=memory_id)
+
+
 async def _owned(db: AsyncSession, owner_id: str, memory_id: str) -> Memory:
     row = await db.scalar(
         select(Memory).where(Memory.id == memory_id, Memory.owner_id == owner_id).with_for_update()
@@ -182,6 +227,7 @@ async def _purge(db: AsyncSession, row: Memory, settings: Settings | None = None
         )
     )
     await _redact(db, row.owner_id, [row.id, *removals], settings)
+    await unshare(db, row.owner_id, row.id, actor="system")
     await db.execute(sql_delete(MemoryUse).where(MemoryUse.memory_id == row.id))
     await db.execute(
         sql_delete(Memory).where(
@@ -267,9 +313,11 @@ async def _deleted_since(
     return found is not None
 
 
-def _close(db: AsyncSession, row: Memory, *, actor: str, job_id=None, thread_id=None) -> None:
+async def _close(db: AsyncSession, row: Memory, *, actor: str, job_id=None, thread_id=None) -> None:
+    """Close a fact (kept as history); it stops being shared."""
     row.status = "closed"
     row.valid_to = _now()
+    await unshare(db, row.owner_id, row.id, actor=actor)
     _event(
         db,
         row.owner_id,
@@ -386,7 +434,7 @@ async def save(
     # until the person approves it.
     replaced_text = target.text if target is not None else None
     if target is not None and status == "active":
-        _close(db, target, actor=actor, job_id=job_id, thread_id=thread_id)
+        await _close(db, target, actor=actor, job_id=job_id, thread_id=thread_id)
     _event(
         db,
         owner_id,
@@ -429,7 +477,7 @@ async def _promote(
     row.decided_at = now
     row.valid_from = now
     if target is not None:
-        _close(db, target, actor=actor, job_id=job_id, thread_id=thread_id)
+        await _close(db, target, actor=actor, job_id=job_id, thread_id=thread_id)
     _event(
         db,
         row.owner_id,
@@ -600,7 +648,7 @@ async def approve(
     row.decided_at = now
     row.valid_from = now
     if target is not None:
-        _close(db, target, actor="owner")
+        await _close(db, target, actor="owner")
     _event(db, owner_id, "approved", actor="owner", memory_id=row.id, text_hash=row.text_hash)
     await db.flush()
 
@@ -624,7 +672,7 @@ async def _approve_close(db: AsyncSession, row: Memory, settings: Settings | Non
             .with_for_update()
         )
     _event(db, owner_id, "approved", actor="owner", memory_id=row.id, text_hash=row.text_hash)
-    _close(db, target, actor="owner")
+    await _close(db, target, actor="owner")
     if related is not None and related.status == "active" and related.replaces_id is None:
         related.replaces_id = target.id
     await db.flush()
@@ -772,6 +820,7 @@ async def delete_all(db: AsyncSession, owner_id: str, *, settings: Settings | No
             .values(body_json=seal({"action": "deleted"}, settings), memory_id=None)
         )
     ids = select(Memory.id).where(Memory.owner_id == owner_id).scalar_subquery()
+    await db.execute(sql_delete(Share).where(Share.kind == "memory", Share.owner_id == owner_id))
     await db.execute(sql_delete(MemoryUse).where(MemoryUse.memory_id.in_(ids)))
     # Clear self-references first so the delete order doesn't matter.
     await db.execute(
@@ -821,8 +870,9 @@ async def set_enabled(db: AsyncSession, owner_id: str, enabled: bool) -> None:
     if user is None:
         raise LookupError(owner_id)
     user.memory_enabled = enabled
-    if not enabled:
+    if not enabled:  # shared facts are withdrawn too, and stay so when memory is back on
         await history.drop_owner(db, owner_id)
+        await _unshare_all(db, owner_id, actor="owner")
     _event(db, owner_id, "memory_on" if enabled else "memory_off", actor="owner")
     await db.flush()
 

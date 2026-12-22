@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0076"]
+    assert script.get_heads() == ["0077"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 77)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 78)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1810,4 +1810,49 @@ def test_0076_memory_and_connection_shares() -> None:
                 "'organisation', 'o1', 'use', 'u1', now())"
             )
         )
+    command.upgrade(cfg, "head")
+
+
+def test_0077_memory_share_events() -> None:
+    """0077: memory events may record a fact being shared and unshared; the downgrade drops
+    those events and the old check comes back."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def event(eid: str, name: str) -> None:
+        asyncio.run(
+            run(
+                "INSERT INTO memory_events (id, owner_id, memory_id, event, actor, at) "
+                f"VALUES ('{eid}', 'u1', 'm1', '{name}', 'owner', now())"
+            )
+        )
+
+    command.upgrade(cfg, "head")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    for eid, name in (("e1", "saved"), ("e2", "shared"), ("e3", "unshared")):
+        event(eid, name)
+    with pytest.raises(ProgrammingError, match="ck_memory_events_event"):
+        event("e4", "lent")
+    command.downgrade(cfg, "0076")
+    assert asyncio.run(run("SELECT id FROM memory_events ORDER BY id")) == [("e1",)]
+    with pytest.raises(ProgrammingError, match="ck_memory_events_event"):
+        event("e5", "shared")
     command.upgrade(cfg, "head")

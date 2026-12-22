@@ -1,13 +1,18 @@
 """/api/memory: the Memory page's list, edits and exports. Session only (a model or agent
 token never reaches it), every row scoped to the signed-in owner, writes committed before
-the response is sent."""
+the response is sent.
+
+Sharing a fact (Level 10, plan 4): `GET`/`PUT /api/memory/{id}/shares` are the owner's, one
+audience at a time (the organisation or a department, for use; `only_me` withdraws), and only
+for a fact they stated (`store.shareable`), else 409. `GET /api/memory/shared` lists what
+colleagues shared with the person, read only: the text, who shared it and when."""
 
 import json
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 
 from zerolag.accounts.deps import Db, current_user
@@ -19,8 +24,15 @@ from zerolag.employees.who import usable_projects
 from zerolag.http import require_json
 from zerolag.memory import store
 from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
+from zerolag.orgs import service as orgs
+from zerolag.orgs import shares
+from zerolag.orgs.access import visible_ids
+from zerolag.orgs.models import Department, Organisation, Share
+from zerolag.orgs.service import OrgError
 
 NOT_FOUND = "That memory doesn't exist."
+NOT_SHAREABLE = "Only facts you stated yourself can be shared."
+AUDIENCES = ("organisation", "department")
 # A job with no agent is the Assistant's, which people know as Delegate.
 ASSISTANT = SHOWN_NAME
 USED_BY_MAX = 5
@@ -39,6 +51,18 @@ KIND_HEADINGS = {
 class NewMemory(BaseModel):
     text: str
     kind: Kind
+
+
+class DepartmentAudience(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    department_id: str
+
+
+class ShareIn(BaseModel):
+    """Who the fact is shared with; a fact is shared for use only, never with one person."""
+
+    model_config = ConfigDict(extra="forbid")
+    audience: Literal["only_me", "organisation"] | DepartmentAudience
 
 
 class MemoryChange(BaseModel):
@@ -207,6 +231,113 @@ async def add_memory(request: Request, db: Db, owner: Owner, body: NewMemory) ->
 
     await _done(db, run())
     return {"id": box[0]}
+
+
+@router.get("/shared")
+async def shared_with_me(db: Db, owner: Owner) -> dict[str, Any]:
+    """Facts colleagues shared with the person, newest first: what each says, who shared it
+    and when (nothing else of the owner's)."""
+    ids = list(await visible_ids(db, owner, "memory"))
+    if not ids:
+        return {"shared": []}
+    rows = await db.execute(
+        select(Memory.text, User.email, func.min(Share.created_at))
+        .join(User, User.id == Memory.owner_id)
+        .join(Share, (Share.kind == "memory") & (Share.thing_id == Memory.id))
+        .where(
+            Memory.id.in_(ids),
+            Memory.owner_id != owner.id,
+            Memory.status == "active",
+            Share.owner_id == Memory.owner_id,
+        )
+        .group_by(Memory.id, Memory.text, User.email)
+        .order_by(func.min(Share.created_at).desc(), Memory.id)
+    )
+    return {
+        "shared": [
+            {"text": text, "shared_by": email, "shared_at": _iso(at)} for text, email, at in rows
+        ]
+    }
+
+
+async def _own_fact(db: Db, owner: User, memory_id: str, *, lock: bool = False) -> Memory:
+    stmt = select(Memory).where(Memory.id == memory_id, Memory.owner_id == owner.id)
+    row = await db.scalar(stmt.with_for_update() if lock else stmt)
+    if row is None:
+        raise HTTPException(404, NOT_FOUND)
+    return row
+
+
+async def _share_view(db: Db, owner: User, row: Memory) -> dict[str, Any]:
+    m = await orgs.membership(db, owner.id)
+    org = await db.get(Organisation, m.org_id)
+    departments = list(
+        await db.scalars(
+            select(Department)
+            .where(Department.org_id == m.org_id, Department.is_default.is_(False))
+            .order_by(Department.name, Department.id)
+        )
+    )
+    rows = await shares.shares_of(db, "memory", row.id, AUDIENCES)
+    names = {org.id: org.name} | {d.id: d.name for d in departments}
+    return {
+        "shareable": store.shareable(row),
+        # Everyone is the organisation itself: it is not listed again as a department.
+        "audiences": [{"kind": "organisation", "id": org.id, "name": org.name}]
+        + [{"kind": "department", "id": d.id, "name": d.name} for d in departments],
+        "shares": [
+            {
+                "id": s.id,
+                "audience_kind": s.audience_kind,
+                "audience_id": s.audience_id,
+                "name": names.get(s.audience_id, ""),
+                "level": s.level,
+            }
+            for s in rows
+        ],
+    }
+
+
+@router.get("/{memory_id}/shares")
+async def get_memory_shares(memory_id: str, db: Db, owner: Owner) -> dict[str, Any]:
+    row = await _own_fact(db, owner, memory_id)
+    try:
+        return await _share_view(db, owner, row)
+    except OrgError as e:
+        raise HTTPException(e.status, e.detail) from None
+
+
+@router.put("/{memory_id}/shares")
+async def set_memory_shares(memory_id: str, db: Db, owner: Owner, body: ShareIn) -> dict[str, Any]:
+    """Share the fact with one audience, replacing any earlier one; `only_me` withdraws it.
+    Locks the fact, so a delete or a change at the same time leaves it consistent."""
+    row = await _own_fact(db, owner, memory_id, lock=True)
+    if body.audience != "only_me" and not store.shareable(row):
+        raise HTTPException(409, NOT_SHAREABLE)
+    try:
+        keep: str | None = None
+        if body.audience == "organisation":
+            org_id = (await orgs.membership(db, owner.id)).org_id
+            keep = (await shares.share(db, owner, "memory", row.id, "organisation", org_id)).id
+        elif isinstance(body.audience, DepartmentAudience):
+            dep = body.audience.department_id
+            keep = (await shares.share(db, owner, "memory", row.id, "department", dep)).id
+        withdrawn = False
+        for s in await shares.shares_of(db, "memory", row.id, AUDIENCES):
+            if s.id != keep:
+                await shares.withdraw(db, owner, s.id)
+                withdrawn = True
+        if keep is not None:
+            store._event(db, owner.id, "shared", actor="owner", memory_id=row.id)
+        elif withdrawn:
+            store._event(db, owner.id, "unshared", actor="owner", memory_id=row.id)
+        await db.flush()
+        out = await _share_view(db, owner, row)
+    except OrgError as e:
+        await db.rollback()
+        raise HTTPException(e.status, e.detail) from None
+    await db.commit()
+    return out
 
 
 @router.get("/export")

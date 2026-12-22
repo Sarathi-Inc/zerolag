@@ -333,10 +333,11 @@ async def _search(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     async with ctx.app.state.sessionmaker() as db:
         if await _state(db, ctx) is None:
             return _refused(store.MEMORY_OFF)
+        reader = await db.get(User, ctx.owner_id)  # loaded by `_state`
         found = await recall.search(
             db,
             ctx.app,
-            owner_id=ctx.owner_id,
+            reader=reader,
             agent_id=ctx.agent_id,
             query=query.strip(),
             limit=limit,
@@ -405,16 +406,18 @@ def memory_tools(ctx: jobs.JobContext) -> list[jobs.JobTool]:
 
 
 async def prompt_additions(ctx: jobs.JobContext) -> str:
-    """The memory rules and the "About this person" block for the job's system prompt, or ""
-    when memory is off or the thread is private, an outside task's or a helper thread (then
-    the tools aren't offered either)."""
+    """The memory rules and the "About this person" block (with the facts colleagues shared
+    with the person, apart) for the job's system prompt, or "" when memory is off or the thread
+    is private, an outside task's or a helper thread (then the tools aren't offered either,
+    and no shared fact is read)."""
     settings = ctx.settings
     async with ctx.app.state.sessionmaker() as db:
         if await _state(db, ctx) is None:
             return ""
+        reader = await db.get(User, ctx.owner_id)  # loaded by `_state`
         block = await recall.about_block(
             db,
-            ctx.owner_id,
+            reader,
             ctx.agent_id,
             ctx.job_id,
             max_chars=settings.memory_block_chars,
