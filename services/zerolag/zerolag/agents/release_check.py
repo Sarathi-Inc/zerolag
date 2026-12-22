@@ -5,8 +5,10 @@ agent's saved tests again on its deployed build, stores the results (on this run
 weekly re-run stores its own, and compares each case with the latest stored run of the same
 version on another runtime: a case that passed there and fails now is a regression. Each case
 is metered like a test run (the owner's gateway and daily cap), so it asks before running
-anything unless `--yes`. It exits 1 on any regression (or an agent it couldn't check) unless
-`--accept`, which records the acceptance in the report and exits 0.
+anything unless `--yes`. A deployed agent it can't check (no version for its build, or a run
+that failed in any way) is listed as unchecked and the report goes on. It exits 1 on any
+regression or unchecked agent unless `--accept`, which records the acceptance in the report
+and exits 0.
 """
 
 import argparse
@@ -51,15 +53,25 @@ class _Agent:
     cases: int
 
 
-async def _agents(app: Any) -> list[_Agent]:
-    """The deployed native agents with saved cases, oldest project first."""
+NO_VERSION = "Its deployed build has no saved version, so its tests can't be run."
+UNEXPECTED = "The test run failed unexpectedly."
+
+
+async def _agents(app: Any) -> tuple[list[_Agent], list[tuple[str, str, str]]]:
+    """The deployed native agents with saved cases, oldest project first; and those that
+    can't be checked (no version for the deployed build): (project id, agent name, why)."""
     out: list[_Agent] = []
+    unchecked: list[tuple[str, str, str]] = []
     async with app.state.sessionmaker() as db:
         rows = (
             await db.execute(
                 select(AgentRuntime, Project, AgentVersion.number)
                 .join(Project, Project.id == AgentRuntime.project_id)
-                .join(AgentVersion, AgentVersion.build_id == AgentRuntime.deployed_build_id)
+                .outerjoin(
+                    AgentVersion,
+                    (AgentVersion.build_id == AgentRuntime.deployed_build_id)
+                    & (AgentVersion.project_id == AgentRuntime.project_id),
+                )
                 .where(AgentRuntime.deployed_status == "running")
                 .order_by(Project.created_at, Project.id)
             )
@@ -67,6 +79,9 @@ async def _agents(app: Any) -> list[_Agent]:
         for rt, project, number in rows:
             if rt.deployed_container != AgentScope(project.id, "deployed").name():
                 continue  # a container (task agent, or not yet moved inside)
+            if number is None or not rt.deployed_build_id:
+                unchecked.append((project.id, project.title, NO_VERSION))
+                continue
             n = await db.scalar(
                 select(func.count())
                 .select_from(SavedCase)
@@ -79,7 +94,7 @@ async def _agents(app: Any) -> list[_Agent]:
                     )
                 )
         await db.commit()
-    return out
+    return out, unchecked
 
 
 async def _before(app: Any, agent: _Agent) -> dict[str, bool]:
@@ -124,24 +139,47 @@ def _verdict(passed: bool, before: bool | None) -> str:
     return f"{now} (was {was})"
 
 
-async def _surveyed(app: Any) -> tuple[list[_Agent], int]:
-    agents = await _agents(app)
-    return agents, sum(a.cases for a in agents)
+@dataclass(frozen=True)
+class _Survey:
+    agents: list[_Agent]
+    cases: int
+    unchecked: list[tuple[str, str, str]]  # (project id, agent name, why)
 
 
-async def check(
-    app: Any, *, accept: bool = False, agents: list[_Agent] | None = None
-) -> ReleaseReport:
-    """Run and compare every deployed native agent's saved tests (see the module). With
-    `accept`, the regressions found are recorded as accepted in the report's lines."""
-    if agents is None:
-        agents, _ = await _surveyed(app)
-    report = ReleaseReport(agents=len(agents), cases=sum(a.cases for a in agents), regressions=[])
-    for agent in agents:
-        before = await _before(app, agent)
+async def _surveyed(app: Any) -> _Survey:
+    agents, unchecked = await _agents(app)
+    return _Survey(agents, sum(a.cases for a in agents), unchecked)
+
+
+async def _check_one(app: Any, agent: _Agent, report: ReleaseReport) -> None:
+    before = await _before(app, agent)
+    results = await runs.run_saved(app, agent.project_id, agent.owner_id, agent.build_id)
+    await runs.store_run(app, agent.project_id, agent.owner_id, agent.version_number, results)
+    for r in results:
+        case_id = str(r.get("caseId"))
+        passed = bool(r.get("passed"))
+        was = before.get(case_id)
+        report.lines.append(f"  case {case_id}: {_verdict(passed, was)}")
+        if was and not passed:
+            report.regressions.append((agent.project_id, case_id, agent.name))
+
+
+async def check(app: Any, *, accept: bool = False, survey: _Survey | None = None) -> ReleaseReport:
+    """Run and compare every deployed native agent's saved tests (see the module). An agent
+    that can't be checked (no version, or its run failed in any way) is listed as unchecked
+    and the report goes on. With `accept`, the regressions and unchecked agents found are
+    recorded as accepted in the report's lines."""
+    if survey is None:
+        survey = await _surveyed(app)
+    report = ReleaseReport(agents=len(survey.agents), cases=survey.cases, regressions=[])
+    for project_id, name, why in survey.unchecked:
+        report.unchecked.append((project_id, why))
+        report.lines.append(f"{name} ({project_id}): unchecked: {why}")
+    for agent in survey.agents:
         report.lines.append(f"{agent.name} ({agent.project_id}), v{agent.version_number}:")
+        mark = len(report.lines)
         try:
-            results = await runs.run_saved(app, agent.project_id, agent.owner_id, agent.build_id)
+            await _check_one(app, agent, report)
         except (
             CapReached,
             StartFailed,
@@ -149,18 +187,9 @@ async def check(
             ConnectionsError,
             TimeoutError,
         ) as e:
-            sentence = str(e) or "The test run couldn't finish."
-            report.unchecked.append((agent.project_id, sentence))
-            report.lines.append(f"  couldn't run its saved tests: {sentence}")
-            continue
-        await runs.store_run(app, agent.project_id, agent.owner_id, agent.version_number, results)
-        for r in results:
-            case_id = str(r.get("caseId"))
-            passed = bool(r.get("passed"))
-            was = before.get(case_id)
-            report.lines.append(f"  case {case_id}: {_verdict(passed, was)}")
-            if was and not passed:
-                report.regressions.append((agent.project_id, case_id, agent.name))
+            _unchecked(report, agent, mark, str(e) or runs.FAILED, e)
+        except Exception as e:  # noqa: BLE001 - one agent never stops the report
+            _unchecked(report, agent, mark, UNEXPECTED, e)
     if report.regressions:
         report.lines.append(
             f"{len(report.regressions)} regression(s) on runtime {RUNTIME_VERSION}."
@@ -171,7 +200,28 @@ async def check(
             )
     else:
         report.lines.append(f"No regressions on runtime {RUNTIME_VERSION}.")
+    if report.unchecked:
+        report.lines.append(
+            f"{len(report.unchecked)} agent(s) couldn't be checked on runtime {RUNTIME_VERSION}."
+        )
+        if accept:
+            report.lines.append(
+                "Accepted: the agents above that couldn't be checked were accepted for runtime "
+                f"{RUNTIME_VERSION}."
+            )
     return report
+
+
+def _unchecked(
+    report: ReleaseReport, agent: _Agent, mark: int, sentence: str, error: BaseException
+) -> None:
+    """List `agent` as unchecked (its case lines so far dropped; its regressions too: they
+    weren't stored). Only the error's type is logged: its text may carry addresses or keys."""
+    log.warning("the release check couldn't check %s: %s", agent.project_id, type(error).__name__)
+    del report.lines[mark:]
+    report.regressions[:] = [r for r in report.regressions if r[0] != agent.project_id]
+    report.unchecked.append((agent.project_id, sentence))
+    report.lines.append(f"  couldn't run its saved tests: {sentence}")
 
 
 async def run(
@@ -182,26 +232,26 @@ async def run(
     ask: Callable[[str], str] = input,
     out: Callable[..., None] = print,
 ) -> int:
-    """The command: say what it will spend, ask (unless `yes`), check, report; the exit code."""
-    agents, cases = await _surveyed(app)
+    """The command: say what it will spend, ask (unless `yes`), check, report; the exit code
+    (1 on a regression or an agent that couldn't be checked, unless `accept`)."""
+    survey = await _surveyed(app)
+    agents, cases = survey.agents, survey.cases
     out(
         f"Release check for runtime {RUNTIME_VERSION}: {len(agents)} agent"
         f"{'' if len(agents) == 1 else 's'} deployed inside Zerolag with {cases} saved test "
         f"case{'' if cases == 1 else 's'}. Each case is metered like a test run, on its "
         "owner's account and daily limit."
     )
-    if not agents:
+    if not agents and not survey.unchecked:
         out("Nothing to check.")
         return 0
-    if not yes and ask("Run them? [y/N] ").strip().lower() not in ("y", "yes"):
+    if agents and not yes and ask("Run them? [y/N] ").strip().lower() not in ("y", "yes"):
         out("Stopped: nothing was run.")
         return 1
-    report = await check(app, accept=accept, agents=agents)
+    report = await check(app, accept=accept, survey=survey)
     for line in report.lines:
         out(line)
-    if report.unchecked:
-        return 1
-    if report.regressions and not accept:
+    if (report.unchecked or report.regressions) and not accept:
         return 1
     return 0
 

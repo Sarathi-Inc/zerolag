@@ -25,7 +25,7 @@ def _key(app):
     )
 
 
-async def _deployed(app, upstream_mock) -> tuple[str, str, list[str]]:
+async def _deployed(app, upstream_mock, slug: str = "refund") -> tuple[str, str, list[str]]:
     """A chat agent deployed inside Zerolag at v1, with two saved cases: (project, owner,
     case ids)."""
     c, pid = await _setup(app, upstream_mock, Judge())
@@ -39,7 +39,7 @@ async def _deployed(app, upstream_mock) -> tuple[str, str, list[str]]:
         if rt is None:
             rt = AgentRuntime(project_id=pid, owner_id=project.owner_id)
             s.add(rt)
-        rt.slug = "refund"
+        rt.slug = slug
         rt.deployed_build_id = v1.build_id
         rt.deployed_container = AgentScope(pid, "deployed").name()
         rt.deployed_status = "running"
@@ -183,3 +183,65 @@ def test_release_check_arguments():
     assert args.yes and args.accept
     args = release_check.parse_args([])
     assert not args.yes and not args.accept
+
+
+async def _without_version(app, upstream_mock) -> str:
+    """Another deployed native agent whose deployed build has no version."""
+    from zerolag.generate.models import Build
+
+    pid, owner, _ids = await _deployed(app, upstream_mock, "unversioned")
+    async with app.state.sessionmaker() as s:
+        b = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
+        s.add(b)
+        await s.flush()
+        await s.execute(
+            update(AgentRuntime)
+            .where(AgentRuntime.project_id == pid)
+            .values(deployed_build_id=b.id)
+        )
+        await s.commit()
+    return pid
+
+
+async def test_an_agent_without_a_version_is_listed_unchecked(app, upstream_mock, monkeypatch):
+    pid = await _without_version(app, upstream_mock)
+    fake = FakeRuns({})
+    monkeypatch.setattr(release_check.runs, "run_saved", fake)
+    report = await release_check.check(app)
+    assert [p for p, _why in report.unchecked] == [pid]
+    assert any(pid in line and "unchecked" in line for line in report.lines)
+    assert fake.calls == []
+    lines, out = _out()
+    assert await release_check.run(app, yes=True, accept=False, out=out) == 1
+    assert any(pid in line for line in lines)
+    lines, out = _out()
+    assert await release_check.run(app, yes=True, accept=True, out=out) == 0
+    assert "accepted" in "\n".join(lines).lower()
+
+
+async def test_one_agent_failing_unexpectedly_never_stops_the_report(
+    app, upstream_mock, monkeypatch, caplog
+):
+    """Any error while checking one agent: it is listed unchecked (logged without the
+    error's text), the others are still checked, and the check exits 1 unless --accept."""
+    first, _owner1, _ids = await _deployed(app, upstream_mock)
+    second, owner2, (c, d) = await _deployed(app, upstream_mock, "second")
+    secret = "https://internal.example/zlp_supersecret"
+    good = FakeRuns({c: True, d: True})
+
+    async def flaky(app_, project_id, owner_id, build_id, *args, **kw):
+        if project_id == first:
+            raise RuntimeError(secret)
+        return await good(app_, project_id, owner_id, build_id)
+
+    monkeypatch.setattr(release_check.runs, "run_saved", flaky)
+    lines, out = _out()
+    with caplog.at_level("WARNING"):
+        code = await release_check.run(app, yes=True, accept=False, out=out)
+    assert code == 1
+    text = "\n".join(lines)
+    assert first in text and "failed unexpectedly" in text and secret not in text
+    assert good.calls == [(second, owner2, good.calls[0][2])]  # the other agent still ran
+    assert secret not in caplog.text and first in caplog.text
+    lines, out = _out()
+    assert await release_check.run(app, yes=True, accept=True, out=out) == 0
