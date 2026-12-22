@@ -99,13 +99,13 @@ class OrgInvite(Base):
 
 
 class Share(Base):
-    """An owner's thing shared with an organisation (Everyone), one of its departments, or one
+    """An owner's thing (an agent, a skill, or a personal collection: kind `wiki`) shared with an organisation (Everyone), one of its departments, or one
     colleague (`person`: a co-editor, always at edit level). Reaches only people in the
     owner's own organisation: see `orgs.access`."""
 
     __tablename__ = "shares"
     __table_args__ = (
-        CheckConstraint("kind IN ('agent','skill')", name="ck_shares_kind"),
+        CheckConstraint("kind IN ('agent','skill','wiki')", name="ck_shares_kind"),
         CheckConstraint(
             "audience_kind IN ('organisation','department','person')",
             name="ck_shares_audience_kind",
