@@ -323,18 +323,13 @@ async def hand_over(
                 moved.append(p)
     if set(moved) & deploying:
         raise OrgError(409, DEPLOYING)
-    if (busy := await _busy(db, moved)) is not None:
-        raise OrgError(409, being_changed(busy))
-    locked = (
-        await db.scalars(
-            select(Project)
-            .where(Project.id.in_(moved))
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    ).all()
+    locked = await _lock_projects(db, moved)
     if len(locked) != len(moved) or any(p.owner_id != giver_id for p in locked):
         raise OrgError(404, NOT_FOUND)  # changed since it was listed
+    # Under the row lock a builder turn, an improver run or a team build takes to start: each
+    # read here sees every start committed before the lock, and later ones wait for this.
+    if (busy := await _busy(db, moved)) is not None:
+        raise OrgError(409, being_changed(busy))
     giver = await db.get(User, giver_id)
     assert giver is not None  # they own the things above
 
@@ -350,9 +345,22 @@ async def hand_over(
     return Result(receiver.email, moved, skills)
 
 
+async def _lock_projects(db: AsyncSession, ids: list[str]) -> list[Project]:
+    """The projects, row-locked in id order (as two handovers can't deadlock)."""
+    rows = await db.scalars(
+        select(Project)
+        .where(Project.id.in_(ids))
+        .order_by(Project.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(rows.all())
+
+
 async def _busy(db: AsyncSession, ids: list[str]) -> str | None:
     """The title of a project with work in flight that writes its rows as the owner it
-    started under: a build, a builder turn, an improver run or a team build. None if none."""
+    started under: a build, a builder turn, an improver run or a team build. None if none.
+    Called under the projects' row lock; the in-process build check is best-effort."""
     from zerolag.generate.build import build_running
 
     busy = {p for p in ids if build_running(p)}

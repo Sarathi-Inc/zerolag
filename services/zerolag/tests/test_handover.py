@@ -746,3 +746,74 @@ async def test_a_share_made_during_the_handover_follows_the_receiver(app, monkey
         assert to_anita is None
         owners = set(await db.scalars(select(Share.owner_id).where(Share.thing_id == pid)))
         assert owners == {anita}
+
+
+async def test_work_started_just_before_the_lock_is_refused(app, monkeypatch):
+    """The in-flight check runs under the projects' row lock (the one a turn, an improver run
+    or a team build takes to start): a turn committed just before the lock is seen."""
+    ids = await _org(app)
+    pid = await _employee(app, ids["rahul"], "Helper")
+    await _share(app, ids["rahul"], "agent", pid)
+    real = handover._lock_projects
+
+    async def turn_starts_first(db, project_ids):
+        async with app.state.sessionmaker() as other:
+            other.add(BuilderTurn(project_id=pid, owner_id=ids["rahul"], input_json="{}"))
+            await other.commit()
+        return await real(db, project_ids)
+
+    monkeypatch.setattr(handover, "_lock_projects", turn_starts_first)
+    with pytest.raises(OrgError) as e:
+        await _hand_over(app, ids["priya"], ids["rahul"], ids["anita"], [pid])
+    assert (e.value.status, e.value.detail) == (409, handover.being_changed("Helper"))
+    async with app.state.sessionmaker() as db:
+        assert (await db.get(Project, pid)).owner_id == ids["rahul"]
+
+
+async def test_handover_refused_while_a_team_build_runs(app):
+    ids = await _org(app)
+    lead = await _employee(app, ids["rahul"], "Lead")
+    await _share(app, ids["rahul"], "agent", lead)
+    async with app.state.sessionmaker() as db:
+        db.add(TeamBuild(lead_project_id=lead, owner_id=ids["rahul"], prd_version=1))
+        await db.commit()  # status defaults to building
+    with pytest.raises(OrgError) as e:
+        await _hand_over(app, ids["priya"], ids["rahul"], ids["anita"], [lead])
+    assert (e.value.status, e.value.detail) == (409, handover.being_changed("Lead"))
+
+
+async def test_a_failed_share_catch_up_still_answers_and_cleans_up(app, monkeypatch, caplog):
+    """The handover is committed: a failing catch-up is logged, the answer is still a success,
+    and the after-steps (previews, relabel) still run."""
+    from zerolag.orgs import routes as org_routes
+
+    priya, priya_id = await _signup(app, "priya@x.io")
+    rahul = await _person(app, "rahul@x.io")
+    anita = await _person(app, "anita@x.io")
+    for uid in (rahul, anita):
+        await _join(app, priya_id, uid)
+    pid = await _employee(app, rahul, "Helper")
+    await _share(app, rahul, "agent", pid)
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("db went away")
+
+    ran: list[tuple[str, list[str]]] = []
+
+    async def after(_app, giver_id, project_ids):
+        ran.append((giver_id, project_ids))
+
+    monkeypatch.setattr(handover, "catch_up_shares", broken)
+    monkeypatch.setattr(org_routes, "_after_handover", after)
+    try:
+        with caplog.at_level("ERROR", logger="zerolag.orgs.routes"):
+            r = await priya.post(
+                f"/api/organisation/members/{rahul}/handover",
+                json={"to_user_id": anita, "project_ids": [pid], "skill_ids": []},
+            )
+    finally:
+        await priya.aclose()
+    assert r.status_code == 200, r.text
+    assert r.json()["message"] == "Handed over to anita@x.io."
+    assert ran == [(rahul, [pid])]
+    assert any("catch up" in rec.getMessage() for rec in caplog.records)

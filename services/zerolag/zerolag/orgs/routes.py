@@ -382,9 +382,12 @@ async def hand_over(user_id: str, body: HandoverIn, request: Request, db: Db, us
         "skill_ids": done.skill_ids,
     }
     await db.commit()
-    await handover.catch_up_shares(
-        app.state.sessionmaker, user_id, body.to_user_id, done.project_ids, done.skill_ids
-    )
+    try:
+        await handover.catch_up_shares(
+            app.state.sessionmaker, user_id, body.to_user_id, done.project_ids, done.skill_ids
+        )
+    except Exception:  # the handover is committed: answer it, and still clean up after it
+        log.exception("could not catch up late shares after a handover from %s", user_id)
     await _after_handover(app, user_id, done.project_ids)
     return out
 
