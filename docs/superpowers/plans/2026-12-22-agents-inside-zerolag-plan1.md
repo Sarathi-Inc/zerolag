@@ -43,10 +43,10 @@
 
 **Interfaces:**
 - Produces (`zerolag/agents/models.py`), every table with scope columns `project_id` (FK `projects.id` ON DELETE CASCADE, indexed), `env` (CHECK in `deployed|preview|check`), `session` (str, `""` for deployed):
-  - `AgentRun` `agent_runs`: `seq` BigInteger PK autoincrement; `id` str; `created_at`; `status` (`succeeded|failed`); `input_json` Text; `output` Text|None; `model` str|None; `input_tokens`, `output_tokens`, `latency_ms` int|None; `error` Text|None; `conversation_id` str|None; `user_id` str|None; `tool_calls_json` Text|None; `build_id` str|None; `runtime_version` str. Unique `(project_id, env, session, id)`; index `(project_id, env, session, user_id)`.
-  - `AgentConversation` `agent_conversations`: PK `(project_id, env, session, id)`; `created_at`; `user_id`.
-  - `AgentMemory` `agent_memories`: PK `(project_id, env, session, id)`; `user_id`, `text` (≤200), `status` (`active|closed`), `created_at`, `updated_at`, `closed_at`, `replaces_id` — the skeleton's `memories` columns (`templates/chat/skeleton/app/memory.py:89`).
-  - `AgentFeedback` `agent_feedback`: PK `(project_id, env, session, id)`; the skeleton's `feedback` columns (`templates/chat/skeleton/app/feedback.py:65`), unique `(project_id, env, session, run_id, user_key)`.
+  - `NativeRun` `native_runs`: `seq` BigInteger PK autoincrement; `id` str; `created_at`; `status` (`succeeded|failed`); `input_json` Text; `output` Text|None; `model` str|None; `input_tokens`, `output_tokens`, `latency_ms` int|None; `error` Text|None; `conversation_id` str|None; `user_id` str|None; `tool_calls_json` Text|None; `build_id` str|None; `runtime_version` str. Unique `(project_id, env, session, id)`; index `(project_id, env, session, user_id)`.
+  - `NativeConversation` `native_conversations`: PK `(project_id, env, session, id)`; `created_at`; `user_id`.
+  - `NativeMemory` `native_memories`: PK `(project_id, env, session, id)`; `user_id`, `text` (≤200), `status` (`active|closed`), `created_at`, `updated_at`, `closed_at`, `replaces_id` — the skeleton's `memories` columns (`templates/chat/skeleton/app/memory.py:89`).
+  - `NativeFeedback` `native_feedback`: PK `(project_id, env, session, id)`; the skeleton's `feedback` columns (`templates/chat/skeleton/app/feedback.py:65`), unique `(project_id, env, session, run_id, user_key)`.
   - `ENVS = ("deployed", "preview", "check")`.
 - `AgentRuntime.agent_token_sealed: Mapped[str | None]` (Text, default None).
 - `CaseRun.runtime_version: Mapped[str | None]` (String, default None).
@@ -111,7 +111,7 @@
 - `tests/agents/fakes.py`: move `FakeModel`, `FakeGateway`, `tool_use`, `wants`, `a2a_message` from `templates/conftest.py` (copy now; the template copies go in plan 3).
 - `tests/agents/conftest.py`: fixture `make_native_agent(template, replies=None, prd=None, tools=None, gateway=None, skills=None, memory=None)` → async context yielding an object with `client` (httpx2 over `ASGITransport(app)`, base `http://agent.test`), `model`, `gateway`, `scope` — same shape as `templates/conftest.py:make_agent`'s `Agent` so ported tests change only their fixture name. It renders the package with `generate.templates.render`, builds `AgentConfig.from_files`, a fresh `check` scope, and `create_agent_app` with `MockTransport(fake.handler)` clients.
 
-- [ ] **Step 1: Port the tests**: copy `templates/chat/tests/{test_rest,test_tools_loop,test_skills,test_hardening,test_users}.py` and their io counterparts into `tests/agents/`, switch them to `make_native_agent`, drop assertions about files on disk, `.env.example`, README and standalone mode. Add `test_runs_are_in_postgres` (a run is a row in `agent_runs` with the scope, build id and `agents-1`).
+- [ ] **Step 1: Port the tests**: copy `templates/chat/tests/{test_rest,test_tools_loop,test_skills,test_hardening,test_users}.py` and their io counterparts into `tests/agents/`, switch them to `make_native_agent`, drop assertions about files on disk, `.env.example`, README and standalone mode. Add `test_runs_are_in_postgres` (a run is a row in `native_runs` with the scope, build id and `agents-1`).
 - [ ] **Step 2: Run** `uv run pytest tests/agents -v` — FAIL (no app).
 - [ ] **Step 3: Implement** the modules above.
 - [ ] **Step 4: Run** `uv run pytest tests/agents -v` — PASS.
@@ -125,7 +125,7 @@
 - Test: ported `tests/agents/test_memory.py`, `test_feedback.py`, `test_mcp_a2a.py`
 
 **Interfaces:**
-- Ported from the chat/io skeleton with the same routes, limits and rules: per-user memory (`/v1/users/{uid}/memory` GET/POST/DELETE, 409 when memory is off, 40 facts in the prompt, `remember`/`forget` tools, dedupe, per-user lock, 24 h sweep, 90-day keep of closed facts); memory checks import Zerolag's own module (the one `templates/chat/skeleton/app/memory_checks.py`'s header says it copies), not a copy; feedback (`/v1/runs/{id}/feedback`, `/v1/feedback`, `PUT /v1/feedback/{id}/status`, nine statuses) on `agent_feedback`; MCP at `/mcp` (stateless, JSON; chat `send_message`, io `run`); A2A card (public, `PUBLIC_URL` = `public_url` argument) and JSON-RPC `/a2a` (v1.0 and v0.3), contextId → conversation.
+- Ported from the chat/io skeleton with the same routes, limits and rules: per-user memory (`/v1/users/{uid}/memory` GET/POST/DELETE, 409 when memory is off, 40 facts in the prompt, `remember`/`forget` tools, dedupe, per-user lock, 24 h sweep, 90-day keep of closed facts); memory checks import Zerolag's own module (the one `templates/chat/skeleton/app/memory_checks.py`'s header says it copies), not a copy; feedback (`/v1/runs/{id}/feedback`, `/v1/feedback`, `PUT /v1/feedback/{id}/status`, nine statuses) on `native_feedback`; MCP at `/mcp` (stateless, JSON; chat `send_message`, io `run`); A2A card (public, `PUBLIC_URL` = `public_url` argument) and JSON-RPC `/a2a` (v1.0 and v0.3), contextId → conversation.
 - Fix while porting: memory's free tools are the registry names `("calculator", "datetime_now")`, not `("clock", "calc")`.
 
 - [ ] **Step 1: Port the tests** (`templates/chat/tests/test_memory.py`, `test_feedback.py`, `test_mcp_a2a.py` and io's) to `make_native_agent`; add `test_remember_allowed_after_calculator` (a `calculator` call then `remember` saves the fact) and `test_remember_refused_after_web_search` (unchanged guard).

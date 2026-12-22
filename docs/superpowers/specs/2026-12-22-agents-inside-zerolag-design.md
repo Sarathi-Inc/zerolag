@@ -115,9 +115,9 @@ token no longer has to exist in plaintext anywhere outside Zerolag.
 
 New tables, each with `project_id` (the agent) and an `env` column (`deployed` | `preview`):
 
-- `agent_runs` (today's `runs`, plus `project_id`, `build_id`, `env`); `agent_conversations`.
-- `agent_memories` (per end user; today's `memories`) — the end user is `(project_id, user_id)`.
-- Feedback: `agent_feedback` (today's per-agent `feedback` table) keeps the public feedback API
+- `native_runs` (today's `runs`, plus `project_id`, `build_id`, `env`); `native_conversations`.
+- `native_memories` (per end user; today's `memories`) — the end user is `(project_id, user_id)`.
+- Feedback: `native_feedback` (today's per-agent `feedback` table) keeps the public feedback API
   exact; the existing sync copies it into `FeedbackItem` in-process. Writing straight into
   `FeedbackItem` and dropping the sync is plan 3's clean-up (see goal 6).
 - Task agents: `agent_tasks`, `agent_task_events`, `agent_task_items`, `agent_task_turns`,
