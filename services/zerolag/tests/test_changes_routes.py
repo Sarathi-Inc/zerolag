@@ -62,6 +62,7 @@ async def test_list_shape_and_order(app):
         "versionNumber",
         "createdAt",
         "actor",
+        "actorEmail",
         "reason",
     }
     assert (body["changes"][0]["actor"], body["changes"][0]["reason"]) == ("owner", None)

@@ -41,15 +41,17 @@ async def add_as_test(
     draft: dict[str, Any],
     pool: str | None = None,
     actor: str = "owner",
+    actor_id: str | None = None,
 ) -> Any:
     """Make `draft` (the item's checked case) a saved case of the agent, linked to the item
     (`case_added`); returns the case. `actor` is who added it ("collaborator" for one of the
-    agent's collaborators). Raises `CaseRefused` or `ConnectionsError`. The caller commits."""
+    agent's collaborators, "editor" for a co-editor). Raises `CaseRefused` or
+    `ConnectionsError`. The caller commits."""
     # A collaborator's (or a personal token's) accepted case is theirs (`autonomy.decide`
-    # asks about it).
+    # asks about it); a co-editor's is trusted like the owner's.
     source = actor if actor in ("collaborator", "token") else "feedback"
     row = await versions_store.add_saved_case(
-        db, settings, project, project.owner_id, source, draft, ADDED_SUMMARY, pool, actor
+        db, settings, project, project.owner_id, source, draft, ADDED_SUMMARY, pool, actor, actor_id
     )
     item.case_id = row.id
     set_status(item, "case_added")
@@ -80,6 +82,13 @@ def content_of(item: FeedbackItem, settings: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def private_run(item: FeedbackItem) -> bool:
+    """The rated run is someone's own, kept from everyone else: a "user" item, or a co-editor's
+    rating of their own AI employee run (`rater_ciphertext`). Its content is only the comment
+    and the step: nothing to replay, no case drafted or made from it."""
+    return item.source == "user" or item.rater_ciphertext is not None
+
+
 def draft_of(item: FeedbackItem, settings: Any) -> dict[str, Any] | None:
     if item.draft_ciphertext is None:
         return None
@@ -106,15 +115,31 @@ def status_text(item: FeedbackItem) -> str:
     return STATUS_TEXT[item.status]
 
 
-# Shown with a "user" item in the owner's inbox.
+# Shown with a "user" item in the owner's inbox; `USER_NOTE_SHARED` to anyone else working on it.
 USER_NOTE = "From someone using your shared AI employee. Their messages and app data stay private."
+USER_NOTE_SHARED = (
+    "From someone using this shared AI employee. Their messages and app data stay private."
+)
 
 
-def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+def item_json(
+    item: FeedbackItem,
+    settings: Any,
+    whole: bool = True,
+    owner: bool = True,
+    viewer_id: str | None = None,
+) -> dict[str, Any]:
     """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one.
     A "user" item (someone using a shared AI employee) has no conversation: it carries the
-    note and the step that went wrong instead, and never says who rated it."""
+    note and the step that went wrong instead, and never says who rated it. Not `whole` (a
+    co-editor's view of a run they didn't rate, `whole_for`): only the correction and the
+    step, never the run's input, answer, conversation, draft case, case, label reason or id.
+    `owner`: shown to the agent's owner (a "user" item's note says "your"). `viewer_id`: who
+    reads it: the co-editor who rated their own AI employee run reads the run whole."""
     content = content_of(item, settings)
+    if item.rater_ciphertext is not None and viewer_id is not None and viewer_id == item.rater_id:
+        rater = open_sealed(item.rater_ciphertext, settings)
+        content = rater if isinstance(rater, dict) else content
     out = {
         "id": item.id,
         "source": item.source,
@@ -137,8 +162,31 @@ def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
         "updatedAt": _iso(item.updated_at),
     }
     if item.source == "user":  # the run is theirs: never named to the owner
-        out |= {"runId": None, "note": USER_NOTE, "step": content.get("step")}
+        note = USER_NOTE if owner else USER_NOTE_SHARED
+        out |= {"runId": None, "note": note, "step": content.get("step")}
+    if not whole:
+        out |= {
+            "runId": None,
+            "input": None,
+            "output": None,
+            "history": [],
+            "hasUser": False,
+            "draft": None,
+            "caseId": None,
+            "labelReason": None,
+            "step": content.get("step"),
+        }
     return out
+
+
+def whole_for(item: FeedbackItem, role: str, person_id: str) -> bool:
+    """Whether someone working on the agent sees the item whole: the owner (and an outside
+    collaborator, as before co-editors) always; a co-editor only an item they rated. A
+    co-editor's own AI employee run is whole only for them (the owner reads its comment and
+    step)."""
+    if item.rater_ciphertext is not None:
+        return item.rater_id == person_id
+    return role != "editor" or item.rater_id == person_id
 
 
 def raters_item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
@@ -191,7 +239,8 @@ async def owner_item(
     rater_id: str | None = None,
 ) -> FeedbackItem | None:
     """The run's rating from Zerolag by `source` ("owner", "collaborator" for the agent's
-    collaborators, or "user" with `rater_id` for someone using a shared AI employee)."""
+    collaborators, or "editor" or "user" with `rater_id` for a co-editor or someone using a
+    shared AI employee)."""
     return await db.scalar(
         select(FeedbackItem)
         .where(

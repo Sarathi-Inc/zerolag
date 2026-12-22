@@ -44,9 +44,12 @@ export interface ChangeLine {
   summary: string;
   versionNumber: number | null;
   createdAt: string;
-  /** "agent" when the agent made it by itself (a rollback); "collaborator" when someone the
-   *  owner shared it with did; "token" when the owner's AI tool did, with a personal token */
-  actor?: "owner" | "agent" | "collaborator" | "token";
+  /** "agent" when the agent made it by itself (a rollback); "editor" when a co-editor did;
+   *  "collaborator" when someone from outside the organisation the owner shared it with did;
+   *  "token" when the owner's AI tool did, with a personal token */
+  actor?: "owner" | "agent" | "editor" | "collaborator" | "token";
+  /** a co-editor's email (null for the owner, a token, the agent, and to an outside collaborator) */
+  actorEmail?: string | null;
   /** why the agent made it, as a sentence */
   reason?: string | null;
 }

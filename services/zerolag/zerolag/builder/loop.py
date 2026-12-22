@@ -39,7 +39,7 @@ from zerolag.builder.tools import (
 )
 from zerolag.models_catalog.routing import resolve_model_name
 from zerolag.outside import tokens
-from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
+from zerolag.proxy.limits import COEDITOR_LIMIT_MESSAGE, OWNER_LIMIT_MESSAGE, limit_message
 from zerolag.teams import MAX_NEW_MEMBERS
 from zerolag.teams.drafts import drafts_of
 
@@ -85,6 +85,10 @@ class WrongStateError(TurnError):
     message = "This plan is approved. Start a new agent to make changes."
 
 
+class NotSharedError(TurnError):
+    message = "That agent wasn't found."  # as `/v1` says it: shared no more, or never
+
+
 # One lock per project in this process. A second turn while one runs is refused, not queued.
 _locks: dict[str, asyncio.Lock] = {}
 
@@ -106,6 +110,7 @@ async def run_turn(
     actor_user_id: str | None = None,
     via: str | None = None,
     personal_token_id: str | None = None,
+    payer_id: str | None = None,
 ) -> Project:
     """`on_message` makes further changes to the project that are committed together with
     the person's message (before the builder is called). `collaborator`: the person is a
@@ -116,7 +121,14 @@ async def run_turn(
     where the message came from (a personal token's turn), kept on the person's message for
     the Studio to show; the model never sees it. `personal_token_id`: the token whose turn
     this is (its spend counts on that token; with a limited reach, the turn sees and puts in a
-    team only the agents it reaches, and the members it drafts join that reach)."""
+    team only the agents it reaches, and the members it drafts join that reach; on an agent
+    shared with the token's person, the turn is theirs as a co-editor's). `payer_id`: a
+    co-editor's turn (with `collaborator`): it is spent on their own account and caps, in their
+    time zone, and puts in a team only agents they can edit themselves."""
+    if personal_token_id is not None:
+        shared = await _shared_token_person(db, project, personal_token_id)
+        if shared is not None:  # the token's person co-edits the agent: a co-editor's turn
+            collaborator, payer_id, author_email = True, shared.id, shared.email
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -154,6 +166,7 @@ async def run_turn(
                     actor_user_id,
                     personal_token_id,
                     drafted,
+                    payer_id,
                 )
                 await db.commit()
             except Exception:
@@ -170,6 +183,24 @@ async def run_turn(
     finally:
         if not lock.locked() and _locks.get(project.id) is lock:
             del _locks[project.id]
+
+
+async def _shared_token_person(db: AsyncSession, project: Project, token_id: str) -> User | None:
+    """The person whose personal token's turn this is, when the agent isn't theirs but shared
+    with them (None for their own agent). Their turn is a co-editor's: restricted as one, and
+    on their own account. Refuses (`NotSharedError`) when they can't edit it now."""
+    from zerolag.orgs.access import share_level  # lazy: orgs imports more of the app
+    from zerolag.outside.models import PersonalToken
+
+    token = await db.get(PersonalToken, token_id)
+    if token is None or token.owner_id == project.owner_id:
+        return None
+    person = await db.get(User, token.owner_id)
+    if person is None or await share_level(db, person, "agent", project.owner_id, project.id) != (
+        "edit"
+    ):
+        raise NotSharedError()
+    return person
 
 
 async def _drafts_join_reach(
@@ -237,6 +268,36 @@ def _hide_names(text: str, pattern: re.Pattern[str] | None) -> str:
     return pattern.sub(NOT_SHARED, text) if pattern else text
 
 
+def names_pattern(hidden: Sequence[str]) -> re.Pattern[str] | None:
+    """A pattern matching any of `hidden` as a whole word, case-insensitively (longest
+    first), or None when there is none."""
+    names = sorted({h for h in hidden if h.strip()}, key=len, reverse=True)
+    if not names:
+        return None
+    return re.compile(
+        r"(?<!\w)(?:" + "|".join(re.escape(n.strip()) for n in names) + r")(?!\w)",
+        re.IGNORECASE,
+    )
+
+
+# Keys of a chat message that are never prose (left as they are by `hide_names_in`).
+_NOT_PROSE = frozenset({"id", "role", "author", "kind"})
+
+
+def hide_names_in(value: Any, pattern: re.Pattern[str] | None) -> Any:
+    """A copy of a chat message (or any JSON value) with `pattern`'s names reading
+    NOT_SHARED in every string, except its id, role, author and kind."""
+    if pattern is None:
+        return value
+    if isinstance(value, str):
+        return _hide_names(value, pattern)
+    if isinstance(value, list):
+        return [hide_names_in(v, pattern) for v in value]
+    if isinstance(value, dict):
+        return {k: v if k in _NOT_PROSE else hide_names_in(v, pattern) for k, v in value.items()}
+    return value
+
+
 def _without_owner_lists(
     transcript: list[dict[str, Any]],
     upto: int,
@@ -248,15 +309,7 @@ def _without_owner_lists(
     LISTED_FOR_OWNER, and `hidden` (the owner's knowledge and
     app names the plan doesn't use) read NOT_SHARED in earlier assistant text.
     The stored transcript is unchanged."""
-    names = sorted({h for h in hidden if h.strip()}, key=len, reverse=True)
-    pattern = (
-        re.compile(
-            r"(?<!\w)(?:" + "|".join(re.escape(n.strip()) for n in names) + r")(?!\w)",
-            re.IGNORECASE,
-        )
-        if names
-        else None
-    )
+    pattern = names_pattern(hidden)
     ids = {
         b.get("id")
         for m in transcript[:upto]
@@ -342,6 +395,7 @@ async def _run(
     actor_user_id: str | None = None,
     personal_token_id: str | None = None,
     drafted_keys: list[str] | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """Unexpected exceptions propagate to `run_turn`, which handles them. The keys of the
     members drafted in this turn go into `drafted_keys`."""
@@ -355,23 +409,28 @@ async def _run(
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     owner = await db.get(User, project.owner_id)
+    # A co-editor's turn: their account pays, their time zone, their reach for a team.
+    editor = await db.get(User, payer_id) if payer_id is not None else None
+    person = editor or owner
     built_template = None
     if await is_built_agent(db, project):
         approved = await latest_approved(db, project.id)
         built_template = approved.data["template"] if approved else None
     system = system_prompt(
-        caps, timezone=(owner.timezone if owner else None) or "UTC", built_template=built_template
+        caps, timezone=(person.timezone if person else None) or "UTC", built_template=built_template
     )
     model = app.state.settings.builder_model
     extras = _request_extras(app, model)
     replied = False
     hidden = await unshared_names(db, project) if collaborator else []
     reach = await tokens.limited_reach(db, personal_token_id)
+    # a token with a chosen list: agents listed earlier may be out of its reach
+    narrowed = await tokens.narrowed(db, personal_token_id)
     try:
         async with builder_client(
             app,
             db,
-            project.owner_id,
+            payer_id or project.owner_id,
             agent_id=project.id if actor_user_id is not None else None,
             actor_user_id=actor_user_id,
             personal_token_id=personal_token_id,
@@ -392,7 +451,7 @@ async def _run(
                         if collaborator
                         # agents listed earlier may be out of the token's reach
                         else _without_owner_lists(project.transcript, earlier, (), _AGENT_LISTS)
-                        if reach is not None
+                        if narrowed
                         else project.transcript
                     ),
                     **extras,
@@ -423,6 +482,7 @@ async def _run(
                             app=app,
                             collaborator=collaborator,
                             reach=reach,
+                            editor=editor,
                         )
                         if (
                             b.name == "submit_member_plan"
@@ -458,6 +518,10 @@ async def _run(
     except anthropic.RateLimitError as exc:
         if (refused := helper_refusal(exc)) is not None:
             message = refused  # the collaborator's own limit, shown as it is
+        elif payer_id is not None:  # the co-editor's own limit: no amount for either to read
+            message = await _cap_message(app, db, payer_id)
+            if message != ERROR_MESSAGE:
+                message = COEDITOR_LIMIT_MESSAGE
         else:
             message = await _cap_message(app, db, project.owner_id)
             if collaborator and message != ERROR_MESSAGE:  # the owner's limit stays theirs

@@ -1,4 +1,5 @@
-"""Invite links, accepting them, and collaborator management over HTTP."""
+"""Invite links, accepting them, and collaborator management over HTTP. No route makes a
+link now (co-editors replace them); `old_link` stands for one made before."""
 
 import asyncio
 from datetime import UTC, datetime, timedelta
@@ -7,7 +8,9 @@ from sqlalchemy import func, select
 from test_generate_build import _login, _project
 
 from zerolag.accounts.models import User
+from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
+from zerolag.sharing import service
 from zerolag.sharing.access import agent_access
 from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink
 
@@ -18,28 +21,30 @@ async def _setup(app):
     return owner, oid, pid
 
 
-async def _link(owner, pid) -> str:
-    r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    assert r.status_code == 201, r.text
-    return r.json()["url"].rsplit("/", 1)[1]
+async def old_link(app, pid) -> tuple[str, str]:
+    """An open invite link made before co-editors: its id and token."""
+    async with app.state.sessionmaker() as s:
+        project = await s.get(Project, pid)
+        link, token = await service.create_link(s, pid, project.owner_id)
+        await s.commit()
+        return link.id, token
+
+
+async def _link(app, pid) -> str:
+    return (await old_link(app, pid))[1]
 
 
 async def _join(app, owner, pid):
     helper, hid = await _login(app)
-    token = await _link(owner, pid)
+    token = await _link(app, pid)
     r = await helper.post("/api/invites/accept", json={"token": token})
     assert r.status_code == 200, r.text
     return helper, hid
 
 
-async def test_owner_creates_link_and_helper_accepts(app, settings):
+async def test_helper_accepts_an_old_link(app):
     owner, oid, pid = await _setup(app)
-    r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    assert r.status_code == 201
-    body = r.json()
-    assert set(body) == {"id", "url", "expiresAt"}
-    assert body["url"].startswith(settings.studio_base_url.rstrip("/") + "/invite/")
-    token = body["url"].rsplit("/", 1)[1]
+    token = await _link(app, pid)
     helper, hid = await _login(app)
     seen = (await helper.post("/api/invites/preview", json={"token": token})).json()
     assert seen["state"] == "ok" and seen["message"] is None
@@ -61,7 +66,7 @@ async def test_owner_creates_link_and_helper_accepts(app, settings):
 async def test_accepting_again_does_not_consume_a_new_link(app):
     owner, _oid, pid = await _setup(app)
     helper, _ = await _join(app, owner, pid)
-    token = await _link(owner, pid)
+    token = await _link(app, pid)
     r = await helper.post("/api/invites/accept", json={"token": token})
     assert r.status_code == 200
     links = (await owner.get(f"/api/projects/{pid}/sharing")).json()["links"]
@@ -69,8 +74,8 @@ async def test_accepting_again_does_not_consume_a_new_link(app):
 
 
 async def test_link_is_single_use(app):
-    owner, _oid, pid = await _setup(app)
-    token = await _link(owner, pid)
+    _owner, _oid, pid = await _setup(app)
+    token = await _link(app, pid)
     first, _ = await _login(app)
     assert (await first.post("/api/invites/accept", json={"token": token})).status_code == 200
     third, _ = await _login(app)
@@ -88,7 +93,7 @@ async def test_link_is_single_use(app):
 
 async def test_expired_link(app):
     owner, _oid, pid = await _setup(app)
-    token = await _link(owner, pid)
+    token = await _link(app, pid)
     async with app.state.sessionmaker() as s:
         link = await s.scalar(select(ProjectInviteLink))
         link.expires_at = datetime.now(UTC) - timedelta(minutes=1)
@@ -103,8 +108,7 @@ async def test_expired_link(app):
 
 async def test_cancelled_link(app):
     owner, _oid, pid = await _setup(app)
-    r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    link_id, token = r.json()["id"], r.json()["url"].rsplit("/", 1)[1]
+    link_id, token = await old_link(app, pid)
     assert (await owner.delete(f"/api/projects/{pid}/invite-links/{link_id}")).status_code == 204
     assert (await owner.delete(f"/api/projects/{pid}/invite-links/nope")).status_code == 404
     other, _ = await _login(app)
@@ -124,7 +128,7 @@ async def test_unknown_token_is_404(app):
 
 async def test_owner_opening_own_link(app):
     owner, _oid, pid = await _setup(app)
-    token = await _link(owner, pid)
+    token = await _link(app, pid)
     seen = (await owner.post("/api/invites/preview", json={"token": token})).json()
     assert (seen["state"], seen["message"]) == ("own", "This is your own agent.")
     r = await owner.post("/api/invites/accept", json={"token": token})
@@ -133,14 +137,14 @@ async def test_owner_opening_own_link(app):
 
 async def test_employee_projects_can_be_shared(app):
     """Helper mode: an AI employee is shared like any agent (a link made before it became one
-    still works)."""
+    still works), but no new link is made for it either."""
     owner, oid, pid = await _setup(app)
-    token = await _link(owner, pid)
+    token = await _link(app, pid)
     async with app.state.sessionmaker() as s:
         s.add(Employee(project_id=pid, owner_id=oid, prd_version=1, status="active"))
         await s.commit()
     r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    assert r.status_code == 201, r.text
+    assert r.status_code == 409, r.text
     other, _ = await _login(app)
     seen = (await other.post("/api/invites/preview", json={"token": token})).json()
     assert (seen["state"], seen["message"]) == ("ok", None)
@@ -148,17 +152,9 @@ async def test_employee_projects_can_be_shared(app):
     assert (r.status_code, r.json()) == (200, {"projectId": pid})
 
 
-async def test_ten_collaborators_max(app):
-    owner, _oid, pid = await _setup(app)
-    for _ in range(10):
-        await _join(app, owner, pid)
-    r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    assert (r.status_code, r.json()["detail"]) == (409, "This agent already has 10 collaborators.")
-
-
 async def test_full_when_link_made_earlier(app):
-    owner, _oid, pid = await _setup(app)
-    token = await _link(owner, pid)
+    _owner, _oid, pid = await _setup(app)
+    token = await _link(app, pid)
     async with app.state.sessionmaker() as s:
         for i in range(10):
             u = User(email=f"c{i}@x.io", password_hash="x")
@@ -215,8 +211,7 @@ async def test_invite_routes_need_sign_in(app, client):
 
 async def test_dead_links_keep_agent_details_quiet(app):
     owner, _oid, pid = await _setup(app)
-    r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    link_id, token = r.json()["id"], r.json()["url"].rsplit("/", 1)[1]
+    link_id, token = await old_link(app, pid)
     await owner.delete(f"/api/projects/{pid}/invite-links/{link_id}")
     other, _ = await _login(app)
     seen = (await other.post("/api/invites/preview", json={"token": token})).json()
@@ -225,8 +220,8 @@ async def test_dead_links_keep_agent_details_quiet(app):
 
 
 async def test_disabled_owner_link_is_invalid(app):
-    owner, oid, pid = await _setup(app)
-    token = await _link(owner, pid)
+    _owner, oid, pid = await _setup(app)
+    token = await _link(app, pid)
     async with app.state.sessionmaker() as s:
         (await s.get(User, oid)).disabled_at = datetime.now(UTC)
         await s.commit()
@@ -242,7 +237,7 @@ async def test_concurrent_accepts_respect_the_cap(app):
         await _join(app, owner, pid)
     a, _ = await _login(app)
     b, _ = await _login(app)
-    ta, tb = await _link(owner, pid), await _link(owner, pid)
+    ta, tb = await _link(app, pid), await _link(app, pid)
     ra, rb = await asyncio.gather(
         a.post("/api/invites/accept", json={"token": ta}),
         b.post("/api/invites/accept", json={"token": tb}),
@@ -258,9 +253,9 @@ async def test_concurrent_accepts_respect_the_cap(app):
 
 
 async def test_same_user_two_links_at_once(app):
-    owner, _oid, pid = await _setup(app)
+    _owner, _oid, pid = await _setup(app)
     helper, hid = await _login(app)
-    t1, t2 = await _link(owner, pid), await _link(owner, pid)
+    t1, t2 = await _link(app, pid), await _link(app, pid)
     r1, r2 = await asyncio.gather(
         helper.post("/api/invites/accept", json={"token": t1}),
         helper.post("/api/invites/accept", json={"token": t2}),

@@ -6,6 +6,7 @@ import {
   getSharing,
   parseAllowance,
   setHelperAllowance,
+  outsideNote,
   SHARE_NOTE_EMPLOYEE,
   shareDescription,
   type ProjectAgent,
@@ -113,14 +114,16 @@ describe("helper allowance", () => {
 
   const panel = (over: object = {}) =>
     render(SharePanel, {
+      coeditors: { coeditors: [], outside: [{ user_id: "usr_9", email: "dee@other.com" }] },
       sharing,
-      newUrl: null,
+      email: "",
       busy: false,
       error: null,
-      onCreate: noop,
-      onCopy: noop,
+      employee: true,
+      onEmail: noop,
+      onAdd: noop,
+      onRemoveCoeditor: noop,
       onRemove: noop,
-      onCancelLink: noop,
       allowance: "",
       allowanceError: null,
       onAllowance: noop,
@@ -142,12 +145,21 @@ describe("helper allowance", () => {
     expect(h).toContain('value="2000"');
   });
 
+  it("keeps helper mode and the allowance only for collaborators from outside", () => {
+    const h = panel({ coeditors: { coeditors: [], outside: [] } });
+    expect(h).not.toContain("Daily helper allowance");
+    expect(h).not.toContain(SHARE_NOTE_EMPLOYEE);
+    expect(panel()).toContain(SHARE_NOTE_EMPLOYEE.replace("'", "&#x27;"));
+  });
+
   it("explains helper mode for an AI employee", () => {
     expect(SHARE_NOTE_EMPLOYEE).toBe(
       "Collaborators test this AI employee in their own conversation. It doesn't remember you there, and anything in your apps waits for your approval. Their costs stay on your account, up to the daily helper allowance.",
     );
-    expect(shareDescription(true)).toBe(SHARE_NOTE_EMPLOYEE);
-    expect(shareDescription(false)).toContain("Collaborators can test, change and improve this agent with you.");
+    expect(outsideNote(true)).toBe(SHARE_NOTE_EMPLOYEE);
+    expect(outsideNote(false)).toBe("They can test, change and improve this agent with you. Its costs stay on your account.");
+    expect(shareDescription(true)).toBe("Share this AI employee with your organisation, and add colleagues who can change it with you.");
+    expect(shareDescription(false)).toBe("Add colleagues from your organisation who can change this agent with you.");
   });
 });
 

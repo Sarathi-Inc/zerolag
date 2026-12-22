@@ -348,7 +348,7 @@ async def test_requested_answers_202_and_audits(app, rec):
     made: list[str] = []
 
     async def handler(ctx: core.Ctx):
-        access = await core.agent(ctx, pid)
+        access = await core.agent(ctx, pid, "owner")
         r = await requests.create(
             ctx.db, ctx.token, CALL, access.project, "Do the thing", {"version": 1}, {}
         )
@@ -375,7 +375,7 @@ async def test_mcp_view_answers_a_request(app, rec):
     c, oid, pid, token, _plain = await _world(app)
 
     async def view(ctx: core.Ctx) -> dict:
-        access = await core.agent(ctx, pid)
+        access = await core.agent(ctx, pid, "owner")
         r = await requests.create(
             ctx.db, ctx.token, CALL, access.project, "Do the thing", {"version": 1}, {}
         )

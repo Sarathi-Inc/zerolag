@@ -102,6 +102,12 @@ _deciding: set["asyncio.Task[None]"] = set()  # proposals being released or left
 _deciding_ids: set[str] = set()  # their improvement ids
 
 
+def payer_kw(payer_id: str | None) -> dict[str, str]:
+    """`payer_id=…` for a co-editor's improvement (or its runs of the saved tests); nothing
+    for the owner's, whose calls stay as they always were."""
+    return {"payer_id": payer_id} if payer_id is not None else {}
+
+
 class _Fail(Exception):
     """Ends the run as failed; str(e) is the plain sentence."""
 
@@ -111,13 +117,20 @@ class _Gone(Exception):
 
 
 def start(
-    app: Any, improvement_id: str, project_id: str, personal_token_id: str | None = None
+    app: Any,
+    improvement_id: str,
+    project_id: str,
+    personal_token_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """Run in the background; the caller holds the agent's run slot, which the run releases.
     Serves the first attempt and retries alike: the run reads `attempt` from the row.
     `personal_token_id`: the personal token that started it (its spend counts toward the
-    token's cap)."""
-    task = asyncio.create_task(run_acting_for(personal_token_id, _run(app, improvement_id)))
+    token's cap). `payer_id`: the co-editor who pressed Improve or Retry (its model calls are
+    on their account and caps); None: the owner's (their own, and automatic improvement)."""
+    task = asyncio.create_task(
+        run_acting_for(personal_token_id, _run(app, improvement_id, payer_id))
+    )
     _tasks[project_id] = task  # a strong reference while it runs
 
     def _done(t: "asyncio.Task[None]") -> None:
@@ -221,9 +234,9 @@ async def _fail(
 # --- the run ------------------------------------------------------------------------------------
 
 
-async def _run(app: Any, improvement_id: str) -> None:
+async def _run(app: Any, improvement_id: str, payer_id: str | None = None) -> None:
     try:
-        await _improve(app, improvement_id)
+        await _improve(app, improvement_id, payer_id)
     except _Gone:
         return
     except CannotWithRules as e:
@@ -358,7 +371,7 @@ async def _corrections(app: Any, project_id: str, case_ids: list[str]) -> dict[s
     return out
 
 
-async def _improve(app: Any, improvement_id: str) -> None:
+async def _improve(app: Any, improvement_id: str, payer_id: str | None = None) -> None:
     async with app.state.sessionmaker() as db:
         row = await db.get(Improvement, improvement_id)
         if row is None or row.status != "running":
@@ -367,6 +380,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
         if version is None:
             raise _Gone()
         project_id, owner_id, attempt = row.project_id, row.owner_id, row.attempt
+        payer = payer_id or owner_id  # whose account the model calls are on
         tidying = row.trigger == "tidy"
         employee = version.build_id is None  # an AI employee: plan version + learned rules
         if employee:
@@ -410,8 +424,12 @@ async def _improve(app: Any, improvement_id: str) -> None:
     async def on_live(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
         """The live version on the saved tests (an employee: replayed with its rules)."""
         if employee:
-            return await run_saved(app, project_id, owner_id, None, case_ids, rules=rules)
-        return await run_saved(app, project_id, owner_id, base_build_id, case_ids)
+            return await run_saved(
+                app, project_id, owner_id, None, case_ids, rules=rules, **payer_kw(payer_id)
+            )
+        return await run_saved(
+            app, project_id, owner_id, base_build_id, case_ids, **payer_kw(payer_id)
+        )
 
     # 1. The live version on the saved tests (a retry reuses the stored results).
     regressed_before: list[dict[str, Any]] = []
@@ -467,7 +485,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
         proposal = await _rules_proposal(
             app,
             improvement_id,
-            owner_id,
+            payer,
             project_id,
             base=base,
             rules=rules,
@@ -489,6 +507,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
         improvement_id,
         owner_id,
         project_id,
+        payer_id=payer_id,
         employee=employee,
         base=base,
         rules=rules,
@@ -591,6 +610,7 @@ async def _measure(
     owner_id: str,
     project_id: str,
     *,
+    payer_id: str | None = None,
     employee: bool,
     base: str,
     rules: str,
@@ -600,12 +620,18 @@ async def _measure(
     live: list[dict[str, Any]],
     proposal: Proposal,
 ) -> None:
-    """Steps 4 to 8: build and measure the candidate, gate it, and store the proposal."""
+    """Steps 4 to 8: build and measure the candidate, gate it, and store the proposal.
+    `payer_id`: the co-editor whose model calls these are (None: the owner's)."""
+    payer = payer_id or owner_id
 
     async def on_live(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
         if employee:
-            return await run_saved(app, project_id, owner_id, None, case_ids, rules=rules)
-        return await run_saved(app, project_id, owner_id, base_build_id, case_ids)
+            return await run_saved(
+                app, project_id, owner_id, None, case_ids, rules=rules, **payer_kw(payer_id)
+            )
+        return await run_saved(
+            app, project_id, owner_id, base_build_id, case_ids, **payer_kw(payer_id)
+        )
 
     # 4. The hidden candidate: the base build's slots with the new rules. It renders on the
     # latest template, so the base build must still be on it (the template may have moved).
@@ -636,8 +662,18 @@ async def _measure(
 
     async def on_candidate(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
         if employee:
-            return await run_saved(app, project_id, owner_id, None, case_ids, rules=proposal.rules)
-        return await run_saved(app, project_id, owner_id, cand_build_id, case_ids)
+            return await run_saved(
+                app,
+                project_id,
+                owner_id,
+                None,
+                case_ids,
+                rules=proposal.rules,
+                **payer_kw(payer_id),
+            )
+        return await run_saved(
+            app, project_id, owner_id, cand_build_id, case_ids, **payer_kw(payer_id)
+        )
 
     # 5. The candidate on the saved tests.
     candidate = {
@@ -686,8 +722,8 @@ async def _measure(
     async with app.state.sessionmaker() as db:
         job = await runs._job(db, project_id)
         anchors = await load_anchors(db, app.state.settings, project_id)
-    await _rescore(app, owner_id, project_id, job, live, candidate)
-    agreement = await anchor_agreement(app, owner_id, project_id, job, anchors)
+    await _rescore(app, payer, project_id, job, live, candidate)
+    agreement = await anchor_agreement(app, payer, project_id, job, anchors)
     results = _comparison(live, candidate)
     verdict = evaluate_gate(
         GateInputs(

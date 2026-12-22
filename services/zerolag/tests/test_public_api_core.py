@@ -325,14 +325,14 @@ async def test_agent_is_the_owners_own_in_reach(app):
     async with app.state.sessionmaker() as db:
         owner = await db.get(User, owner_id)
         ctx = _ctx(app, db, token, owner)
-        access = await core.agent(ctx, mine)
+        access = await core.agent(ctx, mine, "owner")
         assert (access.project.id, access.role, access.user.id) == (mine, "owner", owner_id)
         assert access.owner.id == owner_id and access.scope.owner_id == owner_id
         assert ctx.request.state.v1_project_id == mine
         for pid in (outside, theirs, "prj_unknown"):
             ctx = _ctx(app, db, token, owner)
             with pytest.raises(OutsideRefused) as e:
-                await core.agent(ctx, pid)
+                await core.agent(ctx, pid, "use")
             assert (e.value.status, e.value.sentence) == (404, NOT_FOUND_AGENT)
             assert getattr(ctx.request.state, "v1_project_id", None) is None
 

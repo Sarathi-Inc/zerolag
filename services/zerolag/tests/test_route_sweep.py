@@ -624,6 +624,49 @@ async def _org_department(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_coeditor(client: httpx.AsyncClient):
+    """A's agent with a co-editor (a person edit share to someone else): B, a stranger or a
+    colleague who isn't the co-editor, can't list, add, remove or leave it."""
+    from sqlalchemy import select
+
+    from zerolag.orgs.models import Share
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    project_id, _verify = await _create_project(client)
+    async with app.state.sessionmaker() as s:
+        me = (await client.get("/api/auth/me")).json()["id"]
+        row = Share(
+            kind="agent",
+            thing_id=project_id,
+            owner_id=me,
+            audience_kind="person",
+            audience_id="usr_coeditor",
+            level="edit",
+            created_by=me,
+        )
+        s.add(row)
+        await s.commit()
+        share_id = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        async with app.state.sessionmaker() as s:
+            assert await s.scalar(select(Share.id).where(Share.id == share_id)) == share_id
+
+    return project_id, share_id, verify
+
+
+async def _create_coeditors(client: httpx.AsyncClient):
+    project_id, _share_id, verify = await _create_coeditor(client)
+    return project_id, verify
+
+
+async def _create_coeditor_share(client: httpx.AsyncClient):
+    """For `…/coeditors/{share_id}`: the path's project id is filled with the same value, so
+    B's attempt names A's share under an agent id that isn't its own (not found either way)."""
+    _project_id, share_id, verify = await _create_coeditor(client)
+    return share_id, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -660,6 +703,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {}}
     if path.endswith("/shares") and method == "PUT":
         return {"json": {"audience": "only_me"}}
+    if path.endswith("/coeditors") and method == "POST":
+        return {"json": {"email": "b@example.com"}}
     if path.endswith("/sharing/allowance"):
         return {"json": {"helperAllowanceUsd": "1.00"}}
     if path.endswith("/autonomy") and method == "PUT":
@@ -673,7 +718,7 @@ def _attempt(method: str, path: str) -> dict:
     if path.endswith("/cases/runs"):
         return {"json": {"version": 1}}
     if "/cases" in path and method in {"POST", "PUT"}:
-        return {"json": {"case": {"example": 0, "input": "hi", "checks": []}}}
+        return {"json": {"case": {"input": "hi", "checks": []}}}
     if path.endswith("/enabled"):
         return {"json": {"enabled": False}}
     if path.startswith("/api/assistant/") and method == "POST":
@@ -725,6 +770,10 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/agents/{project_id}/shares"): _create_shares,
     ("PUT", "/api/agents/{project_id}/shares"): _create_shares,
     ("DELETE", "/api/shares/{share_id}"): _create_share,
+    ("GET", "/api/agents/{project_id}/coeditors"): _create_coeditors,
+    ("POST", "/api/agents/{project_id}/coeditors"): _create_coeditors,
+    ("DELETE", "/api/agents/{project_id}/coeditors/me"): _create_coeditors,
+    ("DELETE", "/api/agents/{project_id}/coeditors/{share_id}"): _create_coeditor_share,
     ("PUT", "/api/projects/{project_id}/sharing/allowance"): _create_project,
     ("DELETE", "/api/projects/{project_id}/invite-links/{link_id}"): _create_project,
     ("DELETE", "/api/projects/{project_id}/collaborators/{user_id}"): _create_project,
@@ -1133,8 +1182,9 @@ PRIVATE = (
 )
 
 
-async def _shared_intact(a: httpx.AsyncClient, ids: dict[str, str]) -> None:
-    """A's shared employee and A's own use of it are as A left them."""
+async def _shared_intact(a: httpx.AsyncClient, ids: dict[str, str], feedback: bool = True) -> None:
+    """A's shared employee and A's own use of it are as A left them (not `feedback`: A's
+    feedback item may have been worked on, as a co-editor does)."""
     from sqlalchemy import func, select
 
     from zerolag.assistant.models import AssistantMessage, AssistantThread
@@ -1152,7 +1202,9 @@ async def _shared_intact(a: httpx.AsyncClient, ids: dict[str, str]) -> None:
         assert (await s.get(Approval, ids["approval_id"])).status == "pending"
         assert await s.get(StandingPermission, ids["rule_id"]) is not None
         fb = await s.get(FeedbackItem, ids["fid"])
-        assert (fb.status, fb.label) == ("received", "unlabelled")
+        assert fb is not None
+        if feedback:
+            assert (fb.status, fb.label) == ("received", "unlabelled")
         thread = await s.get(AssistantThread, ids["thread_id"])
         assert thread.archived_at is None
         said = await s.scalar(
@@ -1399,6 +1451,425 @@ async def test_route_sweep_former_member_finds_no_leftover_routine_thread(app, k
         assert (await b.post("/api/organisation/leave", json={})).status_code == 204
         assert await _statuses(b, reads) == dict.fromkeys(reads, 404)
     finally:
+        await a.aclose()
+        await b.aclose()
+
+
+# --- a co-editor --------------------------------------------------------------------------------
+# B, a member of A's organisation, is a co-editor of A's AI employee (a person edit share, Level
+# 10 plan 2b). Routes on it that answer B with something other than 404: (status, reason). Each
+# is a route a co-editor works on the agent through, or their own use of it. Everything else on
+# A's agent (the owner-only routes: deploy, shares and co-editors, autonomy, outside access, Can
+# ask, team build, revert, usage, activity, knowledge uploads, skills, the auto-approve limit) is
+# 404, as for a stranger. The statuses are those of A's employee as seeded: no build yet, no test
+# session, no saved cases.
+_WORKS = "a co-editor works on the agent like the owner (plan 2b)"
+_SESSION = "the agent's test session, a co-editor's to use; none is running"
+EDITOR_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
+    ("GET", "/api/projects/{project_id}"): (200, f"the workspace: plan and transcript; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/messages"): (200, f"the builder chat; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/approve"): (
+        200,
+        "approving the plan, which a co-editor may put live (plan 2b, Task 3)",
+    ),
+    ("GET", "/api/projects/{project_id}/versions"): (200, f"the plan's versions; {_WORKS}"),
+    ("GET", "/api/projects/{project_id}/changes"): (200, f"the Changes tab; {_WORKS}"),
+    ("DELETE", "/api/agents/{project_id}/coeditors/me"): (
+        204,
+        "a co-editor leaves (Leave); the sweep makes B a co-editor again after it",
+    ),
+    ("DELETE", "/api/projects/{project_id}/collaborators/{user_id}"): (
+        403,
+        "a refusal, no data: only the owner removes others (an outside collaborator may go)",
+    ),
+    ("GET", "/api/projects/{project_id}/cases"): (200, f"the saved tests; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/cases"): (201, f"adding a saved test; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/cases/runs"): (202, f"running the saved tests; {_WORKS}"),
+    ("GET", "/api/projects/{project_id}/cases/runs/latest"): (
+        200,
+        f"the latest test run; {_WORKS}",
+    ),
+    ("POST", "/api/projects/{project_id}/feedback"): (
+        409,
+        "rating a test run: refused here only because run_1 isn't one of the agent's test runs",
+    ),
+    ("GET", "/api/projects/{project_id}/feedback"): (
+        200,
+        "the feedback inbox: items B didn't rate only in their redacted form (plan 2b, Task 2)",
+    ),
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/accept"): (
+        409,
+        "making a test from feedback: A's item is redacted for B, so it has no conversation",
+    ),
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/dismiss"): (200, f"the inbox; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/label"): (200, f"the inbox; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/sort"): (200, f"the inbox; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/improvements"): (
+        202,
+        f"starting an improvement on B's saved test (the improver runs in the background); {_WORKS}",
+    ),
+    ("GET", "/api/projects/{project_id}/improvements/latest"): (200, f"Improve; {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/rebuild"): (409, f"rebuilding (nothing built); {_WORKS}"),
+    ("POST", "/api/projects/{project_id}/rebuild-template"): (
+        409,
+        f"rebuilding (nothing built); {_WORKS}",
+    ),
+    ("POST", "/api/projects/{project_id}/preview"): (
+        409,
+        f"the test session (not built); {_WORKS}",
+    ),
+    ("GET", "/api/projects/{project_id}/preview"): (200, _SESSION),
+    ("DELETE", "/api/projects/{project_id}/preview"): (200, _SESSION),
+    ("POST", "/api/projects/{project_id}/preview/runs"): (409, _SESSION),
+    ("POST", "/api/projects/{project_id}/preview/tasks"): (409, _SESSION),
+    ("GET", "/api/projects/{project_id}/preview/tasks"): (409, _SESSION),
+    ("GET", "/api/projects/{project_id}/preview/tasks/{task_id}"): (409, _SESSION),
+    ("GET", "/api/projects/{project_id}/preview/tasks/{task_id}/items"): (409, _SESSION),
+    ("POST", "/api/projects/{project_id}/preview/tasks/{task_id}/cancel"): (409, _SESSION),
+    ("GET", "/api/projects/{project_id}/preview/tasks/{task_id}/events"): (409, _SESSION),
+    ("POST", "/api/projects/{project_id}/preview/restart"): (409, _SESSION),
+    ("DELETE", "/api/projects/{project_id}/preview/memory"): (409, _SESSION),
+    ("GET", "/api/projects/{project_id}/preview/runs/{run_id}"): (409, _SESSION),
+    ("POST", "/api/projects/{project_id}/preview/conversations"): (409, _SESSION),
+    ("POST", "/api/projects/{project_id}/preview/conversations/{conversation_id}/messages"): (
+        409,
+        _SESSION,
+    ),
+    ("GET", "/api/knowledge/agents/{agent_id}"): (
+        200,
+        "the agent's own knowledge as collaborators read it: nothing else of A's (Task 2)",
+    ),
+    ("POST", "/api/knowledge/agents/{agent_id}/search"): (
+        200,
+        "searching the agent's own knowledge, as collaborators do (Task 2)",
+    ),
+    # B's own use of the employee, as with a use share (SHARED_USE_ALLOWED)
+    ("GET", "/api/agents/{agent_id}/permissions"): SHARED_USE_ALLOWED[
+        ("GET", "/api/agents/{agent_id}/permissions")
+    ],
+    ("GET", "/api/agents/{agent_id}/auto-limit"): SHARED_USE_ALLOWED[
+        ("GET", "/api/agents/{agent_id}/auto-limit")
+    ],
+    ("GET", "/api/employees/{employee_id}"): SHARED_USE_ALLOWED[
+        ("GET", "/api/employees/{employee_id}")
+    ],
+    ("GET", "/api/employees/{employee_id}/thread"): SHARED_USE_ALLOWED[
+        ("GET", "/api/employees/{employee_id}/thread")
+    ],
+    ("POST", "/api/employees/{employee_id}/thread/new"): SHARED_USE_ALLOWED[
+        ("POST", "/api/employees/{employee_id}/thread/new")
+    ],
+    ("PUT", "/api/employees/{project_id}/routines/{key}/me"): SHARED_USE_ALLOWED[
+        ("PUT", "/api/employees/{project_id}/routines/{key}/me")
+    ],
+    ("POST", "/api/employees/{project_id}/feedback"): (
+        409,
+        "rating their own run of it: refused here only because run_1 isn't one of B's runs",
+    ),
+    ("GET", "/api/employees/{project_id}/feedback"): SHARED_USE_ALLOWED[
+        ("GET", "/api/employees/{project_id}/feedback")
+    ],
+}
+
+# Well-formed bodies for B's attempts where `_attempt`'s wouldn't pass validation, so each answer
+# above comes from the route itself.
+EDITOR_BODIES: dict[tuple[str, str], dict] = {
+    ("POST", "/api/projects/{project_id}/cases"): {
+        "json": {"case": {"input": "hi", "checks": [{"kind": "contains", "value": "x"}]}}
+    },
+    ("POST", "/api/projects/{project_id}/preview/runs"): {"json": {"input": "hi"}},
+    ("POST", "/api/projects/{project_id}/preview/conversations/{conversation_id}/messages"): {
+        "json": {"message": "hi"}
+    },
+}
+
+# A's own use of the employee (as in PRIVATE, less the feedback item, which a co-editor works on
+# in its redacted form): never in B's answers.
+EDITOR_PRIVATE = (
+    "thread_id",
+    "message_id",
+    "job_id",
+    "approval_id",
+    "item_id",
+    "rule_id",
+    "key_id",
+)
+# The private content of a feedback item A rated: never in B's answers (only its correction and
+# step are).
+A_RATED = {
+    "input": "A-private-input-7f3",
+    "output": "A-private-output-7f3",
+    "history": [{"role": "user", "content": "A-private-history-7f3"}],
+}
+A_RATED_DRAFT = {"input": "A-private-draft-7f3"}
+A_RATED_REASON = "A-private-reason-7f3"
+A_KB = "A private ledger 7f3"
+A_SKILL = "a-private-skill-7f3"
+
+
+async def _coedited(a: httpx.AsyncClient, b: httpx.AsyncClient) -> tuple[dict, dict[str, str]]:
+    """B, A's colleague, made a co-editor of A's AI employee (with A's own use of it, as for the
+    shared-use sweep), and A's other things seeded: another agent and another AI employee, a
+    connection, a knowledge base the plan doesn't use, another skill and a feedback item A
+    rated. Returns A's ids and the values (by what they are) B's answers must never carry."""
+    from sqlalchemy import select
+
+    from zerolag.builder.models import PrdVersion
+    from zerolag.employees.models import Employee
+    from zerolag.feedback import store as feedback_store
+    from zerolag.feedback.models import FeedbackItem
+
+    app = a._transport.app  # type: ignore[attr-defined]
+    settings = app.state.settings
+    await _join_org(a, b, "b@example.com")
+    ids = await _shared_with_activity(a)
+    async with app.state.sessionmaker() as s:  # a named plan, so B's builder turn can run
+        plan = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == ids["project_id"]))
+        plan.data = {**plan.data, "name": "E"}
+        await s.commit()
+    r = await a.post(f"/api/agents/{ids['project_id']}/coeditors", json={"email": "b@example.com"})
+    assert r.status_code == 201, r.text
+    other_agent, _ = await _create_project(a)
+    other_employee, _ = await _make_employee(a)
+    async with app.state.sessionmaker() as s:
+        other_employee_agent = await s.scalar(
+            select(Employee.project_id).where(Employee.id == other_employee)
+        )
+    connection, _ = await _create_connection(a)
+    r = await a.post("/api/knowledge/bases", json={"name": A_KB})
+    assert r.status_code == 201, r.text
+    kb = r.json()["id"]
+    r = await a.post(
+        "/api/skills", json={"name": A_SKILL, "description": "d", "body": "b", "files": {}}
+    )
+    assert r.status_code == 201, r.text
+    async with app.state.sessionmaker() as s:
+        s.add(
+            FeedbackItem(
+                project_id=ids["project_id"],
+                owner_id=ids["owner"],
+                source="owner",
+                origin="test",
+                run_id="A-private-run-7f3",
+                rating="down",
+                content_ciphertext=feedback_store.seal_content(
+                    {"correction": "Say sorry", **A_RATED, "userId": None}, settings
+                ),
+                draft_ciphertext=feedback_store.seal_content(A_RATED_DRAFT, settings),
+                label="fix",
+                label_reason=A_RATED_REASON,
+            )
+        )
+        await s.commit()
+    never = {k: ids[k] for k in EDITOR_PRIVATE} | {
+        "other agent": other_agent,
+        "other employee": other_employee,
+        "other employee agent": other_employee_agent,
+        "connection": connection,
+        "knowledge base id": kb,
+        "knowledge base name": A_KB,
+        "other skill": A_SKILL,
+        "rated run": "A-private-run-7f3",
+        "rated input": A_RATED["input"],
+        "rated output": A_RATED["output"],
+        "rated history": "A-private-history-7f3",
+        "rated draft": A_RATED_DRAFT["input"],
+        "rated label reason": A_RATED_REASON,
+    }
+    return ids, never
+
+
+async def test_route_sweep_isolation_coeditor(app, kdb, upstream_mock):
+    """A co-editor of A's AI employee works on it and reaches nothing more: every parametrised
+    route on it answers B with 404 except those in EDITOR_ALLOWED, every route at A's other
+    things answers as it does any colleague, and none of B's answers (nor B's lists) carries
+    A's other agents, connections, knowledge, skills, A's own use of the employee or the
+    private content of feedback A rated."""
+    import asyncio
+
+    from test_builder_loop import Script
+
+    from zerolag.improve import run as improve_run
+
+    assert set(EDITOR_ALLOWED) <= set(ISOLATION_CASES)
+    assert set(EDITOR_BODIES) <= set(EDITOR_ALLOWED)
+    Script(upstream_mock)  # B's builder turn
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    wrong: list[str] = []
+    try:
+        ids, never = await _coedited(a, b)
+        listed = (await b.get("/api/projects/shared")).json()
+        assert [(x["id"], x["access"]) for x in listed] == [(ids["project_id"], "edit")]
+        pid = ids["project_id"]
+        for (method, path), setup in ISOLATION_CASES.items():
+            keys = [ids["employee_id"], pid] if "{employee_id}" in path else [None]
+            for key in keys:
+                values = dict(ids, employee_id=key) if key else dict(ids)
+                if (method, path) == ("DELETE", "/api/agents/{project_id}/coeditors/{share_id}"):
+                    values["share_id"] = (await a.get(f"/api/agents/{pid}/coeditors")).json()[
+                        "coeditors"
+                    ][0]["share_id"]  # B's own co-editor share: only A removes it
+                verify = None
+                if not _aimed_at_shared(path, values):
+                    # A's other things: their own ids fill the parameters A's employee doesn't
+                    rid, verify = await setup(a)
+                    values = {p[1:-1]: rid for p in _PARAM.findall(path)} | values
+                url = _fill(path, values)
+                attempt = EDITOR_BODIES.get((method, path)) or _attempt(method, path)
+                r = await b.request(method, url, **attempt)
+                # on A's employee by its project id (by its employee id B finds nothing)
+                on_agent = pid in url.split("?")[0].split("/")
+                if on_agent:
+                    want = EDITOR_ALLOWED.get((method, path), (404, ""))[0]
+                else:
+                    want = SAME_ORG_ALLOWED.get((method, path), (404, ""))[0]
+                if r.status_code != want:
+                    wrong.append(f"{method} {url} -> {r.status_code}, not {want}: {r.text[:200]}")
+                leaked = [k for k, v in never.items() if v in r.text]
+                if r.is_success and leaked:
+                    wrong.append(f"{method} {url} shows A's {leaked}")
+                if verify is not None:
+                    await verify(a)
+                if (method, path) == ("DELETE", "/api/agents/{project_id}/coeditors/me"):
+                    # B left; A makes them a co-editor again for the rest of the sweep
+                    r = await a.post(
+                        f"/api/agents/{pid}/coeditors", json={"email": "b@example.com"}
+                    )
+                    assert r.status_code == 201, r.text
+                await _shared_intact(a, ids, feedback=False)
+        # nor does any of B's lists (every GET without a parameter)
+        for method, path in _api_routes(app):
+            if method == "GET" and "{" not in path and not path.startswith("/api/admin/"):
+                r = await b.get(path)
+                leaked = [k for k, v in never.items() if v in r.text]
+                if leaked:
+                    wrong.append(f"GET {path} shows A's {leaked}")
+        assert not wrong, "\n".join(wrong)
+    finally:
+        await asyncio.wait_for(improve_run.wait_idle(), 30)  # B's improvement ends here
+        await a.aclose()
+        await b.aclose()
+
+
+# /v1 calls on an agent a co-editor's token makes (every permission, all agents): the edit level's
+# (the workspace) answer as the route does; every other call on it is the owner's (403, too low).
+V1_EDITOR_ALLOWED: dict[tuple[str, str], str] = {
+    ("GET", "/v1/agents/{project_id}"): "seeing it (use)",
+    ("GET", "/v1/agents/{project_id}/plan"): "its plan",
+    ("GET", "/v1/agents/{project_id}/versions"): "its versions",
+    ("GET", "/v1/agents/{project_id}/tests"): "its saved tests",
+    ("POST", "/v1/agents/{project_id}/tests"): "adding a saved test",
+    ("PUT", "/v1/agents/{project_id}/tests/{case}"): "changing a saved test",
+    ("POST", "/v1/agents/{project_id}/tests/runs"): "running the saved tests",
+    ("GET", "/v1/agents/{project_id}/tests/runs/{run}"): "a test run",
+    ("GET", "/v1/agents/{project_id}/feedback"): "the feedback inbox, redacted as in Studio",
+    ("POST", "/v1/agents/{project_id}/feedback"): "rating a test run",
+    ("GET", "/v1/agents/{project_id}/improvements/latest"): "Improve",
+    ("POST", "/v1/agents/{project_id}/improvements"): "starting an improvement",
+    ("POST", "/v1/agents/{project_id}/improvements/{improvement}/keep"): "keeping one",
+    ("POST", "/v1/agents/{project_id}/improvements/{improvement}/discard"): "discarding one",
+    ("POST", "/v1/agents/{project_id}/messages"): "the builder chat",
+    ("GET", "/v1/agents/{project_id}/turns/{turn}"): "a builder turn",
+    ("POST", "/v1/agents/{project_id}/plan/approve"): "approving the plan (plan 2b, Task 3)",
+    ("POST", "/v1/agents/{project_id}/preview"): "the test session",
+    ("POST", "/v1/agents/{project_id}/preview/runs"): "a test run in it",
+    ("POST", "/v1/agents/{project_id}/preview/messages"): "a test chat in it",
+}
+
+# Well-formed bodies, so each answer comes from the level check or the call itself.
+V1_BODIES: dict[str, object] = {
+    "/messages": {"message": "Make it friendlier"},
+    "/tests": {"case": {"input": "Hi", "checks": []}},
+    "/tests/{case}": {"case": {"input": "Hi", "checks": []}},
+    "/feedback": {"run_id": "r1", "rating": "down"},
+    "/preview/runs": {"input": "hi"},
+    "/preview/messages": {"message": "hi"},
+    "/versions/revert": {"version": 1},
+    "/can-ask": {"member_ids": []},
+    "/autonomy": {"mode": "off"},
+    "/connections/requests": {"app": "gmail"},
+    "/tokens/requests": {"name": "B's"},
+}
+
+
+async def test_route_sweep_v1_coeditor_token_follows_their_level(app, kdb, upstream_mock):
+    """B's personal token (every permission, "all agents") on A's AI employee B co-edits: the
+    edit-level calls (V1_EDITOR_ALLOWED) pass the level check, every other call on it is the
+    owner's (403), and no answer, nor any of B's lists, carries A's other agents or A's other
+    private things."""
+    import asyncio
+
+    from test_builder_loop import Script
+    from test_personal_tokens import _make
+
+    from zerolag.improve import run as improve_run
+    from zerolag.outside.permissions import PERMISSIONS
+    from zerolag.public_api import core
+
+    Script(upstream_mock)  # B's builder turn
+    on_agent = [k for k in core.CALLS if k[1].startswith("/v1/agents/{project_id}")]
+    assert set(V1_EDITOR_ALLOWED) <= set(on_agent)
+    a = await _user_client(app, "a@example.com")
+    b = await _user_client(app, "b@example.com")
+    wrong: list[str] = []
+    try:
+        ids, never = await _coedited(a, b)
+        pid = ids["project_id"]
+        b_id = (await b.get("/api/auth/me")).json()["id"]
+        _t, plain = await _make(
+            app, b_id, permissions=list(PERMISSIONS), all_agents=True, confirm_risky=False
+        )
+        h = {"Authorization": f"Bearer {plain}"}
+        turns: list[str] = []
+        for method, path in sorted(on_agent):
+            rest = path.removeprefix("/v1/agents/{project_id}")
+            url = _PARAM.sub(lambda m: pid if m.group(0) == "{project_id}" else "x", path)
+            r = await b.request(method, url, json=V1_BODIES.get(rest), headers=h)
+            refused = r.status_code in (403, 404) and r.json().get("detail") in (
+                core.LEVEL_TOO_LOW,
+                core.AGENT_NOT_FOUND,
+            )
+            if (method, path) in V1_EDITOR_ALLOWED:
+                if refused:
+                    wrong.append(f"{method} {url} -> {r.status_code} {r.text}, not reached")
+            elif (r.status_code, r.json().get("detail")) != (403, core.LEVEL_TOO_LOW):
+                wrong.append(f"{method} {url} -> {r.status_code} {r.text[:200]}, not 403")
+            leaked = [k for k, v in never.items() if v in r.text]
+            if r.is_success and leaked:
+                wrong.append(f"{method} {url} shows A's {leaked}")
+            if rest == "/messages" and r.status_code == 202:
+                turns.append(f"/v1/agents/{pid}/turns/{r.json()['id']}")
+        for turn in turns:  # B's builder turn ends before the test does
+            for _ in range(500):
+                if (await b.get(turn, headers=h)).json()["status"] in ("done", "failed"):
+                    break
+                await asyncio.sleep(0.01)
+        # A's other things by their own ids: not there
+        for url in (
+            f"/v1/agents/{never['other agent']}",
+            f"/v1/agents/{never['other employee agent']}",
+            f"/v1/skills/{A_SKILL}",
+            f"/v1/tasks/{ids['job_id']}",
+        ):
+            r = await b.get(url, headers=h)
+            if r.status_code != 404:
+                wrong.append(f"GET {url} -> {r.status_code}, not 404")
+        # nor does any of B's lists
+        for method, path in core.CALLS:
+            if method == "GET" and "{" not in path:
+                r = await b.get(path, headers=h)
+                if not r.is_success:
+                    wrong.append(f"GET {path} -> {r.status_code} {r.text[:200]}")
+                leaked = [k for k, v in never.items() if v in r.text]
+                if leaked:
+                    wrong.append(f"GET {path} shows A's {leaked}")
+        listed = [x["id"] for x in (await b.get("/v1/agents", headers=h)).json()["agents"]]
+        assert listed == [pid]  # the one shared agent; B has none of their own
+        assert not wrong, "\n".join(wrong)
+        await _shared_intact(a, ids, feedback=False)
+    finally:
+        await asyncio.wait_for(improve_run.wait_idle(), 30)  # an improvement B started ends here
         await a.aclose()
         await b.aclose()
 

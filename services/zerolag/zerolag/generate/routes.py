@@ -24,7 +24,7 @@ from zerolag.generate.build import (
     start_build,
 )
 from zerolag.proxy.limits import for_collaborator
-from zerolag.sharing.access import Agent, actor_of, actor_user_id_of
+from zerolag.sharing.access import Agent, actor_id_of, actor_of, actor_user_id_of, payer_id_of
 from zerolag.versions.store import current_build
 
 router = APIRouter(prefix="/api/projects", tags=["builds"])
@@ -49,7 +49,7 @@ async def get_build(access: Agent) -> dict[str, Any]:
     if build is None:
         raise HTTPException(status_code=404, detail="Not found")
     out = {**(await build_summary(db, project.id) or {}), "round": build.round}
-    if access.role == "collaborator":  # the owner's spending refusal stays theirs
+    if access.role != "owner":  # the owner's spending refusal stays theirs
         out["error"] = for_collaborator(out.get("error"))
     return out
 
@@ -76,6 +76,8 @@ async def rebuild(
             version,
             actor=actor_of(access),
             actor_user_id=actor_user_id_of(access),
+            actor_id=actor_id_of(access),
+            payer_id=payer_id_of(access),
         )
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -111,6 +113,8 @@ async def rebuild_template(
             slots,
             actor=actor_of(access),
             actor_user_id=actor_user_id_of(access),
+            actor_id=actor_id_of(access),
+            payer_id=payer_id_of(access),
         )
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

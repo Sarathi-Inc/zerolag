@@ -88,7 +88,7 @@ async def test_collaborator_message_records_author(app, kdb, upstream_mock):
 # --- what I can do ----------------------------------------------------------------------------
 
 
-async def test_project_reports_role(app):
+async def test_project_reports_role(app, kdb):
     owner, oid, helper, _hid, pid = await _shared(app)
     owner_email = await _email(app, oid)
     mine = (await owner.get(f"/api/projects/{pid}")).json()
@@ -506,7 +506,7 @@ async def test_owner_version_after_a_collaborator_removal_releases(
     assert (row.status, row.released_by) == ("approved", "agent")
 
 
-async def test_collaborator_builds_record_their_version(app, monkeypatch):
+async def test_collaborator_builds_record_their_version(app, kdb, monkeypatch):
     from zerolag.builder import routes as builder_routes
     from zerolag.generate import build as build_mod
     from zerolag.generate import routes as generate_routes
@@ -516,7 +516,7 @@ async def test_collaborator_builds_record_their_version(app, monkeypatch):
     helpers: list[str | None] = []
 
     async def capture(
-        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None
+        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None, **_kw
     ):
         seen.append(actor)
         helpers.append(actor_user_id)  # whose build counts toward the helper allowance
@@ -545,7 +545,7 @@ async def test_collaborator_builds_record_their_version(app, monkeypatch):
     await helper.aclose()
 
 
-async def test_collaborator_approve_records_their_version(app, monkeypatch):
+async def test_collaborator_approve_records_their_version(app, kdb, monkeypatch):
     from test_generate_build import _project as _plan_project
 
     from zerolag.builder import routes as builder_routes
@@ -555,7 +555,7 @@ async def test_collaborator_approve_records_their_version(app, monkeypatch):
     helpers: list[str | None] = []
 
     async def capture(
-        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None
+        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None, **_kw
     ):
         seen.append(actor)
         helpers.append(actor_user_id)  # whose build counts toward the helper allowance
@@ -621,7 +621,7 @@ async def test_collaborator_improvement_retry_hides_the_owners_limit(app, monkey
     await helper.aclose()
 
 
-async def test_stored_refusals_are_hidden_from_a_collaborator(app, monkeypatch):
+async def test_stored_refusals_are_hidden_from_a_collaborator(app, kdb, monkeypatch):
     """A build's error, the owner's refused turns in the chat, a saved-test run's error and an
     improvement's error: a collaborator never sees the owner's amount or contact."""
     fr = FakeRuns(*FIXED)
@@ -778,7 +778,7 @@ async def test_message_and_approve_replies_carry_access(app, kdb, monkeypatch, u
     from zerolag.builder import routes as builder_routes
 
     async def no_build(
-        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None
+        app_, db, project, prd_version, slots=None, actor="owner", actor_user_id=None, **_kw
     ):
         return None
 

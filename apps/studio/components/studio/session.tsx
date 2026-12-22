@@ -20,6 +20,11 @@ export function useSession(): Me {
   return user;
 }
 
+/** The signed-in user's email, or null outside SessionGuard (a test, a sample page). */
+export function useSessionEmail(): string | null {
+  return useContext(SessionContext)?.email ?? null;
+}
+
 /**
  * Checks the session once. No session sends the visitor to sign-in with a
  * `next` that brings them back; children render only for a signed-in user.

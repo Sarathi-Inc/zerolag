@@ -13,6 +13,7 @@ import {
 } from "@/lib/data";
 import { relativeTime } from "@/components/studio/agent-row";
 import { useRefreshAgent } from "@/components/studio/agent-context";
+import { useSessionEmail } from "@/components/studio/session";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { EmptyState } from "@/components/studio/empty-state";
 import { ImprovePanel, canImprove, triggerText } from "@/components/studio/improve-panel";
@@ -69,13 +70,33 @@ export const BY_OWNERS_TOOL = "from the owner's AI tool";
 /** Said, to a collaborator, of a change the owner made. */
 export const BY_OWNER = "by the owner";
 
+/** Said of a co-editor's change when their email isn't given (to an outside collaborator). */
+export const BY_COEDITOR = "by a co-editor";
+
 /** A Changes line that is not a version: who made it is named unless it was the reader (the
- *  owner reading their own). A collaborator is never "you": the server doesn't say which. */
-export function changeLineText(c: Pick<ChangeLine, "summary" | "actor">, when: string, collaborator = false): string {
+ *  owner reading their own; `me`, the reader's email, for a co-editor's own). An outside
+ *  collaborator is never "you": the server doesn't say which. */
+export function changeLineText(
+  c: Pick<ChangeLine, "summary" | "actor" | "actorEmail">,
+  when: string,
+  collaborator = false,
+  me: string | null = null,
+): string {
+  if (c.actor === "editor") {
+    const who = !c.actorEmail ? BY_COEDITOR : c.actorEmail === me ? "by you" : `by ${c.actorEmail}`;
+    return `${c.summary} · ${who} · ${when}`;
+  }
   if (c.actor === "collaborator") return `${c.summary} · ${BY_COLLABORATOR} · ${when}`;
   if (c.actor === "token") return `${c.summary} · ${collaborator ? BY_OWNERS_TOOL : BY_YOUR_TOOL} · ${when}`;
   if (c.actor !== "agent" && collaborator) return `${c.summary} · ${BY_OWNER} · ${when}`;
   return `${c.summary} · ${when}`;
+}
+
+/** Who made a version, when it was a collaborator or a co-editor (the reader's own: "By you"). */
+export function versionByline(c: Pick<ChangeLine, "actor" | "actorEmail">, me: string | null = null): string | null {
+  if (c.actor === "collaborator") return "By a collaborator";
+  if (c.actor !== "editor") return null;
+  return !c.actorEmail ? "By a co-editor" : c.actorEmail === me ? "By you" : `By ${c.actorEmail}`;
 }
 
 /** Fired on `window` after something outside the list (Undo in Self-improvement) changed the
@@ -128,11 +149,12 @@ function VersionItem({
   canRevert,
   goBack,
   onRevert,
-  byCollaborator,
+  byline,
   collaborator,
 }: {
   v: AgentVersion;
-  byCollaborator: boolean;
+  /** who made it, when it wasn't the owner ("By a collaborator", a co-editor's email) */
+  byline: string | null;
   /** the reader is a collaborator */
   collaborator: boolean;
   current: boolean;
@@ -154,7 +176,7 @@ function VersionItem({
           {/* an AI employee's version has no build, so no build test results */}
           {employee ? relativeTime(v.createdAt) : `${relativeTime(v.createdAt)} · ${testsText(v)}`}
         </p>
-        {byCollaborator ? <p className="text-[13px] text-muted">By a collaborator</p> : null}
+        {byline ? <p className="text-[13px] text-muted">{byline}</p> : null}
         {v.improvement ? <ImprovementDetails i={v.improvement} collaborator={collaborator} /> : null}
         {v.check && v.check.warnings.length > 0 ? (
           <div className="mt-1 flex flex-col gap-1 text-[13px] text-warning">
@@ -200,10 +222,13 @@ export function ChangesList({
   goBack = false,
   canRevert = true,
   collaborator = false,
+  me = null,
   onRevert,
 }: {
   /** the reader is a collaborator: who-did-what reads from their side */
   collaborator?: boolean;
+  /** the reader's email: a co-editor's own lines read "by you" */
+  me?: string | null;
   data: Changes;
   busy: boolean;
   employee?: boolean;
@@ -214,8 +239,10 @@ export function ChangesList({
   onRevert: (n: number) => void;
 }) {
   const currentPlan = data.versions.find((v) => v.number === data.current)?.planVersion;
-  const collaboratorVersions = new Set(
-    data.changes.filter((c) => c.kind === "version" && c.actor === "collaborator").map((c) => c.versionNumber),
+  const bylines = new Map(
+    data.changes
+      .filter((c) => c.kind === "version" && (c.actor === "collaborator" || c.actor === "editor"))
+      .map((c) => [c.versionNumber, versionByline(c, me)]),
   );
   type Row = { at: string; node: React.ReactNode };
   const rows: Row[] = [
@@ -230,7 +257,7 @@ export function ChangesList({
           busy={busy}
           employee={employee}
           canRevert={canRevert && (!employee || v.planVersion === currentPlan)}
-          byCollaborator={collaboratorVersions.has(v.number)}
+          byline={bylines.get(v.number) ?? null}
           collaborator={collaborator}
           goBack={goBack}
           onRevert={onRevert}
@@ -250,7 +277,7 @@ export function ChangesList({
                 {c.reason && !c.summary.includes(c.reason) ? <span className="block">{c.reason}</span> : null}
               </>
             ) : (
-              <>{changeLineText(c, relativeTime(c.createdAt), collaborator)}</>
+              <>{changeLineText(c, relativeTime(c.createdAt), collaborator, me)}</>
             )}
           </li>
         ),
@@ -270,12 +297,16 @@ export function ProjectChanges({
   projectId,
   template = "chat",
   collaborator = false,
+  editor = false,
 }: {
   projectId: string;
   template?: string;
-  /** the reader is a collaborator: no Go back, no Approve */
+  /** the reader isn't the owner: no Go back */
   collaborator?: boolean;
+  /** the reader is a co-editor: Approve stays (an outside collaborator has none) */
+  editor?: boolean;
 }) {
+  const me = useSessionEmail();
   const employee = template === "employee";
   const saved = canImprove(template);
   const [data, setData] = useState<Changes | null>(null);
@@ -346,6 +377,7 @@ export function ProjectChanges({
             onChanges={changed}
             employee={employee}
             collaborator={collaborator}
+            editor={editor}
           />
         </section>
       ) : null}
@@ -390,7 +422,7 @@ export function ProjectChanges({
             body={employee ? "Each approved plan is saved here as a version." : "Each ready build is saved here as a version."}
           />
         ) : (
-          <ChangesList data={data} busy={busy} employee={employee} goBack canRevert={!collaborator} collaborator={collaborator} onRevert={setAsking} />
+          <ChangesList data={data} busy={busy} employee={employee} goBack canRevert={!collaborator} collaborator={collaborator} me={me} onRevert={setAsking} />
         )}
       </section>
       {saved ? (

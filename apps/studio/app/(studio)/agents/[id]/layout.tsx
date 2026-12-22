@@ -67,14 +67,16 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
         }
         const a = found?.agent ?? null;
         const here = window.location.pathname;
-        const tab = landingTab(!!e, useStudio.getState().lastTabByAgent[id]);
-        const moved = redirectFor(here, id, !!e);
+        // a co-editor has no Runs or Deploy: a remembered or bookmarked one goes elsewhere
+        const editor = p?.draft.access?.role === "editor";
+        const tab = landingTab(!!e, useStudio.getState().lastTabByAgent[id], editor);
+        const moved = redirectFor(here, id, !!e, editor);
         if (a && moved !== null) {
           // an employee's old tab (its new home), or a tab this kind of agent doesn't have
           setRedirecting(moved);
           router.replace(moved);
-        } else if (a && here === base && tabPath(tab, !!e)) {
-          const to = `${base}${tabPath(tab, !!e)}`;
+        } else if (a && here === base && tabPath(tab, !!e, editor)) {
+          const to = `${base}${tabPath(tab, !!e, editor)}`;
           setRedirecting(to);
           router.replace(to);
         }
@@ -93,7 +95,8 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   if (redirecting !== null && pathname === redirecting) setRedirecting(null);
   // An old tab reached by an in-app link while this layout stays mounted: send it on too, and
   // render nothing of it (its catch-all page would say not found).
-  const movedNow = agent && redirecting === null ? redirectFor(pathname, id, !!employee) : null;
+  const editor = project?.draft.access?.role === "editor";
+  const movedNow = agent && redirecting === null ? redirectFor(pathname, id, !!employee, editor) : null;
   useEffect(() => {
     if (movedNow !== null) router.replace(movedNow);
   }, [movedNow, router]);
@@ -152,7 +155,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
             <AgentHeader agent={agent} />
           )}
           <div className="mt-6">
-            <AgentTabs agentId={id} active={active} tabs={tabsFor(!!employee)} />
+            <AgentTabs agentId={id} active={active} tabs={tabsFor(!!employee, editor)} />
           </div>
           <div className="pt-6">{children}</div>
         </AgentProvider>

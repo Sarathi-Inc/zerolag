@@ -1,12 +1,14 @@
 """`/v1` calls that change a built agent: start, keep and discard an improvement, revert to an
 earlier version, and set an AI employee's Can ask list. Needs `build`. Each runs the Studio's
-own logic as the owner.
+own logic as the token's person: the owner, or a co-editor for the improvement calls (revert
+and Can ask stay the owner's).
 
 With the token's `confirm_risky` on, keeping an improvement and reverting become confirmation
 requests when the agent is an AI employee (its new version is live at once) or deployed and
-running (it redeploys); a Can ask change does when the AI employee is active. The owner answers
-in Zerolag; approving runs the same logic as the owner ("owner" is the actor, as the Studio's
-own button), so a release or a redeploy starts in the background as it does there. With it
+running (it redeploys); a Can ask change does when the AI employee is active. The token's person
+answers in Zerolag; approving runs the same logic as them (the owner, or a co-editor keeping an
+improvement, their access decided again then), as the Studio's own button does, so a release
+or a redeploy starts in the background as it does there. With it
 off, the token's keep and revert run at once and are recorded as "token"."""
 
 from typing import Any
@@ -31,9 +33,16 @@ from zerolag.improve.start import Refused as ImproveRefused
 from zerolag.outside.keys import OutsideRefused
 from zerolag.public_api import requests
 from zerolag.public_api.body import created, json_body
-from zerolag.public_api.core import AGENT_NOT_FOUND, Ctx, Requested, agent, call, request_for
+from zerolag.public_api.core import (
+    AGENT_NOT_FOUND,
+    Ctx,
+    Requested,
+    agent,
+    call,
+    person_access,
+    request_for,
+)
 from zerolag.runtime.models import AgentRuntime
-from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import AgentAccess, actor_of
 from zerolag.versions import revert as reverting
 from zerolag.versions import store as versions_store
@@ -47,10 +56,6 @@ BAD_KEEP = "`accept_warnings` must be true or false."
 BAD_REASON = f"The reason must be text of at most {improver.MAX_REASON:,} characters."
 BAD_VERSION = "The version must be a whole number of 1 or more."
 BAD_MEMBERS = "`member_ids` must be a list of agent ids."
-
-
-def _access(db: AsyncSession, owner: User, project: Project) -> AgentAccess:
-    return AgentAccess(OwnerScope(db, owner.id), project, owner, "owner", owner)
 
 
 def _refused(e: ImproveRefused | reverting.Refused | CanAskError) -> OutsideRefused:
@@ -108,7 +113,7 @@ async def start_improvement(ctx: Ctx, project_id: str) -> Any:
 
 
 async def start_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     out = await improve_routes.start_improvement(ctx.owner, None, access, ctx.request)
     return {"id": out["id"]}
 
@@ -138,7 +143,7 @@ async def discard_improvement_view(
         body = improve_routes.DiscardBody(reason=reason)
     except ValidationError:
         raise OutsideRefused(422, BAD_REASON) from None
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     await _improvement(ctx.db, access.project, improvement_id)
     out = await improve_routes.discard_improvement(
         improvement_id, ctx.owner, None, access, ctx.request, body
@@ -217,7 +222,7 @@ async def keep_improvement_view(
 ) -> dict[str, Any]:
     if not isinstance(accept_warnings, bool):
         raise OutsideRefused(422, BAD_KEEP)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     project, db = access.project, ctx.db
     row = await _improvement(db, project, improvement_id)
     if await _goes_live(ctx, project):
@@ -265,7 +270,7 @@ async def _keep_as_owner(
         assert row is not None  # not stale
         if not set(_warnings(app.state.settings, row)) <= set(accepted):
             raise OutsideRefused(409, requests.OUT_OF_DATE)  # a warning the owner wasn't shown
-        access = _access(db, owner, project)
+        access = await person_access(db, owner, project, "edit")
         accept = payload.get("accept_warnings") is True and bool(accepted)
         done = await _keep(owner, access, request_for(app), str(pin["improvement"]), accept)
         await db.commit()
@@ -331,7 +336,7 @@ async def _revert(
 
 async def revert_version_view(ctx: Ctx, project_id: str, version: Any) -> dict[str, Any]:
     number = _version(version)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     project, db = access.project, ctx.db
     await _refuse_revert_early(db, project, number)
     if await _goes_live(ctx, project):
@@ -412,7 +417,7 @@ async def set_can_ask_view(ctx: Ctx, project_id: str, member_ids: Any) -> dict[s
     and the answer names only those it reaches."""
     if not isinstance(member_ids, list) or not all(isinstance(i, str) for i in member_ids):
         raise OutsideRefused(422, BAD_MEMBERS)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     project, db, token, owner_id = access.project, ctx.db, ctx.token, ctx.owner.id
     reach = None if token.all_agents else list(token.project_ids or [])
     if reach is not None:
@@ -461,6 +466,6 @@ async def _can_ask_as_owner(
         return _within(await _set_can_ask(app, db, owner.id, project.id, ids), shown)
 
 
-requests.register(KEEP, _keep_as_owner, _keep_stale, changes=_keep_changes)
+requests.register(KEEP, _keep_as_owner, _keep_stale, changes=_keep_changes, edit=True)
 requests.register(REVERT, _revert_as_owner, _revert_stale)
 requests.register(CAN_ASK, _can_ask_as_owner, _can_ask_stale)

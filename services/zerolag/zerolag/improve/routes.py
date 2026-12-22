@@ -36,12 +36,15 @@ from zerolag.proxy.limits import for_collaborator, json_for_collaborator
 from zerolag.proxy.tokens import token_kw
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import (
+    OWNER_ONLY,
     Agent,
     AgentAccess,
-    OwnerAgent,
+    actor_id_of,
     actor_of,
     employee_helper,
     helper_job_ids,
+    not_owner,
+    payer_id_of,
 )
 from zerolag.versions import cases as saved_cases
 from zerolag.versions import runs
@@ -160,10 +163,13 @@ async def _json(
     row: Improvement,
     collaborator: bool = False,
     helper: AgentAccess | None = None,
+    viewer: AgentAccess | None = None,
 ) -> dict[str, Any]:
-    """The improvement for the Studio; `collaborator`: shown to one of the agent's
-    collaborators, who can't approve it (only the owner can). `helper`: a collaborator on an
-    AI employee: the owner's cases show only pass or fail, and the owner's feedback none."""
+    """The improvement for the Studio; `collaborator`: shown to a co-editor or one of the
+    agent's collaborators (limit text redacted; an outside collaborator can't approve it). `helper`: a
+    collaborator on an AI employee: the owner's cases show only pass or fail, and the owner's
+    feedback none. `viewer`: who it is shown to (a co-editor sees feedback on runs they didn't
+    rate only as its correction and step)."""
     db, settings = scope.db, request.app.state.settings
     error = row.error
     results: list[Any] = []
@@ -194,7 +200,16 @@ async def _json(
         results = json_for_collaborator(results)
     feedback: list[dict[str, Any]] = []
     try:
-        feedback = [feedback_store.item_json(item, settings) for item in items]
+        feedback = [
+            feedback_store.item_json(
+                item,
+                settings,
+                viewer is None or feedback_store.whole_for(item, viewer.role, viewer.user.id),
+                viewer is None or viewer.role == "owner",
+                viewer.user.id if viewer is not None else None,
+            )
+            for item in items
+        ]
         if collaborator:
             feedback = json_for_collaborator(feedback)
     except ConnectionsError as e:
@@ -211,6 +226,8 @@ async def _json(
             proposed = await store.next_version_number(db, row.project_id)
     blocked = await _approve_blocked(db, settings, row)
     card = _scorecard(settings, row)
+    # Only an outside collaborator can't approve: the owner and co-editors put it live.
+    outside = collaborator if viewer is None else viewer.role == "collaborator"
     return {
         "id": row.id,
         "status": row.status,
@@ -231,7 +248,7 @@ async def _json(
         "results": results,
         "feedback": feedback,
         "error": for_collaborator(error) if collaborator else error,  # the owner's refusal
-        "canApprove": row.status == "review" and blocked is None and not collaborator,
+        "canApprove": row.status == "review" and blocked is None and not outside,
         "approveBlocked": for_collaborator(blocked) if collaborator else blocked,
         "canRetry": _retryable(row, card) and row.attempt < MAX_ATTEMPTS,
         "trigger": row.trigger,
@@ -309,13 +326,17 @@ async def start_improvement(
     try:
         # A collaborator's improvement is theirs: like the owner's, it waits for the owner.
         started = await start_mod.start(
-            request.app, project.id, actor_of(access), **token_kw(access.personal_token_id)
+            request.app,
+            project.id,
+            actor_of(access),
+            **token_kw(access.personal_token_id),
+            payer_id=payer_id_of(access),  # a co-editor's Improve is on their account
         )
     except start_mod.Refused as e:
-        detail = for_collaborator(e.sentence) if access.role == "collaborator" else e.sentence
+        detail = for_collaborator(e.sentence) if not_owner(access) else e.sentence
         raise HTTPException(status_code=e.status, detail=detail) from None
     row = await scope.get(Improvement, started.id)
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await scope.db.commit()
     return out
 
@@ -351,7 +372,7 @@ async def latest_improvement(access: Agent, request: Request) -> dict[str, Any]:
     open_ = any(r.status in ("running", "review") for r in rows)
     out = {
         "improvement": await _json(
-            request, scope, latest, access.role == "collaborator", await _helper(access)
+            request, scope, latest, not_owner(access), await _helper(access), access
         )
         if latest is not None
         else None,
@@ -368,7 +389,7 @@ async def get_improvement(iid: str, access: Agent, request: Request) -> dict[str
     row = await _improvement(scope, project, iid)
     if improve_run.end_if_interrupted(row):
         await scope.db.commit()
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await scope.db.commit()
     return out
 
@@ -414,9 +435,9 @@ async def retry_improvement(
     built_on = await db.get(Build, base.build_id) if base and base.build_id else None
     if built_on is not None and not await on_latest_template(db, built_on):
         raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)
-    capped = await _cap_reached(scope, request, project.owner_id)
+    capped = await _cap_reached(scope, request, payer_id_of(access) or project.owner_id)
     if capped:
-        detail = for_collaborator(capped) if access.role == "collaborator" else capped
+        detail = for_collaborator(capped) if not_owner(access) else capped
         raise HTTPException(status_code=429, detail=detail)
     if not runs.reserve(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
@@ -434,8 +455,14 @@ async def retry_improvement(
     except BaseException:
         runs.release(project.id)
         raise
-    improve_run.start(app, row.id, project.id, **token_kw(access.personal_token_id))
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    improve_run.start(
+        app,
+        row.id,
+        project.id,
+        **token_kw(access.personal_token_id),
+        **improve_run.payer_kw(payer_id_of(access)),  # a co-editor's Retry is on their account
+    )
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await db.commit()
     return out
 
@@ -445,13 +472,16 @@ async def approve_improvement(
     iid: str,
     _user: CurrentUser,
     _json_body: Json,
-    access: OwnerAgent,
+    access: Agent,
     request: Request,
     body: ApproveBody | None = None,
 ) -> dict[str, Any]:
     """Make the candidate the agent's next version, redeploy it when the agent is deployed,
     and move the feedback it fixes to live. An AI employee's next version is its base plan
-    version with the new rules; it is never deployed (`improve.release`)."""
+    version with the new rules; it is never deployed (`improve.release`). The owner or a
+    co-editor puts it live; an outside collaborator can't."""
+    if access.role == "collaborator":
+        raise HTTPException(status_code=403, detail=OWNER_ONLY)
     scope, project, project_id = access.scope, access.project, access.project.id
     app, db = request.app, scope.db
     row = await _improvement(scope, project, iid)  # another agent's proposal is a 404
@@ -461,9 +491,10 @@ async def approve_improvement(
         notice = await release_mod.release(
             app,
             iid,
-            actor_of(access),  # "token" for the owner's personal token
+            actor_of(access),  # "token" for the owner's personal token, "editor" a co-editor
             bool(body and body.accept_warnings),
             sentence=(body.sentence.strip() if body and body.sentence else None) or None,
+            actor_id=actor_id_of(access),
         )
     except start_mod.Refused as e:
         raise HTTPException(status_code=e.status, detail=e.sentence) from None
@@ -503,6 +534,6 @@ async def discard_improvement(
     )
     await db.commit()
     await _write_back(request, moved)
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await db.commit()
     return out

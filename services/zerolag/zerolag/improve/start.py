@@ -72,11 +72,17 @@ async def cap_reached(db: AsyncSession, settings: Any, owner_id: str, now: datet
 
 
 async def start(
-    app: Any, project_id: str, trigger: str, personal_token_id: str | None = None
+    app: Any,
+    project_id: str,
+    trigger: str,
+    personal_token_id: str | None = None,
+    payer_id: str | None = None,
 ) -> Improvement:
     """Start an improvement of the agent in the background (see the module); returns its row,
     committed and `running`. Raises `Refused`. `personal_token_id`: the personal token that
-    started it (its spend counts toward the token's cap)."""
+    started it (its spend counts toward the token's cap). `payer_id`: the co-editor who
+    pressed Improve (it runs on their account and caps); None: the owner's, as automatic
+    improvement always is."""
     assert trigger in IMPROVEMENT_TRIGGERS
     async with app.state.sessionmaker() as db:
         project = await db.get(Project, project_id, with_for_update=True)
@@ -120,7 +126,8 @@ async def start(
             raise Refused(REVIEW_WAITING)
         if await saved.count(db, project.id) == 0:
             raise Refused(NO_CASES)
-        capped = await cap_reached(db, app.state.settings, project.owner_id, datetime.now(UTC))
+        payer = payer_id or project.owner_id
+        capped = await cap_reached(db, app.state.settings, payer, datetime.now(UTC))
         if capped:
             raise Refused(capped, 429)
         if build is None:
@@ -149,5 +156,7 @@ async def start(
         except BaseException:
             runs.release(project.id)
             raise
-    improve_run.start(app, row.id, project_id, **token_kw(personal_token_id))
+    improve_run.start(
+        app, row.id, project_id, **token_kw(personal_token_id), **improve_run.payer_kw(payer_id)
+    )
     return row

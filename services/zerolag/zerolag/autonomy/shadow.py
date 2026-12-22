@@ -41,7 +41,7 @@ from zerolag.employees.cases import validate_employee_case
 from zerolag.employees.identity import NotAnEmployee, load_plan
 from zerolag.employees.plan import EmployeePlan
 from zerolag.employees.spec import KIND
-from zerolag.feedback.models import FeedbackItem
+from zerolag.feedback.models import TRUSTED, FeedbackItem
 from zerolag.generate.runner import CapReached, _cap_message
 from zerolag.improve import store as improve_store
 from zerolag.proxy.limits import is_limit_refusal
@@ -333,7 +333,7 @@ async def _bad(db: AsyncSession, job: AssistantJob) -> bool:
             FeedbackItem.project_id == job.agent_id,
             FeedbackItem.run_id == job.id,
             FeedbackItem.rating == "down",
-            FeedbackItem.source == "owner",
+            FeedbackItem.source.in_(TRUSTED),
         )
     )
     if down:

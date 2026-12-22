@@ -5,20 +5,16 @@ import { safeNext, withNext } from "@/lib/api";
 import {
   acceptInvite,
   agentShareLine,
-  cancelInviteLink,
-  createInviteLink,
   getSharing,
   isCollaborator,
   listSharedProjects,
   previewInvite,
   removeCollaborator,
-  SHARE_NOTE,
   type Changes,
   type Improvement,
   type InvitePreview,
   type Sharing,
 } from "@/lib/data";
-import { SharePanel, expiresText } from "@/components/studio/share-dialog";
 import { InviteView } from "@/components/studio/invite-view";
 import { ConversationSharing, SharingActions } from "@/components/studio/agent-header";
 import { SharedRosterRow } from "@/components/studio/agent-row";
@@ -88,17 +84,6 @@ describe("sharing data", () => {
     expect(await getSharing("prj_1")).toEqual(sharing);
     expect(call(f)[0]).toBe("/api/projects/prj_1/sharing");
 
-    f = mockFetch({ id: "lnk_2", url: "https://zl.test/invite/abc", expiresAt: "2026-12-22T10:00:00Z" }, 201);
-    expect((await createInviteLink("prj_1")).url).toBe("https://zl.test/invite/abc");
-    expect(call(f)[0]).toBe("/api/projects/prj_1/invite-links");
-    expect(call(f)[1].method).toBe("POST");
-    expect(call(f)[1].body).toBe("{}");
-
-    f = mockFetch(null, 204);
-    await cancelInviteLink("prj_1", "lnk_1");
-    expect(call(f)[0]).toBe("/api/projects/prj_1/invite-links/lnk_1");
-    expect(call(f)[1].method).toBe("DELETE");
-
     f = mockFetch(null, 204);
     await removeCollaborator("prj_1", "usr_2");
     expect(call(f)[0]).toBe("/api/projects/prj_1/collaborators/usr_2");
@@ -133,49 +118,6 @@ describe("sharing data", () => {
   it("leaves out the owner's share line when the numbers are hidden", () => {
     const today = { spentUsd: 1, accountSpentUsd: null, capUsd: null, agentSpentUsd: null, agentCapUsd: null, resetsAt: "" };
     expect(agentShareLine(today)).toBeNull();
-  });
-});
-
-describe("Share dialog", () => {
-  const panel = (over: object = {}) =>
-    render(SharePanel, {
-      sharing,
-      newUrl: null,
-      busy: false,
-      error: null,
-      onCreate: noop,
-      onCopy: noop,
-      onRemove: noop,
-      onCancelLink: noop,
-      ...over,
-    });
-
-  it("lists collaborators and open links, with the note", () => {
-    const h = panel();
-    expect(h).toContain("Create invite link");
-    expect(h).toContain("bo@example.com");
-    expect(h).toContain("Remove");
-    expect(h).toContain(expiresText("2026-12-22T10:00:00Z"));
-    expect(h).toContain("Cancel");
-    expect(h).toContain(SHARE_NOTE);
-    expect(SHARE_NOTE).toBe("Anyone who opens this link while signed in can help with this agent. It works once and expires in 7 days.");
-  });
-
-  it("shows a new link with Copy", () => {
-    const h = panel({ newUrl: "https://zl.test/invite/abc" });
-    expect(h).toContain("https://zl.test/invite/abc");
-    expect(h).toContain("Copy");
-  });
-
-  it("says when nobody is invited yet, and shows errors", () => {
-    const h = panel({ sharing: { collaborators: [], links: [] }, error: "This agent already has 10 collaborators." });
-    expect(h).toContain("No collaborators yet");
-    expect(h).toContain("This agent already has 10 collaborators.");
-    expect(h).toContain('role="alert"');
-  });
-
-  it("dates a link's expiry", () => {
-    expect(expiresText("2026-12-22T10:00:00Z")).toBe("Expires 22 Dec 2026");
   });
 });
 

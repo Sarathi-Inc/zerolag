@@ -29,16 +29,9 @@ def _iso(dt: datetime) -> str:
 
 
 @router.post("/api/projects/{project_id}/invite-links", status_code=201)
-async def create_invite_link(access: OwnerAgent, db: Db, request: Request) -> dict:
-    pid = access.project.id
-    if await service.collaborator_count(db, pid) >= service.MAX_COLLABORATORS:
-        raise HTTPException(status_code=409, detail=service.MESSAGES["full"])
-    link, token = await service.create_link(db, pid, access.user.id)
-    return {
-        "id": link.id,
-        "url": service.link_url(request.app.state.settings, token),
-        "expiresAt": _iso(link.expires_at),
-    }
+async def create_invite_link(access: OwnerAgent) -> dict:
+    """Retired: the owner adds colleagues as co-editors instead."""
+    raise HTTPException(status_code=409, detail=service.NO_NEW_LINKS)
 
 
 @router.get("/api/projects/{project_id}/sharing")

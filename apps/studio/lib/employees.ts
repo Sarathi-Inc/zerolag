@@ -129,7 +129,7 @@ export interface RoutineRun {
 
 export interface EmployeeDetail extends EmployeeSummary {
   /** the owner's, or a person's it is shared with for use (their own thread, routines and runs) */
-  access?: "owner" | "use";
+  access?: "owner" | "use" | "edit";
   owner_email?: string | null;
   routines: Routine[];
   /** the last 20 runs (routines' and outside tasks'), newest first */
@@ -222,6 +222,13 @@ export function loadEmployee(projectId: string, collaborator: boolean): Promise<
     : listEmployees().then((all) => employeeFor(all, projectId));
   return found.catch(() => null);
 }
+
+/** Which chat a role gets on an AI employee: the owner's (threads, routines, helpers' threads), a
+ *  collaborator's helper-mode test conversation (outside the organisation only), or, for a
+ *  co-editor, their own conversation and routines as themselves, like a person it is shared with. */
+export type ChatKind = "owner" | "helper" | "person";
+export const chatKindFor = (role: "owner" | "editor" | "collaborator" | "use"): ChatKind =>
+  role === "collaborator" ? "helper" : role === "editor" || role === "use" ? "person" : "owner";
 
 /** The employee behind a project, if the project is one. */
 export const employeeFor = (all: EmployeeSummary[], projectId: string) =>

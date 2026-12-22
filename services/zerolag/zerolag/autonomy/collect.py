@@ -382,7 +382,7 @@ async def window_stats(
             FeedbackItem.rating == "down",
             # a lead's send-backs feed improvements, never a rollback or drift verdict:
             # older baselines have none, so a lead's normal send-backs would look like a drop
-            FeedbackItem.source.in_(("owner", "caller")),
+            FeedbackItem.source.in_(("owner", "editor", "caller")),
         )
     )
     return Stats(

@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from zerolag.accounts.models import User
 from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
 from zerolag.builder.routes import CurrentUser, Json
@@ -27,8 +28,11 @@ from zerolag.sharing.access import (
     Agent,
     AgentAccess,
     OwnerAgent,
+    actor_id_of,
     actor_of,
     employee_helper,
+    not_owner,
+    payer_id_of,
 )
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
@@ -62,7 +66,11 @@ class RevertBody(BaseModel):
     version: int = Field(ge=1)
 
 
-async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[str, Any]:
+async def _changes(
+    scope: OwnerScope, project: Project, settings: Any, *, names: bool = True
+) -> dict[str, Any]:
+    """`names`: the Changes lines name the co-editor or collaborator who made each (their
+    email), for the owner and co-editors; an outside collaborator reads no one's email."""
     db = scope.db
     versions = list(
         await db.scalars(
@@ -103,6 +111,13 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
         if v.kind == "improve":
             entry["improvement"] = improvements.get(v.number)
         out_versions.append(entry)
+    changes = await store.list_changes(db, project.id)
+    people = [c.actor_id for c in changes if c.actor_id is not None] if names else []
+    emails = (
+        dict((await db.execute(select(User.id, User.email).where(User.id.in_(people)))).all())
+        if people
+        else {}
+    )
     return {
         "current": current.number if current else None,
         # an AI employee's learned rules on its current version (its Role shows them);
@@ -119,16 +134,24 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
                 "createdAt": _iso(c.created_at),
                 # "agent" for a change it made by itself (a rollback), with its reason
                 "actor": c.actor,
+                # a co-editor's or collaborator's email (None for the owner, a token, the agent)
+                "actorEmail": emails.get(c.actor_id) if c.actor_id else None,
                 "reason": c.reason,
             }
-            for c in await store.list_changes(db, project.id)
+            for c in changes
         ],
     }
 
 
 @router.get("/{project_id}/changes")
 async def get_changes(access: Agent, request: Request) -> dict[str, Any]:
-    return await _changes(access.scope, access.project, request.app.state.settings)
+    # an outside collaborator is outside the owner's organisation: no colleague's email
+    return await _changes(
+        access.scope,
+        access.project,
+        request.app.state.settings,
+        names=access.role != "collaborator",
+    )
 
 
 @router.post("/{project_id}/changes/revert")
@@ -226,6 +249,7 @@ async def add_case(
             "Added a saved test case.",
             None,
             who,
+            actor_id_of(access),
         )
     except saved.CaseRefused as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
@@ -278,10 +302,16 @@ async def edit_case(
     if who in NOT_OWNER:
         row.source = who
     elif row.source in NOT_OWNER:
-        row.source = "owner"
+        row.source = who  # the owner's or a co-editor's: trusted again
     await db.flush()
     await store.record_change(
-        db, project.id, project.owner_id, "case_edited", "Edited a saved test case.", actor=who
+        db,
+        project.id,
+        project.owner_id,
+        "case_edited",
+        "Edited a saved test case.",
+        actor=who,
+        actor_id=actor_id_of(access),
     )
     await db.commit()
     await db.refresh(row)
@@ -305,6 +335,7 @@ async def remove_case(case_id: str, access: Agent) -> Response:
         "case_removed",
         "Removed a saved test case.",
         actor=actor_of(access),
+        actor_id=actor_id_of(access),
     )
     await db.commit()
     return Response(status_code=204)
@@ -369,6 +400,7 @@ async def start_run(
         build_id,
         actor,
         **token_kw(access.personal_token_id),
+        payer_id=payer_id_of(access),
     )
     return {"id": run.id}
 
@@ -420,9 +452,7 @@ async def get_latest_run(access: Agent, request: Request) -> dict[str, Any]:
     )
     if run is None:
         raise HTTPException(status_code=404, detail="No test runs yet for this agent.")
-    return await _run_json(
-        scope, request, run, access.role == "collaborator", await employee_helper(access)
-    )
+    return await _run_json(scope, request, run, not_owner(access), await employee_helper(access))
 
 
 @router.get("/{project_id}/cases/runs/{run_id}")
@@ -431,6 +461,4 @@ async def get_run(run_id: str, access: Agent, request: Request) -> dict[str, Any
     run = await scope.get(CaseRun, run_id)
     if run.project_id != project.id:
         raise HTTPException(status_code=404, detail="Not found")
-    return await _run_json(
-        scope, request, run, access.role == "collaborator", await employee_helper(access)
-    )
+    return await _run_json(scope, request, run, not_owner(access), await employee_helper(access))

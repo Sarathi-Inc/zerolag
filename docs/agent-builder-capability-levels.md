@@ -381,14 +381,21 @@ work and nothing it started goes live.
 **Status:** design approved 2026-12-18
 (`docs/superpowers/specs/2026-12-18-level10-organisations-design.md`). Plan 1 (organisations,
 roles, invites, departments, the one access check and its route sweep, the Organisation page)
-deployed 2026-12-19. Plan 2a (using shared AI employees) built 2026-12-19, not merged yet: an owner
+deployed 2026-12-19. Plan 2a (using shared AI employees) built 2026-12-19, deployed 2026-12-20: an owner
 shares an AI employee for use with their organisation or one department; each person uses it as
 themselves (their apps, approvals, "Always allow" rules, memory and cost; their routines start off
 until they choose "Run this for me"); their feedback reaches the owner without their data; a share
 reaches only the owner's organisation and stops at once when withdrawn or when the person leaves.
-Plan 2b brings co-editing (edit shares), copies, and sharing chat and io agents and skills;
-personal tokens don't reach shared AI employees yet. Budget and platform admin come in a later
-plan.
+Plan 2b (co-editors and personal tokens) built 2026-12-22, not merged yet: an owner names up to 10
+colleagues as co-editors (edit shares to one person in their organisation), who change the agent
+through the builder like the owner, may put an AI employee's plan or changes live, pay for the
+building and tests they start, and never see the owner's other agents, connections, knowledge,
+skills, usage, activity or the private content of feedback they didn't rate; deploying, sharing,
+autonomy, outside access, Can ask, team builds and revert stay the owner's. Collaborators in the
+owner's organisation became co-editors; those outside it keep helper mode; no new invite links.
+Personal tokens reach agents shared with their person at that person's level (an explicit list
+reaches only what it names; outside addresses stay the owner's). Plan 2c is next: copies, sharing
+skills from the library, and shared chat and io agents on the Try page. Budget and platform admin come in a later plan.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default

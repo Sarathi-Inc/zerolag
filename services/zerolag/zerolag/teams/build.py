@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
 from zerolag.builder.change import has_ready_build, is_built_agent, latest_approved
 from zerolag.builder.loop import ERROR_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
@@ -111,16 +112,20 @@ async def approve_team(
     lead: Project,
     latest: PrdVersion,
     personal_token_id: str | None = None,
+    *,
+    editor: User | None = None,
+    kept: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Approve the lead's team plan (`latest`) and start its team build. The caller holds the
     lead's row lock and has checked its state. Commits. Raises `TeamRefused`.
     `personal_token_id`: the personal token that approved it (its members' builds count
     toward the token's cap, a member out of its reach is not found, and the versions the
-    team build makes are recorded as "token")."""
+    team build makes are recorded as "token"). `editor`: the co-editor approving it: a member
+    the owner didn't name (`kept`) must be one they can edit themselves (`check_team`)."""
     team = TeamPlan.model_validate(latest.data["team"])
     owner_id = lead.owner_id
     reach = await tokens.limited_reach(db, personal_token_id)
-    refusal = await check_team(db, owner_id, lead.id, team, reach)
+    refusal = await check_team(db, owner_id, lead.id, team, reach, editor=editor, kept=kept)
     if refusal is not None:
         raise TeamRefused(refusal)
     drafts = await drafts_of(db, lead.id)
@@ -170,7 +175,13 @@ async def approve_team(
     )
     db.add(row)
     await db.commit()  # the team build's own sessions must see the rows
-    spawn(app, lead.id, row.id, **token_kw(personal_token_id))
+    spawn(
+        app,
+        lead.id,
+        row.id,
+        **token_kw(personal_token_id),
+        payer_id=editor.id if editor is not None else None,
+    )
 
 
 async def end_dropped_team(db: AsyncSession, lead: Project, latest: PrdVersion) -> None:
@@ -264,34 +275,43 @@ def spawn(
     lead_project_id: str,
     team_build_id: str,
     personal_token_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """Run the team build in the background. It is one of the build tasks, so shutdown
     (`stop_builds`) cancels it like any build. `personal_token_id`: the personal token that
     started it (its spend counts toward the token's cap, and the versions it makes are
-    recorded as "token"; else "owner")."""
+    recorded as "token"; else "owner"). `payer_id`: the co-editor who approved it (its
+    members' builds are spent on their account, and its versions are recorded as theirs)."""
     _running.add(lead_project_id)
-    actor = TOKEN if personal_token_id is not None else "owner"
-    work = _run_tracked(app, lead_project_id, team_build_id, actor)
+    actor = TOKEN if personal_token_id is not None else "editor" if payer_id else "owner"
+    work = _run_tracked(app, lead_project_id, team_build_id, actor, payer_id)
     task = asyncio.create_task(run_acting_for(personal_token_id, work))
     build_mod._tasks.add(task)
     task.add_done_callback(build_mod._tasks.discard)
 
 
 async def _run_tracked(
-    app: FastAPI, lead_project_id: str, team_build_id: str, actor: str = "owner"
+    app: FastAPI,
+    lead_project_id: str,
+    team_build_id: str,
+    actor: str = "owner",
+    payer_id: str | None = None,
 ) -> None:
     try:
-        await run_team_build(app, team_build_id, actor)
+        await run_team_build(app, team_build_id, actor, payer_id)
     finally:
         _running.discard(lead_project_id)
 
 
-async def run_team_build(app: FastAPI, team_build_id: str, actor: str = "owner") -> None:
+async def run_team_build(
+    app: FastAPI, team_build_id: str, actor: str = "owner", payer_id: str | None = None
+) -> None:
     """Run the team build's unfinished steps in order, then activate the lead. Never raises
     (except cancellation at shutdown: the team build stays `building`, and startup recovery
-    marks it failed). `actor`: who approved it, recorded on the versions it makes."""
+    marks it failed). `actor`: who approved it, recorded on the versions it makes;
+    `payer_id`: the co-editor who did (named on them, and paying for its builds)."""
     try:
-        await _run(app, team_build_id, actor)
+        await _run(app, team_build_id, actor, payer_id)
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -302,7 +322,7 @@ async def run_team_build(app: FastAPI, team_build_id: str, actor: str = "owner")
             log.exception("could not record the failure of team build %s", team_build_id)
 
 
-async def _run(app: FastAPI, team_build_id: str, actor: str) -> None:
+async def _run(app: FastAPI, team_build_id: str, actor: str, payer_id: str | None = None) -> None:
     async with app.state.sessionmaker() as s:
         row = await s.get(TeamBuild, team_build_id)
         if row is None or row.status != "building":
@@ -318,9 +338,9 @@ async def _run(app: FastAPI, team_build_id: str, actor: str) -> None:
             ):  # a restart came after the member finished, before its step was marked done
                 error = None
             elif step["action"] == "build":
-                error = await _build_member(app, step["project_id"], actor)
+                error = await _build_member(app, step["project_id"], actor, payer_id)
             elif step["action"] == "activate":
-                error = await _activate_member(app, step["project_id"], actor)
+                error = await _activate_member(app, step["project_id"], actor, payer_id)
             else:
                 error = None
         except Exception:  # the member's step failed, not the lead's
@@ -330,7 +350,7 @@ async def _run(app: FastAPI, team_build_id: str, actor: str) -> None:
             await _fail(app, team_build_id, i, error)
             return
         await _set_step(app, team_build_id, i, "done")
-    await _finish_lead(app, team_build_id, actor)
+    await _finish_lead(app, team_build_id, actor, payer_id)
 
 
 async def _already_done(app: FastAPI, project_id: str) -> bool:
@@ -351,7 +371,9 @@ async def _set_step(app: FastAPI, team_build_id: str, index: int, status: str) -
         await s.commit()
 
 
-async def _build_member(app: FastAPI, project_id: str, actor: str) -> str | None:
+async def _build_member(
+    app: FastAPI, project_id: str, actor: str, payer_id: str | None = None
+) -> str | None:
     """Build the member's latest approved plan and wait for it: None when it is ready, else
     the build's plain error sentence."""
     started = ran = False
@@ -371,7 +393,9 @@ async def _build_member(app: FastAPI, project_id: str, actor: str) -> str | None
             started, build_id = True, build.id
         ran = True
         # never raises; frees the slot; the version it makes is `actor`'s
-        await build_mod.run_build(app, project_id, build_id, actor=actor)
+        await build_mod.run_build(
+            app, project_id, build_id, actor=actor, actor_id=payer_id, payer_id=payer_id
+        )
     finally:
         if started and not ran:
             build_mod._running.discard(project_id)
@@ -382,7 +406,9 @@ async def _build_member(app: FastAPI, project_id: str, actor: str) -> str | None
         return (done.error if done is not None else None) or ERROR_MESSAGE
 
 
-async def _activate_member(app: FastAPI, project_id: str, actor: str) -> str | None:
+async def _activate_member(
+    app: FastAPI, project_id: str, actor: str, payer_id: str | None = None
+) -> str | None:
     """Activate the employee member at its latest approved plan."""
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id, with_for_update=True)
@@ -390,7 +416,7 @@ async def _activate_member(app: FastAPI, project_id: str, actor: str) -> str | N
         if project is None or approved is None:
             return MEMBER_NOT_FOUND
         before = await current_version(s, project_id)
-        await activate(s, project, approved.version, actor=actor)
+        await activate(s, project, approved.version, actor=actor, actor_id=payer_id)
         project.status = "ready"
         after = await current_version(s, project_id)
         owner_id = project.owner_id
@@ -418,7 +444,9 @@ def _join(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-async def _finish_lead(app: FastAPI, team_build_id: str, actor: str) -> None:
+async def _finish_lead(
+    app: FastAPI, team_build_id: str, actor: str, payer_id: str | None = None
+) -> None:
     async with app.state.sessionmaker() as s:
         row = await s.get(TeamBuild, team_build_id, with_for_update=True)
         if row is None:
@@ -430,7 +458,7 @@ async def _finish_lead(app: FastAPI, team_build_id: str, actor: str) -> None:
             return
         owner_id = row.owner_id
         before = await current_version(s, lead.id)
-        await activate(s, lead, row.prd_version, actor=actor)
+        await activate(s, lead, row.prd_version, actor=actor, actor_id=payer_id)
         try:
             await set_can_ask(s, owner_id, lead.id, [st["project_id"] for st in row.steps])
         except CanAskError as exc:

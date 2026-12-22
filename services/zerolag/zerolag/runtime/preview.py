@@ -54,7 +54,7 @@ from zerolag.runtime.target import (
     container_name,
     preview_volume_name,
 )
-from zerolag.sharing.access import Agent
+from zerolag.sharing.access import Agent, payer_id_of
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +81,7 @@ UNREADABLE_MESSAGE = "Your agent sent a reply Zerolag couldn't read."
 REJECTED_MESSAGE = "The agent rejected Zerolag's test session — start it again."
 HIDDEN_MESSAGE = "The agent's reply couldn't be shown."
 TOO_MANY_MESSAGE = "You already have two test sessions running — end one first."
+TAKEN_MESSAGE = "Someone else is starting a test session of this agent. Try again in a moment."
 NOT_A_TASK_MESSAGE = "This agent doesn't run long tasks, so there is nothing to show here."
 TASK_BODY_MESSAGE = "Send the task as a JSON object."
 TASK_LIMITS_MESSAGE = "The task's limits must be a JSON object."
@@ -105,6 +106,13 @@ class PreviewSession:
     volumes: dict[str, str] = field(default_factory=dict)
     # The built plan's task time limit in minutes (None: unreadable), for the task clamp.
     plan_minutes: float | None = None
+    # Whose account the session's token spends on: the owner's, or the co-editor who
+    # started it ("" means the owner's). Only that person's requests use the session.
+    payer_id: str = ""
+
+    @property
+    def payer(self) -> str:
+        return self.payer_id or self.owner_id
 
 
 class _NotReady(Exception):
@@ -115,6 +123,10 @@ class _TooMany(Exception):
     pass
 
 
+class _Taken(Exception):
+    """Someone else's start of this project's test session keeps going first."""
+
+
 # `expected` for stop_preview: ANY stops whatever runs; None only a record with no session.
 ANY: Any = object()
 
@@ -123,7 +135,7 @@ def init_state(app: FastAPI) -> None:
     app.state.preview_keys = {}  # project id -> the session's AGENT_API_KEY (memory only)
     app.state.previews = {}  # project id -> PreviewSession
     app.state.preview_starts = {}  # project id -> the start in flight
-    app.state.preview_start_owners = {}  # project id -> owner, while its start is in flight
+    app.state.preview_start_owners = {}  # project id -> payer, while its start is in flight
     app.state.preview_locks = {}  # project id -> lock serialising its start and stop
     app.state.preview_reaper = None
 
@@ -153,12 +165,16 @@ def _live(app: FastAPI, project_id: str, now: datetime) -> PreviewSession | None
 # --- start / stop / reap --------------------------------------------------------------------
 
 
-async def _start(app: FastAPI, project_id: str) -> PreviewSession:
+async def _start(app: FastAPI, project_id: str, payer_id: str | None = None) -> PreviewSession:
     async with _lock(app, project_id):
-        return await _start_locked(app, project_id)
+        return await _start_locked(app, project_id, payer_id)
 
 
-async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
+async def _start_locked(
+    app: FastAPI, project_id: str, payer_id: str | None = None
+) -> PreviewSession:
+    """`payer_id`: the co-editor starting it (the session's token is theirs); None: the
+    owner. A live session of someone else's is replaced: nobody spends on another's token."""
     target = app.state.target
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id)
@@ -168,6 +184,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
         runtime = await agents.runtime_for(s, project)
         ref = runtime.slug or project.id
         owner_id, build_id, runtime_id = project.owner_id, build.id, runtime.id
+        payer = payer_id or owner_id
         model = await agents.model_of(s, build)
         tools = await agents.tools_of(s, build)
         task = await agents.task_of(s, build)
@@ -177,6 +194,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     if (
         current is not None
         and current.build_id == build_id
+        and current.payer == payer
         and await target.status(current.container) == "running"
     ):
         return current
@@ -192,10 +210,12 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
         # Issued after the image build, so the session gets the token's full lifetime.
         plaintext, token = await issue_token(
             s,
-            owner_id,
+            payer,
             "preview",
             TOKEN_NAME,
-            agent_id=runtime_id,
+            # a co-editor's token carries the project: the agent's knowledge resolves through
+            # their edit share, and the owner's runtime counts only the owner's spend
+            agent_id=runtime_id if payer == owner_id else project_id,
             tools=tools,
             max_tool_calls=agents.tool_call_limit(task) if task else None,
             long_running=task is not None,
@@ -208,6 +228,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
         name, token.id, build_id, owner_id, started, started + lifetime, plaintext,
         task=task is not None, tag=tag, volumes=volumes,
         plan_minutes=plan_time_minutes(task) if task else None,
+        payer_id="" if payer == owner_id else payer,
     )  # fmt: skip
     key = secrets.token_urlsafe(32)
     app.state.previews[project_id] = session
@@ -247,38 +268,48 @@ def _retrieve(task: "asyncio.Task[Any]") -> None:
 
 
 def _sessions_of(app: FastAPI, owner_id: str, besides: str) -> int:
-    """The owner's other live or starting sessions."""
+    """The other live or starting sessions spending on this person's account (`owner_id`)."""
     now = _now()
     live = {
         pid
         for pid, sess in app.state.previews.items()
-        if sess.owner_id == owner_id and _live(app, pid, now) is not None
+        if sess.payer == owner_id and _live(app, pid, now) is not None
     }
     starting = {p for p, o in app.state.preview_start_owners.items() if o == owner_id}
     return len((live | starting) - {besides})
 
 
-async def ensure_preview(app: FastAPI, project_id: str, owner_id: str) -> PreviewSession:
+async def ensure_preview(
+    app: FastAPI, project_id: str, owner_id: str, payer_id: str | None = None
+) -> PreviewSession:
     """Start the project's preview, or join the start in flight, or return the running one.
     The start runs in its own task, so a dropped request doesn't abandon it half-way.
-    Raises `_TooMany` when the owner already has MAX_SESSIONS other sessions."""
+    `payer_id`: the co-editor starting it (None: the owner); a session or start of someone
+    else's is replaced by theirs. Raises `_TooMany` when that person already has
+    MAX_SESSIONS other sessions, or `_Taken` when another person's start keeps winning."""
+    payer = payer_id or owner_id
     starts: dict[str, asyncio.Task[PreviewSession]] = app.state.preview_starts
-    task = starts.get(project_id)
-    if task is None:
-        # No await between the count and registering the start: the cap can't be raced.
-        if _sessions_of(app, owner_id, project_id) >= MAX_SESSIONS:
-            raise _TooMany
-        task = asyncio.create_task(_start(app, project_id))
-        starts[project_id] = task
-        app.state.preview_start_owners[project_id] = owner_id
+    for _ in range(2):  # a start in flight for someone else: wait for it, then replace it
+        task = starts.get(project_id)
+        if task is None:
+            # No await between the count and registering the start: the cap can't be raced.
+            if _sessions_of(app, payer, project_id) >= MAX_SESSIONS:
+                raise _TooMany
+            task = asyncio.create_task(_start(app, project_id, payer_id))
+            starts[project_id] = task
+            app.state.preview_start_owners[project_id] = payer
 
-        def done(_t: "asyncio.Task[Any]") -> None:
-            starts.pop(project_id, None)
-            app.state.preview_start_owners.pop(project_id, None)
+            def done(_t: "asyncio.Task[Any]", task=task) -> None:
+                if starts.get(project_id) is task:
+                    starts.pop(project_id, None)
+                    app.state.preview_start_owners.pop(project_id, None)
 
-        task.add_done_callback(done)
-        task.add_done_callback(_retrieve)
-    return await asyncio.shield(task)
+            task.add_done_callback(done)
+            task.add_done_callback(_retrieve)
+        session = await asyncio.shield(task)
+        if session.payer == payer:
+            return session
+    raise _Taken
 
 
 async def stop_preview(app: FastAPI, project_id: str, expected: Any = ANY) -> None:
@@ -421,7 +452,9 @@ async def _owned(request: Request, access: Agent) -> Project:
     """The owner or a collaborator (who acts as the owner). Resolved before the body is
     validated, so a stranger's project is a 404 first. A collaborator's replies hide the
     owner's spending refusals (`_seen`)."""
-    request.state.collaborator = access.role == "collaborator"
+    request.state.collaborator = access.role != "owner"  # a co-editor or a collaborator
+    # whose account the person's test session spends on: a co-editor's own, else the owner's
+    request.state.payer = payer_id_of(access) or access.project.owner_id
     await access.scope.db.commit()  # hold no connection while the agent starts or answers
     return access.project
 
@@ -448,7 +481,11 @@ async def start_preview(request: Request, _json: Json, project: Owned) -> dict[s
     if project.status != "ready":
         raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE)
     try:
-        session = await ensure_preview(request.app, project.id, project.owner_id)
+        session = await ensure_preview(
+            request.app, project.id, project.owner_id, _payer(request, project) or None
+        )
+    except _Taken:
+        raise HTTPException(status_code=409, detail=TAKEN_MESSAGE) from None
     except _TooMany:
         raise HTTPException(status_code=409, detail=TOO_MANY_MESSAGE) from None
     except _NotReady:
@@ -473,6 +510,8 @@ async def get_preview(request: Request, project: Owned) -> dict[str, Any]:
     if project.id in request.app.state.preview_starts:
         return _state("starting")
     session = _live(request.app, project.id, _now())
+    if session is not None and session.payer != _payer(request, project):
+        session = None  # someone else's session: theirs to use, never this person's
     return _state("running", session) if session else _state("stopped")
 
 
@@ -494,7 +533,8 @@ async def _open_session(
     app = request.app
     session: PreviewSession | None = app.state.previews.get(project.id)
     key: str | None = app.state.preview_keys.get(project.id)
-    if session is None or key is None:
+    if session is None or key is None or session.payer != _payer(request, project):
+        # another person's session spends on their account: this person starts their own
         raise HTTPException(status_code=409, detail=NOT_STARTED_MESSAGE)
     now = _now()
     if now >= session.expires_at:
@@ -573,6 +613,11 @@ async def _proxy(
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE) from None
     # the agent's JSON, as is (a collaborator never sees the owner's limit in it)
     return JSONResponse(_seen(request, content), status_code=r.status_code)
+
+
+def _payer(request: Request, project: Project) -> str:
+    """Whose account this person's test session spends on (`_owned`)."""
+    return getattr(request.state, "payer", None) or project.owner_id
 
 
 def _collaborator(request: Request) -> bool:

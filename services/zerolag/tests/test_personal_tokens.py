@@ -26,7 +26,7 @@ from zerolag.proxy.tokens import hash_token
 
 PW = "correct horse battery"
 URL = "/api/personal-tokens"
-NOT_YOURS = "Choose agents you own."
+NOT_YOURS = "Choose agents you own or that are shared with you."
 BAD_TOKEN = "That token isn't valid."
 NOT_FOUND = "That token wasn't found."
 TOKEN_REVOKED = "This task was cancelled because its token was revoked."

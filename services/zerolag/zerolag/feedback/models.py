@@ -25,7 +25,19 @@ from zerolag.ids import new_id
 # "user": someone using the owner's shared AI employee rated their own run (Level 10): only
 # their comment and the step that went wrong are kept, never their request, chat, answer or
 # app results (`rater_id` is who, never shown to the owner).
-SOURCES = ("owner", "caller", "rollback", "drift", "collaborator", "handoff", "token", "user")
+SOURCES = (
+    "owner",
+    "caller",
+    "rollback",
+    "drift",
+    "collaborator",
+    "handoff",
+    "token",
+    "user",
+    "editor",
+)
+# Ratings Level 8 trusts as the owner's own: the owner's, and a co-editor's.
+TRUSTED = ("owner", "editor")
 RATINGS = ("up", "down")
 LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
 STATUSES = (
@@ -99,13 +111,17 @@ class FeedbackItem(Base):
     status: Mapped[str] = mapped_column(String, default="received")
     status_note: Mapped[str | None] = mapped_column(Text, default=None)
     draft_ciphertext: Mapped[str | None] = mapped_column(Text, default=None)
+    # A co-editor's rating of their own AI employee run: the run whole, sealed like the
+    # content, read only by them (`rater_id`); the content holds the comment and step.
+    rater_ciphertext: Mapped[str | None] = mapped_column(Text, default=None)
     case_id: Mapped[str | None] = mapped_column(
         ForeignKey("saved_cases.id", ondelete="SET NULL"), default=None
     )
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
     # The status last written to the agent (None: the agent still has "received").
     pushed_status: Mapped[str | None] = mapped_column(String, default=None)
-    # The person who rated their own run of a shared AI employee ("user" items only).
+    # The person who rated their own run of a shared AI employee ("user" items), or the
+    # co-editor who rated a run ("editor" items).
     rater_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), default=None, index=True
     )

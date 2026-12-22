@@ -35,6 +35,7 @@ from zerolag.accounts.models import User
 from zerolag.builder.client import BASE_URL
 from zerolag.builder.models import Project
 from zerolag.employees.plan import never_employee
+from zerolag.employees.who import shared_level
 from zerolag.generate.cases import MAX_OUTPUT_CHARS, Case, Judge, evaluate, owner_criteria
 from zerolag.proxy.limits import helper_refusal_in, limit_message, spend_refusal
 from zerolag.proxy.metering import Usage, cost_usd
@@ -210,13 +211,17 @@ async def issue_preview_token(
 ) -> tuple[str, str]:
     """A case run's `preview` token, committed at once: (plaintext, token id). It counts
     toward the build's project when `project_id` is the owner's; `actor_user_id` is the
-    collaborator who started the run; `personal_token_id` the personal token that did."""
+    collaborator who started the run; `personal_token_id` the personal token that did. When
+    `owner_id` is a co-editor of the project (they pay for the run), the token carries the
+    project id: the agent's knowledge resolves through their edit share."""
     async with app.state.sessionmaker() as s:
         agent_id = None
         if project_id is not None:  # so the build's test spend counts toward its project
             project = await s.get(Project, project_id)
             if project is not None and project.owner_id == owner_id:
                 agent_id = await _runtime_id(s, project)
+            elif project is not None and await shared_level(s, owner_id, project) == "edit":
+                agent_id = project.id
         plaintext, row = await issue_token(
             s,
             owner_id,

@@ -73,10 +73,12 @@ async def _call(client, method: str, url: str, body):
     return await client.request(method, url, json=body)
 
 
-async def _shared(app):
+async def _shared(app, join=_join):
+    """`join(app, owner, pid)` -> (client, user id) of the person it is shared with: a
+    collaborator by default (`test_coeditor_access` passes a co-editor's)."""
     owner, oid = await _login(app)
     pid, _bid = await _ready_project(app, oid, status="conversing")
-    helper, hid = await _join(app, owner, pid)
+    helper, hid = await join(app, owner, pid)
     return owner, oid, helper, hid, pid
 
 
@@ -183,7 +185,7 @@ async def test_collaborator_cannot_approve_an_employee_plan(app):
         assert latest.approved_at is None
 
 
-async def test_collaborator_keeps_an_agent_that_became_an_employee(app):
+async def test_collaborator_keeps_an_agent_that_became_an_employee(app, kdb):
     """Helper mode: an agent the owner turns into an AI employee stays shared."""
     owner, oid, helper, _hid, pid = await _shared(app)
     async with app.state.sessionmaker() as s:
@@ -193,7 +195,7 @@ async def test_collaborator_keeps_an_agent_that_became_an_employee(app):
     assert (await owner.get(f"/api/projects/{pid}")).status_code == 200
 
 
-async def test_collaborator_approve_builds_on_the_owners_account(app, upstream_mock):
+async def test_collaborator_approve_builds_on_the_owners_account(app, kdb, upstream_mock):
     up = BuildUpstream(
         upstream_mock,
         _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES)]),
@@ -471,6 +473,11 @@ OWNER_ONLY = [
 SHARING = [
     ("GET", "/api/agents/{pid}/shares", None),
     ("PUT", "/api/agents/{pid}/shares", {"audience": "only_me"}),
+    # co-editors: the owner's, except a co-editor leaving (tested in test_coeditors.py)
+    ("GET", "/api/agents/{pid}/coeditors", None),
+    ("POST", "/api/agents/{pid}/coeditors", {"email": "x@example.com"}),
+    ("DELETE", "/api/agents/{pid}/coeditors/me", None),
+    ("DELETE", "/api/agents/{pid}/coeditors/shr_x", None),
     ("POST", "/api/projects/{pid}/invite-links", {}),
     ("GET", "/api/projects/{pid}/sharing", None),
     ("PUT", "/api/projects/{pid}/sharing/allowance", {"helperAllowanceUsd": "1.00"}),
@@ -526,9 +533,10 @@ async def _send(client, method: str, url: str, body):
     return await _call(client, method, url, body)
 
 
-async def _learning(app) -> dict[str, str]:
+async def _learning(app, join=_join) -> dict[str, str]:
     """A shared chat agent with a saved case, a finished case run, a thumbs-up feedback item,
-    a version with no build, a failed improvement and an unattached company knowledge base."""
+    a version with no build, a failed improvement and an unattached company knowledge base.
+    `join` as for `_shared`."""
     from zerolag.feedback import store as feedback_store
     from zerolag.feedback.models import FeedbackItem
     from zerolag.improve.models import Improvement
@@ -536,7 +544,7 @@ async def _learning(app) -> dict[str, str]:
     from zerolag.versions.models import AgentVersion, CaseRun, SavedCase
 
     settings = app.state.settings
-    owner, oid, helper, hid, pid = await _shared(app)
+    owner, oid, helper, hid, pid = await _shared(app, join)
     async with app.state.sessionmaker() as s:
         case = SavedCase(
             project_id=pid,
@@ -626,6 +634,9 @@ async def test_owner_only_routes_refuse_a_collaborator(
     assert as_owner.status_code not in (403, 404) or as_owner.json()["detail"] != "Not found", (
         as_owner.text
     )
+    from zerolag.autonomy import pools
+
+    await asyncio.wait_for(pools.wait_idle(), 30)  # the owner's prepare ends here
 
 
 @pytest.mark.parametrize(

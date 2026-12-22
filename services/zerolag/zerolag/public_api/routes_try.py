@@ -21,7 +21,7 @@ from zerolag.public_api import views
 from zerolag.public_api.body import created, json_body
 from zerolag.public_api.core import Ctx, agent, call
 from zerolag.runtime import preview
-from zerolag.sharing.access import AgentAccess
+from zerolag.sharing.access import AgentAccess, not_owner, payer_id_of
 from zerolag.versions import cases as saved
 from zerolag.versions import routes as version_routes
 from zerolag.versions import store as versions_store
@@ -71,7 +71,7 @@ async def add_test(ctx: Ctx, project_id: str) -> Any:
 
 
 async def add_test_view(ctx: Ctx, project_id: str, case: Any) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     row = await version_routes.add_case(
         ctx.owner,
         None,
@@ -102,7 +102,7 @@ async def edit_test(ctx: Ctx, project_id: str, case: str) -> dict[str, Any]:
 
 
 async def edit_test_view(ctx: Ctx, project_id: str, case_id: str, case: Any) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     row = await version_routes.edit_case(
         case_id,
         ctx.owner,
@@ -143,7 +143,7 @@ async def run_tests(ctx: Ctx, project_id: str) -> Any:
 
 async def run_tests_view(ctx: Ctx, project_id: str, version: Any = None) -> dict[str, Any]:
     number = _version(version)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     if number is None:
         number = await _current_version(ctx.db, access.project)
     run = await version_routes.start_run(
@@ -163,7 +163,7 @@ async def get_test_run(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
 
 
 async def get_test_run_view(ctx: Ctx, project_id: str, run_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     shown = await version_routes.get_run(run_id, access, ctx.request)
     total, passed = shown["total"], shown["passed"]
     cases = [
@@ -216,7 +216,7 @@ async def give_feedback_view(
     correction: Any = None,
     origin: Any = None,
 ) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     employee = (await saved.plan_data(ctx.db, access.project.id)).get("template") == "employee"
     allowed = EMPLOYEE_ORIGINS if employee else AGENT_ORIGINS
     if origin is None:
@@ -246,8 +246,11 @@ async def give_feedback_view(
 async def _session(ctx: Ctx, project_id: str) -> AgentAccess:
     """The agent as the Studio's preview routes take it; the call's writes are committed first
     so no connection is held while the agent answers."""
-    access = await agent(ctx, project_id)
-    ctx.request.state.collaborator = False
+    access = await agent(ctx, project_id, "edit")
+    # a co-editor's token: the session is theirs (their account pays) and hides the owner's
+    # spending refusals, as the Studio's preview routes do for them
+    ctx.request.state.collaborator = not_owner(access)
+    ctx.request.state.payer = payer_id_of(access) or access.project.owner_id
     await ctx.db.commit()
     return access
 

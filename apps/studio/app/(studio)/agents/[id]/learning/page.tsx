@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { History } from "lucide-react";
 import { toast } from "sonner";
 import { listVersions, restoreVersion, type Version } from "@/lib/data";
-import { useAgent, useEmployee, useIsCollaborator, useProject } from "@/components/studio/agent-context";
+import { useAgent, useEmployee, useIsCollaborator, useProject, useRole } from "@/components/studio/agent-context";
 import { EmptyState } from "@/components/studio/empty-state";
 import { ProjectChanges } from "@/components/studio/project-changes";
 import { ProjectFeedback } from "@/components/studio/project-feedback";
@@ -62,13 +62,14 @@ export default function Page() {
   const project = useProject();
   const employee = useEmployee();
   const collaborator = useIsCollaborator();
+  const editor = useRole() === "editor";
   if (!project) return <SamplePage />;
   const template = employee ? "employee" : (project.draft.prd?.template ?? "chat");
   return (
     <div className="flex flex-col gap-10">
       {/* the self-improvement setting is the owner's alone */}
       {collaborator ? null : <SelfImprovement projectId={project.draft.id} />}
-      <ProjectChanges projectId={project.draft.id} template={template} collaborator={collaborator} />
+      <ProjectChanges projectId={project.draft.id} template={template} collaborator={collaborator} editor={editor} />
       <ProjectFeedback projectId={project.draft.id} hasMemory={!!project.draft.prd?.memory} template={template} collaborator={collaborator} />
     </div>
   );
