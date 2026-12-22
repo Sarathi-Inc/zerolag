@@ -567,10 +567,18 @@ async def _reap_forever(app: FastAPI) -> None:
 
 async def startup(app: FastAPI) -> None:
     """No session survives a restart: clear preview records and remove every preview
-    container (only Zerolag-labelled ones) and every chat or io session's rows, then start
-    the reaper."""
+    container (only Zerolag-labelled ones) and every chat or io session's rows, and the rows
+    of build checks a restart cut short, then start the reaper. Each cleanup is tried on its
+    own."""
     try:
         await store.delete_env(app.state.sessionmaker, "preview")
+    except Exception:
+        log.exception("could not clear the Try sessions' rows")
+    try:
+        await store.delete_env(app.state.sessionmaker, "check")
+    except Exception:
+        log.exception("could not clear the build checks' rows")
+    try:
         async with app.state.sessionmaker() as s:
             await s.execute(delete(PreviewRecord))
             await s.commit()

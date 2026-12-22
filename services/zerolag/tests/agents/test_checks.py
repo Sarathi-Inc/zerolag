@@ -176,3 +176,47 @@ async def test_runtime_of_is_native_only_for_chat_and_io_builds(app):
         assert await runs.runtime_of(s, chat.build_id) == RUNTIME_VERSION
         assert await runs.runtime_of(s, task_build) is None
         assert await runs.runtime_of(s, None) is None
+
+
+async def test_check_rows_left_by_a_past_process_go_at_startup(app, monkeypatch):
+    """A check cut short by a restart leaves its rows; startup removes them (each cleanup on
+    its own: one failing doesn't keep the other from running). Deployed rows stay."""
+    from test_generate_runner import _owner
+
+    from zerolag.agents import store
+    from zerolag.runtime import preview
+
+    owner = await _owner(app)
+    pid = await _project(app, owner)
+    async with app.state.sessionmaker() as s:
+        for env, session in (("check", "run1"), ("deployed", "")):
+            s.add(
+                NativeRun(
+                    project_id=pid,
+                    env=env,
+                    session=session,
+                    id=f"run_{env}",
+                    status="succeeded",
+                    input_json='"hi"',
+                    runtime_version=RUNTIME_VERSION,
+                )
+            )
+        await s.commit()
+    real = store.delete_env
+
+    async def preview_fails(sessions, env):
+        if env == "preview":
+            raise RuntimeError("the preview cleanup failed")
+        await real(sessions, env)
+
+    monkeypatch.setattr(store, "delete_env", preview_fails)
+    await preview.startup(app)
+    try:
+        assert await _check_rows(app, pid) == 0
+        async with app.state.sessionmaker() as s:
+            left = await s.scalar(
+                select(func.count()).select_from(NativeRun).where(NativeRun.project_id == pid)
+            )
+        assert left == 1
+    finally:
+        app.state.preview_reaper.cancel()

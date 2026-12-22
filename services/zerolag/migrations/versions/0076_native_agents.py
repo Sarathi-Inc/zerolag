@@ -1,6 +1,7 @@
 """Native agents: chat and io agents keep their runs, conversations, memory and feedback in
 Zerolag's Postgres (tables scoped by project, env and session), the agent's own sealed
-token, and the runtime version a saved-test run used. The download's leftover
+token, and the runtime version a saved-test run used. Each native table has a partial index
+on its preview and check rows (the startup cleanup deletes them). The download's leftover
 `.standalone/` build files are deleted.
 
 The downgrade drops the tables and columns; the deleted build files are not restored.
@@ -18,6 +19,16 @@ branch_labels = None
 depends_on = None
 
 ENV_CHECK = "env IN ('deployed','preview','check')"
+TEMP_ENVS = "env <> 'deployed'"  # the startup cleanup's preview and check rows
+
+
+def _temp_envs_index(table: str) -> None:
+    op.create_index(
+        f"ix_{table}_temp_envs",
+        table,
+        ["env", "project_id", "session"],
+        postgresql_where=sa.text(TEMP_ENVS),
+    )
 
 
 def _scope() -> list[sa.Column]:
@@ -113,6 +124,9 @@ def upgrade() -> None:
         sa.CheckConstraint(ENV_CHECK, name="ck_native_feedback_env"),
     )
     op.create_index("ix_native_feedback_project_id", "native_feedback", ["project_id"])
+
+    for table in ("native_runs", "native_conversations", "native_memories", "native_feedback"):
+        _temp_envs_index(table)
 
     op.add_column("agent_runtimes", sa.Column("agent_token_sealed", sa.Text(), nullable=True))
     op.add_column(
