@@ -115,7 +115,7 @@ async def test_ten_coeditors_max_409(db):
     assert count == 10
 
 
-async def test_coeditor_loses_access_on_leaving(db):
+async def test_coeditor_loses_access_on_leaving(kdb, db):
     priya = await _user(db, "priya@x.io")
     rahul = await _colleague(db, priya, "rahul@x.io")
     sam = await _colleague(db, priya, "sam@x.io", role="admin")
@@ -183,7 +183,7 @@ async def test_choosing_an_audience_keeps_the_coeditors(app, kdb):
         assert kinds == ["person"]
 
 
-async def test_cap_counts_only_coeditors_still_in_the_organisation(db):
+async def test_cap_counts_only_coeditors_still_in_the_organisation(kdb, db):
     priya = await _user(db, "priya@x.io")
     p = await _agent(db, priya)
     people = [await _colleague(db, priya, f"c{i}@x.io") for i in range(11)]
@@ -230,7 +230,7 @@ async def _org_people(app, owner_id: str, *emails: str) -> dict[str, User]:
     return out
 
 
-async def test_owner_adds_lists_and_removes_coeditors(app):
+async def test_owner_adds_lists_and_removes_coeditors(kdb, app):
     from zerolag.sharing.models import ProjectCollaborator
 
     owner, oid = await _login(app)

@@ -5,7 +5,8 @@ within the limits (2 running per account, 4 per process) and runs the package's 
 Jobs are rows, so a restart loses nothing: `recover_jobs` puts `running` jobs back in the queue.
 
 Model calls (graph extraction) go through Zerolag's own gateway with a `knowledge` token issued
-for the one job and revoked when it ends, so they are metered and held to the owner's daily cap.
+for the one job and revoked when it ends, so they are metered and held to the daily cap of
+whoever uploaded the file (`payer_id`; for older rows, the collection's own account).
 
 SINGLE PROCESS IS A HARD RULE for now: the per-account and per-process limits are counted in
 memory, and `recover_jobs` puts every `running` job back in the queue at startup, which would
@@ -123,8 +124,12 @@ async def enqueue(
     *,
     settings: Any,
     commit: bool = True,
+    payer_id: str | None = None,
 ) -> IngestJob:
     """Save the upload under `knowledge_dir/<account>/<kb>/<job id>/<filename>` and queue a job.
+
+    `account_id` is the collection's own account (its storage, graph and ontology);
+    `payer_id` is who uploads and pays for its graph extraction (None: the account pays).
 
     The file keeps its own name (the package versions documents by filename); the job id keeps
     two uploads of one name apart. The job row is committed here, before the caller responds
@@ -144,6 +149,7 @@ async def enqueue(
         kb_id=kb_id,
         status="queued",
         filename=_safe_name(filename),
+        payer_id=payer_id,
     )
     db.add(job)
     if not commit:
@@ -396,6 +402,7 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
         if job is None:
             return False
         account_id, kb_id = job.account_id, job.kb_id
+        payer_id = job.payer_id or account_id  # the uploader pays; older rows: the account
         kb = await s.get(KnowledgeBase, kb_id)
         graph = bool(
             kb is not None
@@ -410,7 +417,7 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
         await _finish(app, job_id, "failed", error="The uploaded file is missing. Upload it again.")
         return False
     if graph:
-        sentence = await _cap_reached(app, account_id)
+        sentence = await _cap_reached(app, payer_id)
         if sentence is not None:
             await _finish(app, job_id, "failed", error=sentence)
             return False
@@ -424,13 +431,13 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
     try:
         abort_if = None
         if graph:
-            plaintext, token_id = await issue_job_token(app, account_id, job_id)
+            plaintext, token_id = await issue_job_token(app, payer_id, job_id)
             llm = _Watch(LLM(base_url=app.state.settings.agent_gateway_url, token=plaintext))
             watch = llm
 
             async def abort_if(stats: pipeline.ExtractionStats) -> str | None:
                 if stats.failed or watch.errors:
-                    capped = await _cap_reached(app, account_id)
+                    capped = await _cap_reached(app, payer_id)
                     if capped:  # the cap was hit while extracting: no partial graph
                         return capped
                     if watch.errors and not watch.ok:

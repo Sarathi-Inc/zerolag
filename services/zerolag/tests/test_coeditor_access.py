@@ -407,6 +407,12 @@ async def test_migrated_coeditors_helper_thread_stays_the_owners(app, kdb):
         ).all() == []
 
 
+def _names_only(connected: list[dict]) -> list[dict]:
+    """A connected collection as someone acting for the owner sees it when they may not read
+    it themselves: its name and level, no documents (Level 10 plan 3)."""
+    return [{**k, "documents": [], "can_read": False} for k in connected]
+
+
 async def test_editor_reads_only_this_agents_knowledge(app, kdb, _key):
     """The agent's own documents and attached bases, as a collaborator sees them; never the
     owner's other knowledge bases."""
@@ -425,7 +431,7 @@ async def test_editor_reads_only_this_agents_knowledge(app, kdb, _key):
     seen = await editor.get(f"/api/knowledge/agents/{pid}")
     assert seen.status_code == 200, seen.text
     seen = seen.json()
-    assert seen["connected"] == mine["connected"] and seen["own"] == mine["own"]
+    assert seen["connected"] == _names_only(mine["connected"]) and seen["own"] == mine["own"]
     assert seen["available"] == [] and "Manuals" not in json.dumps(seen)
 
 

@@ -45,15 +45,15 @@ async def _ready_counts(db: AsyncSession, kb_ids: Sequence[str]) -> dict[str, in
     return {kb_id: n for kb_id, n in rows.all()}
 
 
-Origin = str  # "yours", "company", "department:<name>" or "shared"
 _RANK = {"yours": 0, "company": 1, "department": 2, "shared": 3}
 
 
-async def attachable_bases(db: AsyncSession, owner_id: str) -> list[tuple[KnowledgeBase, Origin]]:
+async def attachable_bases(db: AsyncSession, owner_id: str) -> list[tuple[KnowledgeBase, str]]:
     """The collections the person can attach to their agents (every one they may read), each
     with its origin, in the order a name is matched: their own personal ones, the company's,
     their departments' (by department name, then collection name), then ones shared with them;
-    within each by name and id."""
+    within each by name and id. The origin is "yours", "company", "department:<name>" (a
+    department's name can be anything, so it is a plain string) or "shared"."""
     rows = (
         await db.execute(
             select(KnowledgeBase, KbGroup.kb_id, Department.name)
@@ -62,7 +62,7 @@ async def attachable_bases(db: AsyncSession, owner_id: str) -> list[tuple[Knowle
             .where(KnowledgeBase.id.in_(readable_kb_ids(owner_id)))
         )
     ).all()
-    out: list[tuple[tuple, KnowledgeBase, Origin]] = []
+    out: list[tuple[tuple, KnowledgeBase, str]] = []
     for kb, group, department in rows:
         if group is not None and department is not None:
             kind, origin = "department", f"department:{department}"
@@ -78,7 +78,7 @@ async def attachable_bases(db: AsyncSession, owner_id: str) -> list[tuple[Knowle
     return [(kb, origin) for _, kb, origin in out]
 
 
-def _level(origin: Origin) -> str:
+def _level(origin: str) -> str:
     return origin.split(":", 1)[0]
 
 

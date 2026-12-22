@@ -274,7 +274,7 @@ async def test_concurrent_demotion_keeps_one_admin(sm):
         assert admins == 1
 
 
-async def test_removed_member_gets_personal_org(sm):
+async def test_removed_member_gets_personal_org(kdb, sm):
     a = await _user(sm, "a@x.io")
     b = await _user(sm, "b@x.io")
     await _join(sm, a, b)
@@ -295,7 +295,7 @@ async def test_removed_member_gets_personal_org(sm):
         assert everyone.name == "Everyone"
 
 
-async def test_member_leaves_to_own_org(sm):
+async def test_member_leaves_to_own_org(kdb, sm):
     a = await _user(sm, "a@x.io")
     b = await _user(sm, "b@x.io")
     await _join(sm, a, b)

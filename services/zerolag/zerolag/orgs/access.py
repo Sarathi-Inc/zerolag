@@ -206,6 +206,13 @@ async def _wiki_access(
     return None, False
 
 
+async def wiki_access(
+    db: AsyncSession, user: User, kb: KnowledgeBase
+) -> tuple[WikiLevel | None, bool]:
+    """`wiki_level` and `can_read_wiki` at once (one pass of queries), for routes."""
+    return await _wiki_access(db, user, kb)
+
+
 async def wiki_level(db: AsyncSession, user: User, kb: KnowledgeBase) -> WikiLevel | None:
     """`manage`, `edit`, `use` or None (no access: routes answer it as not found)."""
     return (await _wiki_access(db, user, kb))[0]

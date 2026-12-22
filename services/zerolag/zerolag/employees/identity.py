@@ -276,7 +276,7 @@ async def attach_knowledge(
     without regard to case, first in `attachable_bases` order), creating the missing ones as
     the owner's personal collections, so `knowledge_search` in its jobs covers them."""
     from zerolag.knowledge.models import AgentConnection
-    from zerolag.knowledge.plan import attachable_bases
+    from zerolag.knowledge.plan import attachable_bases, name_key
     from zerolag_knowledge.models import KnowledgeBase
 
     # One owner's bases are created one at a time (two employees naming the same new base).
@@ -284,14 +284,14 @@ async def attach_knowledge(
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
     by_name: dict[str, str] = {}
     for kb, _origin in await attachable_bases(db, owner_id):
-        by_name.setdefault(kb.name.strip().casefold(), kb.id)
+        by_name.setdefault(name_key(kb.name), kb.id)
     for name in names:
-        kb_id = by_name.get(name.casefold())
+        kb_id = by_name.get(name_key(name))
         if kb_id is None:
             kb_id = new_id("kb")
             db.add(KnowledgeBase(id=kb_id, account_id=owner_id, name=name, level="company"))
             await db.flush()
-            by_name[name.casefold()] = kb_id
+            by_name[name_key(name)] = kb_id
         await db.execute(
             insert(AgentConnection)
             .values(agent_id=agent_id, kb_id=kb_id, enabled=True)

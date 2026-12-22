@@ -49,7 +49,7 @@ async def _everyone_id(sm, user: User) -> str:
         return next(d.id for d in deps if d.is_default)
 
 
-async def test_create_rename_delete(sm):
+async def test_create_rename_delete(kdb, sm):
     admin = await _user(sm, "a@example.com")
     async with sm() as db:
         d = await service.create_department(db, admin, "  Sales  ")
@@ -152,7 +152,7 @@ async def test_departments_of_includes_everyone(sm):
         assert names == ["Everyone"]
 
 
-async def test_leaving_drops_department_rows(sm):
+async def test_leaving_drops_department_rows(kdb, sm):
     admin = await _user(sm, "l1@example.com")
     p = await _user(sm, "l2@example.com")
     q = await _user(sm, "l3@example.com")

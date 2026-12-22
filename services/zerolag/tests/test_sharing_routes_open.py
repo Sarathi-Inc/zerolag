@@ -697,6 +697,12 @@ async def test_collaborators_case_is_the_owners(app, kdb, _key):
     assert row.owner_id == seed["oid"]
 
 
+def _names_only(connected: list[dict]) -> list[dict]:
+    """A connected collection as someone acting for the owner sees it when they may not read
+    it themselves: its name and level, no documents (Level 10 plan 3)."""
+    return [{**k, "documents": [], "can_read": False} for k in connected]
+
+
 async def test_collaborator_sees_only_this_agents_knowledge(app, kdb, _key):
     seed = await _learning(app)
     owner, helper, pid = seed["owner"], seed["helper"], seed["pid"]
@@ -715,7 +721,7 @@ async def test_collaborator_sees_only_this_agents_knowledge(app, kdb, _key):
     seen = await helper.get(f"/api/knowledge/agents/{pid}")
     assert seen.status_code == 200, seen.text
     seen = seen.json()
-    assert seen["connected"] == mine["connected"]
+    assert seen["connected"] == _names_only(mine["connected"])
     assert seen["own"] == mine["own"]
     assert seen["available"] == []
     assert "Manuals" not in json.dumps(seen)

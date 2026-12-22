@@ -421,7 +421,7 @@ async def test_running_job_stops_after_withdraw(running, gmail):
         await _start(app, rahul, thread_id, employee)
 
 
-async def test_no_share_is_no_employee(running, gmail):
+async def test_no_share_is_no_employee(kdb, running, gmail):
     app = running
     priya = await _person(app, "priya@x.io")
     colleague = await _person(app, "colleague@x.io")

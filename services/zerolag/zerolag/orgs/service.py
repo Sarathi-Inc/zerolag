@@ -8,12 +8,14 @@ flush but never commit; the request commits."""
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.accounts.service import normalize_email
+from zerolag.knowledge.models import KbEditor, KbGroup
 from zerolag.orgs.models import Department, DepartmentMember, Organisation, OrgInvite, OrgMember
+from zerolag_knowledge.models import KnowledgeBase
 
 Role = Literal["admin", "member"]
 
@@ -265,15 +267,33 @@ async def _drop_department_rows(db: AsyncSession, user_id: str) -> None:
     await db.execute(delete(DepartmentMember).where(DepartmentMember.user_id == user_id))
 
 
+async def _drop_editor_rows(db: AsyncSession, org_id: str, user_id: str) -> None:
+    """The member stops editing the organisation's collections: its group ones, and the
+    personal ones of people in it. A group collection whose last editor this was keeps its
+    readers; an admin names new editors."""
+    group = select(KbGroup.kb_id).where(KbGroup.org_id == org_id)
+    personal = select(KnowledgeBase.id).where(
+        KnowledgeBase.account_id.in_(select(OrgMember.user_id).where(OrgMember.org_id == org_id))
+    )
+    await db.execute(
+        delete(KbEditor).where(
+            KbEditor.user_id == user_id,
+            KbEditor.kb_id.in_(group) | KbEditor.kb_id.in_(personal),
+        )
+    )
+
+
 async def _take_out(db: AsyncSession, org_id: str, target: OrgMember) -> None:
     """Move a member out into a fresh personal organisation, last-admin rule applied. The
-    caller holds the organisation lock."""
+    caller holds the organisation lock. They stop editing its collections (`_drop_editor_rows`),
+    in the same transaction."""
     if target.role == "admin" and await _admin_count(db, org_id) <= 1:
         raise OrgError(409, LAST_ADMIN)
     user = await db.get(User, target.user_id)
     # Those left behind: what the member shared reaches none of them any more.
     others = await _members(db, org_id)
     await _drop_department_rows(db, target.user_id)
+    await _drop_editor_rows(db, org_id, target.user_id)
     await db.delete(target)
     await db.flush()
     await create_personal_org(db, user)
@@ -361,11 +381,19 @@ async def rename_department(
 
 
 async def delete_department(db: AsyncSession, by: User, department_id: str) -> None:
+    """Remove a department. Its collections become the company's (`department_id` null), so
+    no document is lost: everyone in the organisation reads them from now on, and their
+    editors keep them."""
     m = await _admin(db, by)
     d = await _department(db, m.org_id, department_id)
     if d.is_default:
         raise OrgError(409, EVERYONE_FIXED)
     were = await _department_members(db, d.id)
+    await db.execute(
+        update(KbGroup)
+        .where(KbGroup.department_id == d.id, KbGroup.org_id == m.org_id)
+        .values(department_id=None)
+    )
     await db.delete(d)
     await db.flush()
     await _stop_out_of_reach(db, were)

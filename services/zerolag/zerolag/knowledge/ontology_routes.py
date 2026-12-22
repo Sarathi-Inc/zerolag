@@ -23,7 +23,7 @@ from zerolag.ids import new_id
 from zerolag.knowledge import jobs
 from zerolag.knowledge.models import AccountOntology, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology, active_version, load_version
-from zerolag.knowledge.routes import _kb
+from zerolag.knowledge.wiki_routes import gone
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.llm import LLMError
@@ -270,7 +270,14 @@ def pick_samples(chunks_by_doc: dict[str, list]) -> list[tuple[str, list[str], s
 
 @router.post("/draft", dependencies=[Depends(require_json)])
 async def draft(body: DraftBody, scope: Scope, request: Request) -> dict:
-    kb = await _kb(scope, body.kb_id, level=None)
+    # A knowledge base stored under the person's own account (the ontology is theirs).
+    kb = await scope.db.scalar(
+        select(KnowledgeBase).where(
+            KnowledgeBase.id == body.kb_id, KnowledgeBase.account_id == scope.owner_id
+        )
+    )
+    if kb is None:
+        raise gone()
     rows = (
         await scope.db.execute(
             select(Chunk.id, Chunk.document_id, Chunk.page, Chunk.ordinal, Chunk.text)

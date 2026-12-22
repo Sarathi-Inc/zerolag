@@ -384,6 +384,22 @@ async def test_attach_knowledge_creates_personal_when_none(db):
     assert await db.get(KbGroup, kb_id) is None
 
 
+async def test_attach_knowledge_matches_names_like_connect_plan(db):
+    """Names match as `connect_plan` matches them (NFKC, case and outer spaces ignored), so a
+    plan naming "  ＰＯＬＩＣＩＥＳ " connects the existing collection, not a new one."""
+    _priya, rahul, _sam, _sales, _ops = await _company(db)
+    mine = await _kb(db, rahul, "Policies ")
+    agent = await _agent(db, rahul)
+    await attach_knowledge(
+        db, rahul.id, agent, ["  \uff30\uff2f\uff2c\uff29\uff23\uff29\uff25\uff33 "]
+    )
+    assert await _connected(db, agent) == {mine.id}
+    again = await _agent(db, rahul)
+    await attach_knowledge(db, rahul.id, again, ["Brand new", " brand NEW"])
+    (kb_id,) = await _connected(db, again)  # one new collection, not two
+    assert (await db.get(KnowledgeBase, kb_id)).name == "Brand new"
+
+
 async def test_delete_kb_removes_group_editors_and_shares(db):
     from zerolag.knowledge.scope import delete_kb
 

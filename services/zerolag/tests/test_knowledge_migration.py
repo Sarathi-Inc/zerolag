@@ -234,3 +234,47 @@ def test_0073_wikis_round_trip_keeps_owners_reading_their_collections() -> None:
         asyncio.run(run(share))
     command.upgrade(cfg, "head")
     assert asyncio.run(readable("u1")) == {"kb1"}
+
+
+def test_0074_wiki_shares_are_use_only_to_groups() -> None:
+    """From 0074 a `wiki` share is for use with the organisation or a department only; an
+    agent's co-editor share (person, edit) is still allowed. Down again, the rule goes."""
+    admin_url, url = _urls()
+    asyncio.run(_recreate(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def share(sid: str, kind: str, audience: str, level: str) -> str:
+        return (
+            "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+            f"level, created_by, created_at) VALUES ('{sid}', '{kind}', 't1', 'u1', "
+            f"'{audience}', 'a1', '{level}', 'u1', now())"
+        )
+
+    command.upgrade(cfg, "0074")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    for sid, audience, level in (("s1", "person", "edit"), ("s2", "organisation", "edit")):
+        with pytest.raises(DBAPIError, match="ck_shares_wiki_use"):
+            asyncio.run(run(share(sid, "wiki", audience, level)))
+    asyncio.run(run(share("s3", "wiki", "department", "use")))
+    asyncio.run(run(share("s4", "agent", "person", "edit")))
+
+    command.downgrade(cfg, "0073")
+    asyncio.run(run(share("s5", "wiki", "organisation", "edit")))
+    command.downgrade(cfg, "0072")  # 0073's downgrade removes every wiki share
+    command.upgrade(cfg, "head")
+    assert asyncio.run(run("SELECT id FROM shares ORDER BY id")) == [("s4",)]

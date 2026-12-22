@@ -1,8 +1,10 @@
 """Collections at three levels: who may manage, edit, use and read each one, and that the SQL
 select of readable collections agrees with the per-collection check."""
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 
 from zerolag.accounts.models import User
 from zerolag.knowledge.models import KbEditor, KbGroup
@@ -118,22 +120,30 @@ async def test_personal_shared_with_department_is_use(db):
     assert await wiki_level(db, sam, kb) == "use"
 
 
-async def test_personal_person_share_reaches_nobody(db):
+async def test_personal_person_share_is_refused(db):
+    """A collection is never shared with a person by name (its editors are `KbEditor` rows),
+    nor at edit level: the database refuses both (migration 0074)."""
     priya = await _user(db, "priya@x.io")
     rahul = await _colleague(db, priya, "rahul@x.io")
     kb = await _kb(db, priya)
-    db.add(
-        Share(
-            kind="wiki",
-            thing_id=kb.id,
-            owner_id=priya.id,
-            audience_kind="person",
-            audience_id=rahul.id,
-            level="edit",
-            created_by=priya.id,
-        )
-    )
-    await db.flush()
+    for audience_kind, audience_id, level in (
+        ("person", rahul.id, "edit"),
+        ("organisation", await _org(db, priya), "edit"),
+    ):
+        with pytest.raises(IntegrityError):
+            async with db.begin_nested():
+                db.add(
+                    Share(
+                        kind="wiki",
+                        thing_id=kb.id,
+                        owner_id=priya.id,
+                        audience_kind=audience_kind,
+                        audience_id=audience_id,
+                        level=level,
+                        created_by=priya.id,
+                    )
+                )
+                await db.flush()
     assert await wiki_level(db, rahul, kb) is None
     assert kb.id not in await _readable(db, rahul)
 

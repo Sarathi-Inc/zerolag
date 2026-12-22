@@ -1,10 +1,12 @@
-"""The Studio's knowledge API: company knowledge bases, documents, the per-agent checklist
-(connections and document switches) and a "try it" search.
+"""The Studio's knowledge API: collections (personal, the company's and departments'),
+documents, the per-agent checklist (connections and document switches) and a "try it" search.
 
-Everything is scoped to the signed-in owner; anything that belongs to someone else is a 404.
-An agent's checklist is also open to its collaborators, who act as the owner: they read and
-search it but see none of the owner's other knowledge, and only the owner attaches, detaches
-or uploads (`sharing.access`).
+Every collection route asks `wiki_routes.wiki` (which asks `orgs.access`) whether the person
+may read, edit or manage it; a collection they can't reach is a 404 `That collection doesn't
+exist.`. An agent's own knowledge base stays its owner's (`sharing.access`). An agent's
+checklist is also open to its co-editors and collaborators, who act as the owner: they see the
+collections it is connected to (documents only of those they may read themselves), none of the
+owner's other knowledge, and only the owner attaches, detaches or uploads to the agent.
 Uploads are multipart (the JSON-only CSRF guard does not apply; the session cookie is
 SameSite=Lax) and are streamed to disk, never read whole into memory."""
 
@@ -14,7 +16,7 @@ import shutil
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
@@ -22,7 +24,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.accounts.deps import current_user
+from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.employees.names import join_shown_name, shown_name
@@ -33,11 +35,18 @@ from zerolag.knowledge.models import (
     AgentConnection,
     DocumentSwitch,
     IngestJob,
+    KbEditor,
+    KbGroup,
     KbSetting,
 )
+from zerolag.knowledge.plan import attachable_bases
 from zerolag.knowledge.retrieval import retrieve_passages
 from zerolag.knowledge.scope import delete_kb, ensure_agent_kb, scope_for_agent
-from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.knowledge.wiki_routes import DELETE_ONLY, GONE, gone, groups_of, listing, wiki
+from zerolag.orgs import service as orgs
+from zerolag.orgs.access import can_read_wiki, readable_kb_ids
+from zerolag.orgs.models import Department, DepartmentMember
+from zerolag.orgs.service import OrgError
 from zerolag.sharing.access import AgentById, OwnerAgentById
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
@@ -45,7 +54,6 @@ from zerolag_knowledge.scope import Scope as DocScope
 
 router = APIRouter(prefix="/api/knowledge")
 
-Scope = Annotated[OwnerScope, Depends(owner_scope)]
 CurrentUser = Annotated[User, Depends(current_user)]
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -68,7 +76,8 @@ ALLOWED = {
 }
 FAILED_JOB_DAYS = 7
 
-NOT_FOUND = "That isn't in your knowledge."
+NOT_FOUND = GONE
+NOT_A_MEMBER = "Only members of {group} can start one there."
 DOC_NOT_FOUND = "That document isn't in your knowledge."
 TOO_BIG = "This file is larger than 50 MB."
 TOO_LARGE_REQUEST = "This upload is too large."
@@ -95,8 +104,26 @@ async def require_multipart(
 Multipart = Depends(require_multipart)
 
 
+class PersonalAudience(BaseModel):
+    kind: Literal["personal"]
+
+
+class OrganisationAudience(BaseModel):
+    kind: Literal["organisation"]
+
+
+class DepartmentAudience(BaseModel):
+    kind: Literal["department"]
+    id: str
+
+
 class NewKb(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    # Who can read it: only you (a personal collection), everyone in your organisation, or one
+    # department you are in.
+    audience: PersonalAudience | OrganisationAudience | DepartmentAudience = Field(
+        default_factory=lambda: PersonalAudience(kind="personal"), discriminator="kind"
+    )
 
 
 class KbPatch(BaseModel):
@@ -119,40 +146,52 @@ def _404(sentence: str = NOT_FOUND) -> HTTPException:
     return HTTPException(status_code=404, detail=sentence)
 
 
-async def _kb(scope: OwnerScope, kb_id: str, *, level: str | None = "company") -> KnowledgeBase:
-    stmt = select(KnowledgeBase).where(
-        KnowledgeBase.id == kb_id, KnowledgeBase.account_id == scope.owner_id
-    )
-    if level:
-        stmt = stmt.where(KnowledgeBase.level == level)
-    kb = await scope.db.scalar(stmt)
-    if kb is None:
-        raise _404()
-    return kb
+async def _document(
+    db: AsyncSession, user: User, document_id: str
+) -> tuple[Document, KnowledgeBase]:
+    """A document the person may change: in their agent's own knowledge base (its owner), or
+    in a collection they may edit (`wiki`)."""
+    found = (
+        await db.execute(
+            select(Document, KnowledgeBase)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .where(Document.id == document_id)
+        )
+    ).first()
+    if found is None:
+        raise _404(DOC_NOT_FOUND)
+    doc, kb = found
+    if kb.level == "agent":
+        if kb.account_id != user.id:
+            raise _404(DOC_NOT_FOUND)
+    else:
+        await wiki(db, user, kb.id, "edit")
+    return doc, kb
 
 
-async def _document(scope: OwnerScope, document_id: str) -> Document:
-    doc = await scope.db.scalar(
-        select(Document)
-        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
-        .where(Document.id == document_id, KnowledgeBase.account_id == scope.owner_id)
-    )
-    if doc is None:
+async def _switchable(db: AsyncSession, owner: User, document_id: str) -> Document:
+    """A document an agent's owner may switch for it: in the agent's own knowledge base (the
+    owner's), or in a collection the owner may read."""
+    found = (
+        await db.execute(
+            select(Document, KnowledgeBase)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .where(Document.id == document_id)
+        )
+    ).first()
+    if found is None:
+        raise _404(DOC_NOT_FOUND)
+    doc, kb = found
+    if kb.level == "agent":
+        ok = kb.account_id == owner.id
+    else:
+        ok = await can_read_wiki(db, owner, kb)
+    if not ok:
         raise _404(DOC_NOT_FOUND)
     return doc
 
 
 # --- shapes -------------------------------------------------------------------------------------
-
-
-def _kb_json(kb: KnowledgeBase, graph: bool, count: int) -> dict:
-    return {
-        "id": kb.id,
-        "name": kb.name,
-        "level": kb.level,
-        "graph_enabled": graph,
-        "document_count": count,
-    }
 
 
 async def _counts(db: AsyncSession, kb_ids: list[str]) -> dict[str, int]:
@@ -171,7 +210,8 @@ _DOC_STATUS = {"indexed": "ready", "failed": "failed", "queued": "queued", "pars
 
 async def _documents(db: AsyncSession, settings, owner_id: str, kb_id: str) -> list[dict]:
     """The current documents of a knowledge base, then its queued, running and recently
-    failed uploads (which have no document yet), newest first."""
+    failed uploads (which have no document yet), newest first. `owner_id` is the base's own
+    account (`account_id`: where its uploads are stored), not necessarily the viewer."""
     docs = list(
         await db.scalars(
             select(Document)
@@ -247,30 +287,22 @@ def _job_filename(settings, owner_id: str, kb_id: str, job_id: str) -> str:
 
 
 @router.get("/bases")
-async def list_bases(scope: Scope) -> list[dict]:
-    kbs = list(
-        await scope.db.scalars(
-            select(KnowledgeBase)
-            .where(KnowledgeBase.account_id == scope.owner_id, KnowledgeBase.level == "company")
-            .order_by(KnowledgeBase.name)
-        )
-    )
-    ids = [k.id for k in kbs]
-    counts = await _counts(scope.db, ids)
-    graph = set(
-        await scope.db.scalars(
-            select(KbSetting.kb_id).where(
-                KbSetting.kb_id.in_(ids), KbSetting.graph_enabled.is_(True)
-            )
-        )
-    )
-    extra = await _list_extras(scope, ids)
-    return [{**_kb_json(k, k.id in graph, counts.get(k.id, 0)), **extra[k.id]} for k in kbs]
+async def list_bases(db: Db, user: CurrentUser) -> list[dict]:
+    """The collections the person sees, in section order (`wiki_routes.listing`), each with
+    its counts and the person's own agents that read it."""
+    entries = await listing(db, user)
+    extra = await _list_extras(db, user.id, [e["id"] for e in entries])
+    return [{**e, **extra[e["id"]]} for e in entries]
 
 
-async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
+async def _entry(db: AsyncSession, user: User, kb_id: str) -> dict:
+    (entry,) = await listing(db, user, only=[kb_id])
+    return {**entry, **(await _list_extras(db, user.id, [kb_id]))[kb_id]}
+
+
+async def _list_extras(db: AsyncSession, viewer_id: str, kb_ids: list[str]) -> dict[str, dict]:
     """Per base: indexed and queued counts, the latest document time, and how many of the
-    owner's agents have it connected and switched on, and which (`read_by`, by name)."""
+    viewer's agents have it connected and switched on, and which (`read_by`, by name)."""
     out = {
         i: {
             "indexed_count": 0,
@@ -283,7 +315,6 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
     }
     if not kb_ids:
         return out
-    db = scope.db
     rows = await db.execute(
         select(Document.kb_id, Document.status, func.count(), func.max(Document.created_at))
         .where(Document.kb_id.in_(kb_ids), Document.superseded_by.is_(None))
@@ -301,7 +332,6 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
         select(IngestJob.kb_id, func.count())
         .where(
             IngestJob.kb_id.in_(kb_ids),
-            IngestJob.account_id == scope.owner_id,
             IngestJob.document_id.is_(None),
             IngestJob.status.in_(("queued", "running")),
         )
@@ -315,7 +345,7 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
         .where(
             AgentConnection.kb_id.in_(kb_ids),
             AgentConnection.enabled.is_(True),
-            Project.owner_id == scope.owner_id,
+            Project.owner_id == viewer_id,
         )
         .group_by(AgentConnection.kb_id)
     )
@@ -331,7 +361,7 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
         .where(
             AgentConnection.kb_id.in_(kb_ids),
             AgentConnection.enabled.is_(True),
-            Project.owner_id == scope.owner_id,
+            Project.owner_id == viewer_id,
         )
         .order_by(name, Project.id)
     )
@@ -342,48 +372,80 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
     return out
 
 
+async def _start_group(db: AsyncSession, user: User, kb: KnowledgeBase, body: NewKb) -> None:
+    """Make the new collection the company's or a department's (the person must be in it),
+    with its creator as its first editor."""
+    try:
+        me = await orgs.membership(db, user.id)
+    except OrgError:
+        raise gone() from None
+    department_id: str | None = None
+    if isinstance(body.audience, DepartmentAudience):
+        d = await db.get(Department, body.audience.id)
+        if d is None or d.org_id != me.org_id:
+            raise gone()
+        if not d.is_default:  # Everyone is the company itself
+            member = await db.scalar(
+                select(DepartmentMember.user_id).where(
+                    DepartmentMember.department_id == d.id, DepartmentMember.user_id == user.id
+                )
+            )
+            if member is None:
+                raise HTTPException(status_code=403, detail=NOT_A_MEMBER.format(group=d.name))
+            department_id = d.id
+    db.add(KbGroup(kb_id=kb.id, org_id=me.org_id, department_id=department_id, created_by=user.id))
+    db.add(KbEditor(kb_id=kb.id, user_id=user.id, added_by=user.id))
+
+
 @router.post("/bases", status_code=201)
 async def create_base(
-    scope: Scope, _json: Annotated[None, Depends(require_json)], body: NewKb
+    db: Db, user: CurrentUser, _json: Annotated[None, Depends(require_json)], body: NewKb
 ) -> dict:
-    kb = KnowledgeBase(
-        id=new_id("kb"), account_id=scope.owner_id, name=body.name.strip(), level="company"
-    )
-    scope.db.add(kb)
-    await scope.db.flush()
-    return _kb_json(kb, False, 0)
+    """Start a collection: yours (personal), the company's, or a department's. It is stored
+    under the creator's account either way; a group one stays with the group."""
+    kb = KnowledgeBase(id=new_id("kb"), account_id=user.id, name=body.name.strip(), level="company")
+    db.add(kb)
+    if not isinstance(body.audience, PersonalAudience):
+        await _start_group(db, user, kb, body)
+    await db.flush()
+    out = await _entry(db, user, kb.id)
+    await db.commit()
+    return out
 
 
 @router.patch("/bases/{kb_id}")
 async def patch_base(
-    kb_id: str, scope: Scope, _json: Annotated[None, Depends(require_json)], body: KbPatch
+    kb_id: str,
+    db: Db,
+    user: CurrentUser,
+    _json: Annotated[None, Depends(require_json)],
+    body: KbPatch,
 ) -> dict:
-    kb = await _kb(scope, kb_id)
+    kb, _ = await wiki(db, user, kb_id, "edit")
     if body.name is not None:
         kb.name = body.name.strip()
     if body.graph_enabled is not None:
-        await scope.db.execute(
+        await db.execute(
             insert(KbSetting)
             .values(kb_id=kb.id, graph_enabled=body.graph_enabled)
             .on_conflict_do_update(
                 index_elements=["kb_id"], set_={"graph_enabled": body.graph_enabled}
             )
         )
-    await scope.db.flush()
-    graph = bool(
-        await scope.db.scalar(select(KbSetting.graph_enabled).where(KbSetting.kb_id == kb.id))
-    )
-    count = (await _counts(scope.db, [kb.id])).get(kb.id, 0)
-    return _kb_json(kb, graph, count)
+    await db.flush()
+    out = await _entry(db, user, kb.id)
+    await db.commit()
+    return out
 
 
 @router.delete("/bases/{kb_id}", status_code=204)
-async def delete_base(kb_id: str, scope: Scope, request: Request) -> Response:
-    kb = await _kb(scope, kb_id)
-    kb_id, owner_id = kb.id, scope.owner_id
-    await delete_kb(scope.db, kb)
-    await scope.db.commit()
-    jobs.remove_kb_dir(request.app.state.settings, owner_id, kb_id)
+async def delete_base(kb_id: str, db: Db, user: CurrentUser, request: Request) -> Response:
+    """A personal collection's owner, a group collection's editor, or an admin deletes it."""
+    kb, _ = await wiki(db, user, kb_id, "manage", refuse=DELETE_ONLY)
+    kb_id, account_id = kb.id, kb.account_id
+    await delete_kb(db, kb)
+    await db.commit()
+    jobs.remove_kb_dir(request.app.state.settings, account_id, kb_id)
     return Response(status_code=204)
 
 
@@ -391,36 +453,36 @@ async def delete_base(kb_id: str, scope: Scope, request: Request) -> Response:
 
 
 @router.get("/bases/{kb_id}/documents")
-async def list_documents(kb_id: str, scope: Scope, request: Request) -> list[dict]:
-    kb = await _kb(scope, kb_id)
-    return await _documents(scope.db, request.app.state.settings, scope.owner_id, kb.id)
+async def list_documents(kb_id: str, db: Db, user: CurrentUser, request: Request) -> list[dict]:
+    kb, _ = await wiki(db, user, kb_id, "read")
+    return await _documents(db, request.app.state.settings, kb.account_id, kb.id)
 
 
 @router.delete("/documents/{document_id}", status_code=204)
-async def delete_document_route(document_id: str, scope: Scope, request: Request) -> Response:
-    doc = await _document(scope, document_id)
-    kb_id, owner_id = doc.kb_id, scope.owner_id  # read before the commit expires the row
+async def delete_document_route(
+    document_id: str, db: Db, user: CurrentUser, request: Request
+) -> Response:
+    doc, kb = await _document(db, user, document_id)
+    kb_id, owner_id = doc.kb_id, kb.account_id  # read before the commit expires the row
     if doc.status == "failed":
         # A failed re-upload goes alone: the good version of the file stays.
         ids = [doc.id]
     else:
         # Every version of the file goes (failed uploads of it too), not only the current one.
         ids = list(
-            await scope.db.scalars(
+            await db.scalars(
                 select(Document.id).where(
                     Document.kb_id == doc.kb_id, Document.filename == doc.filename
                 )
             )
         )
     for doc_id in ids:
-        await delete_document(scope.db, doc_id, commit=False)
-    stored = list(
-        await scope.db.scalars(select(IngestJob.id).where(IngestJob.document_id.in_(ids)))
-    )
-    await scope.db.execute(delete(Document).where(Document.id.in_(ids)))
-    await scope.db.execute(delete(DocumentSwitch).where(DocumentSwitch.document_id.in_(ids)))
+        await delete_document(db, doc_id, commit=False)
+    stored = list(await db.scalars(select(IngestJob.id).where(IngestJob.document_id.in_(ids))))
+    await db.execute(delete(Document).where(Document.id.in_(ids)))
+    await db.execute(delete(DocumentSwitch).where(DocumentSwitch.document_id.in_(ids)))
     # Commit first: the files go only once the rows are really gone.
-    await scope.db.commit()
+    await db.commit()
     # The originals go with the document.
     jobs.remove_job_dirs(request.app.state.settings, owner_id, kb_id, stored)
     return Response(status_code=204)
@@ -428,12 +490,17 @@ async def delete_document_route(document_id: str, scope: Scope, request: Request
 
 @router.delete("/bases/{kb_id}/jobs/{job_id}", status_code=204)
 async def dismiss_failed_upload(
-    kb_id: str, job_id: str, scope: Scope, request: Request
+    kb_id: str, job_id: str, db: Db, user: CurrentUser, request: Request
 ) -> Response:
-    """Dismiss a failed upload that never became a document."""
-    kb = await _kb(scope, kb_id, level=None)  # a company base or the agent's own
-    kb_id, owner_id = kb.id, scope.owner_id
-    job = await scope.db.scalar(
+    """Dismiss a failed upload that never became a document: in a collection the person may
+    edit, or in their agent's own knowledge base."""
+    kb = await db.scalar(select(KnowledgeBase).where(KnowledgeBase.id == kb_id))
+    if kb is None or (kb.level == "agent" and kb.account_id != user.id):
+        raise _404()
+    if kb.level != "agent":
+        await wiki(db, user, kb.id, "edit")
+    kb_id, owner_id = kb.id, kb.account_id
+    job = await db.scalar(
         select(IngestJob).where(
             IngestJob.id == job_id,
             IngestJob.kb_id == kb_id,
@@ -444,8 +511,8 @@ async def dismiss_failed_upload(
     )
     if job is None:
         raise _404()
-    await scope.db.delete(job)
-    await scope.db.commit()
+    await db.delete(job)
+    await db.commit()
     jobs.remove_job_dirs(request.app.state.settings, owner_id, kb_id, [job_id])
     return Response(status_code=204)
 
@@ -510,10 +577,12 @@ async def _queue(
     owner_id: str,
     kb: KnowledgeBase,
     spooled: list[tuple[Path, str]],
+    payer_id: str | None = None,
 ) -> list[dict]:
     """Count, then queue every file of the request in one transaction under a per-base lock, so
     two uploads racing at 199 documents cannot both get in. A file that replaces a current one
-    (same name) is a new version, not one more document."""
+    (same name) is a new version, not one more document. `owner_id` is the base's own account
+    (its storage); `payer_id` is who uploads and pays for the graph extraction."""
     settings = request.app.state.settings
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(kb.id))))
     known = set(
@@ -550,7 +619,7 @@ async def _queue(
     try:
         for path, name in spooled:
             job = await jobs.enqueue(
-                db, owner_id, kb.id, path, name, settings=settings, commit=False
+                db, owner_id, kb.id, path, name, settings=settings, commit=False, payer_id=payer_id
             )
             queued.append({"job_id": job.id, "filename": name, "status": "queued"})
         await db.commit()
@@ -566,12 +635,14 @@ async def _queue(
 
 @router.post("/bases/{kb_id}/documents", status_code=202, dependencies=[Multipart])
 async def upload_documents(
-    kb_id: str, scope: Scope, request: Request, files: list[UploadFile]
+    kb_id: str, db: Db, user: CurrentUser, request: Request, files: list[UploadFile]
 ) -> list[dict]:
-    kb = await _kb(scope, kb_id)
+    """An editor uploads; they pay for it (`payer_id`), and it is stored under the
+    collection's own account."""
+    kb, _ = await wiki(db, user, kb_id, "edit")
     spooled = await _spool_all(request, files)
     try:
-        return await _queue(scope.db, request, scope.owner_id, kb, spooled)
+        return await _queue(db, request, kb.account_id, kb, spooled, payer_id=user.id)
     finally:
         _drop(spooled)
         jobs.kick(request.app)
@@ -626,27 +697,52 @@ async def agent_checklist(access: AgentById, request: Request) -> dict:
             )
         ).all()
     }
-    where = [KnowledgeBase.account_id == scope.owner_id, KnowledgeBase.level == "company"]
+    # The collections the owner can attach now, in the order a name is matched; a connection
+    # to one the owner lost (or that was deleted) shows nothing, as the agent's scope does.
+    bases = [kb for kb, _ in await attachable_bases(db, scope.owner_id)]
     if access.role != "owner":  # the owner's other knowledge stays private
-        where.append(KnowledgeBase.id.in_(list(connections)))
-    companies = list(
-        await db.scalars(select(KnowledgeBase).where(*where).order_by(KnowledgeBase.name))
-    )
-    counts = await _counts(db, [k.id for k in companies])
+        bases = [kb for kb in bases if kb.id in connections]
+    ids = [kb.id for kb in bases]
+    groups = await groups_of(db, ids)
+    viewer = access.person or access.user
+    if viewer.id == scope.owner_id:
+        readable = set(ids)
+    else:  # someone acting for the owner sees documents only where they may read themselves
+        readable = set(
+            await db.scalars(
+                select(KnowledgeBase.id).where(
+                    KnowledgeBase.id.in_(ids), KnowledgeBase.id.in_(readable_kb_ids(viewer.id))
+                )
+            )
+        )
+    counts = await _counts(db, ids)
     connected, available = [], []
-    for kb in companies:
+    for kb in bases:
+        group, department = groups[kb.id]
         if kb.id in connections:
-            docs = await _documents(db, settings, scope.owner_id, kb.id)
+            can_read = kb.id in readable
+            docs = await _documents(db, settings, kb.account_id, kb.id) if can_read else []
             connected.append(
                 {
                     "id": kb.id,
                     "name": kb.name,
                     "enabled": connections[kb.id],
                     "documents": _with_switches(docs, switches),
+                    "group": group,
+                    "department": department,
+                    "can_read": can_read,
                 }
             )
         else:
-            available.append({"id": kb.id, "name": kb.name, "document_count": counts.get(kb.id, 0)})
+            available.append(
+                {
+                    "id": kb.id,
+                    "name": kb.name,
+                    "document_count": counts.get(kb.id, 0),
+                    "group": group,
+                    "department": department,
+                }
+            )
     return {
         "agent_id": agent_id,
         "own": own,
@@ -665,7 +761,12 @@ async def set_connection(
     body: Enabled,
 ) -> dict:
     scope, agent_id = access.scope, access.project.id
-    kb = await _kb(scope, kb_id)  # company bases only
+    # A collection the owner may read (the owner is the one here: owner-only route).
+    kb = await scope.db.scalar(
+        select(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.level == "company")
+    )
+    if kb is None or not await can_read_wiki(scope.db, access.user, kb):
+        raise gone()
     await scope.db.execute(
         insert(AgentConnection)
         .values(agent_id=agent_id, kb_id=kb.id, enabled=body.enabled)
@@ -685,7 +786,7 @@ async def set_document_switch(
     body: Enabled,
 ) -> dict:
     scope, agent_id = access.scope, access.project.id
-    doc = await _document(scope, document_id)
+    doc = await _switchable(scope.db, access.user, document_id)
     await scope.db.execute(
         insert(DocumentSwitch)
         .values(agent_id=agent_id, document_id=doc.id, enabled=body.enabled)
@@ -738,14 +839,15 @@ async def search(
 @router.post("/bases/{kb_id}/search")
 async def search_base(
     kb_id: str,
-    scope: Scope,
+    db: Db,
+    user: CurrentUser,
     request: Request,
     _json: Annotated[None, Depends(require_json)],
     body: Query,
 ) -> dict:
-    """What a question finds in one company knowledge base: its current, indexed documents."""
-    await _kb(scope, kb_id)
-    db = scope.db
+    """What a question finds in one collection the person may read: its current, indexed
+    documents."""
+    await wiki(db, user, kb_id, "read")
     ids = (
         await db.scalars(
             select(Document.id).where(
