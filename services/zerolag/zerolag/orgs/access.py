@@ -66,13 +66,26 @@ def _live(kind: str):
     personal one, so its old shares reach nobody either. A memory fact reaches colleagues only
     while it is an active, unexpired fact the owner stated, not sensitive, about them always (not
     one agent or task), with the owner's memory on; a connection only while it is active. Both
-    stop when the owner's account is disabled."""
+    stop when the owner's account is disabled. An agent or skill share counts only while its
+    owner still owns the thing."""
+    # An agent or skill share reaches people only while its owner still owns the thing: one
+    # left behind with an old owner (say, made during a handover) reaches nobody.
     if kind == "agent":
         return (
-            exists().where(Project.id == Share.thing_id, Project.kind == "agent").correlate(Share)
+            exists()
+            .where(
+                Project.id == Share.thing_id,
+                Project.kind == "agent",
+                Project.owner_id == Share.owner_id,
+            )
+            .correlate(Share)
         )
     if kind == "skill":
-        return exists().where(Skill.id == Share.thing_id).correlate(Share)
+        return (
+            exists()
+            .where(Skill.id == Share.thing_id, Skill.owner_id == Share.owner_id)
+            .correlate(Share)
+        )
     if kind == "wiki":
         return (
             exists()

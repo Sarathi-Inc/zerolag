@@ -86,13 +86,13 @@ MOVES: tuple[str, ...] = (
     "employee_can_ask",
     "model_tokens",  # the deployed agent's own (`agent`) tokens only: its traffic bills the owner
     "knowledge.knowledge_bases",  # the agent's own knowledge base
-    "shares",
+    "shares",  # only agent and skill shares; memory and connection shares stay the giver's
     "skills",
 )
 # STAYS: the person's own, untouched (or removed from them, as noted).
 STAYS: dict[str, str] = {
-    "app_calls": "the giver's own app calls",
-    "approvals": "the giver's own approval cards",
+    "app_calls": "the giver's own app calls (and the connection and its owner they ran on)",
+    "approvals": "the giver's own approval cards, with their connection and approver",
     "browser_runs": "the giver's own browser runs",
     "standing_permissions": "the giver's own standing permissions; inert once they lose reach",
     "assistant_threads": "the giver's own conversations; the receiver gets a fresh chat thread",

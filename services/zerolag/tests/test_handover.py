@@ -42,7 +42,7 @@ from zerolag.ids import new_id
 from zerolag.improve.models import Improvement
 from zerolag.knowledge.models import KnowledgeServiceBase
 from zerolag.memory.models import Memory
-from zerolag.orgs import handover, shares
+from zerolag.orgs import access, handover, shares
 from zerolag.orgs import service as orgs
 from zerolag.orgs.models import Share
 from zerolag.orgs.service import OrgError
@@ -729,6 +729,12 @@ async def test_a_share_made_during_the_handover_follows_the_receiver(app, monkey
                 await db.flush()
                 late.append(row.id)
             await db.commit()
+        async with sessionmaker() as db:  # still the giver's: it reaches nobody until caught up
+            reaching = access.reaching_shares(await db.get(User, chen), "agent")
+            assert not set(late) & set(await db.scalars(reaching.with_only_columns(Share.id)))
+            assert (
+                await access.share_level(db, await db.get(User, chen), "agent", anita, pid) == "use"
+            )
         await real(sessionmaker, giver_id, receiver_id, project_ids, skill_ids)
 
     monkeypatch.setattr(handover, "catch_up_shares", racing)
@@ -817,3 +823,56 @@ async def test_a_failed_share_catch_up_still_answers_and_cleans_up(app, monkeypa
     assert r.json()["message"] == "Handed over to anita@x.io."
     assert ran == [(rahul, [pid])]
     assert any("catch up" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_a_share_reaches_people_only_while_its_owner_owns_the_thing(app):
+    """An agent or skill share whose owner no longer owns the thing reaches nobody; the
+    owner's own shares still do."""
+    ids = await _org(app)
+    pid = await _agent(app, ids["rahul"], "Helper")
+    sid = await _skill(app, ids["rahul"], "tidy")
+    await _share(app, ids["rahul"], "agent", pid)
+    await _share(app, ids["rahul"], "skill", sid)
+    async with app.state.sessionmaker() as db:
+        chen = await db.get(User, ids["chen"])
+        assert await access.share_level(db, chen, "agent", ids["rahul"], pid) == "use"
+        assert await access.share_level(db, chen, "skill", ids["rahul"], sid) == "use"
+        # The things change hands but the shares stay with the old owner.
+        (await db.get(Project, pid)).owner_id = ids["anita"]
+        (await db.get(Skill, sid)).owner_id = ids["anita"]
+        await db.flush()
+        assert await access.share_level(db, chen, "agent", ids["anita"], pid) is None
+        assert await access.share_level(db, chen, "skill", ids["anita"], sid) is None
+        assert pid not in await access.visible_ids(db, chen, "agent")
+        assert sid not in await access.visible_ids(db, chen, "skill")
+
+
+async def test_handover_leaves_memory_and_connection_shares(app):
+    """Only agent and skill shares move: the giver's memory and connection shares (and a
+    connection share's approver) stay theirs."""
+    ids = await _org(app)
+    pid = await _agent(app, ids["rahul"], "Helper")
+    await _share(app, ids["rahul"], "agent", pid)
+    async with app.state.sessionmaker() as db:
+        org_id = (await orgs.membership(db, ids["rahul"])).org_id
+        rows = [
+            Share(
+                kind="memory", thing_id=new_id("mem"), owner_id=ids["rahul"],
+                audience_kind="organisation", audience_id=org_id, level="use",
+                created_by=ids["rahul"],
+            ),
+            Share(
+                kind="connection", thing_id=new_id("con"), owner_id=ids["rahul"],
+                audience_kind="organisation", audience_id=org_id, level="act",
+                approver_id=ids["chen"], created_by=ids["rahul"],
+            ),
+        ]  # fmt: skip
+        db.add_all(rows)
+        await db.commit()
+        kept = [r.id for r in rows]
+    await _leave(app, ids["rahul"])
+    await _hand_over(app, ids["priya"], ids["rahul"], ids["anita"], [pid])
+    async with app.state.sessionmaker() as db:
+        memory, connection = await db.get(Share, kept[0]), await db.get(Share, kept[1])
+        assert (memory.owner_id, memory.created_by) == (ids["rahul"], ids["rahul"])
+        assert (connection.owner_id, connection.approver_id) == (ids["rahul"], ids["chen"])
