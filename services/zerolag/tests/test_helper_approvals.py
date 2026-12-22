@@ -270,12 +270,13 @@ async def test_always_allow_on_a_helper_card_still_asks_next_time(mapp, gmail):
 
 
 async def test_helper_threads_skip_the_bulk_reading_tools(mapp):
-    """people_rank, attachment_text and drive_file_attachment read the owner's mailbox from
+    """people_rank, attachment_text and the two filing tools read the owner's mailbox from
     code; a collaborator's test never gets them (the owner's chat does: the control)."""
     assert set(employee_spec.HELPER_NOT_OFFERED) == {
         et.PEOPLE_RANK,
         et.ATTACHMENT_TEXT,
         et.DRIVE_FILE_ATTACHMENT,
+        et.SAVE_ATTACHMENTS,
     }
     s = await _shared(mapp)
     helper_thread = await _row(mapp, AssistantThread, await _helper_thread(s))

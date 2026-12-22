@@ -371,7 +371,11 @@ async def run_checked(
     if name == knowledge_tool.NAME:
         tool = replace(tool, run=knowledge_tool.runner(caller, token))  # type: ignore[arg-type]
     elif name in app_tools.NAMES:
-        tool = replace(tool, run=app_tools.runner(name, caller, token))  # type: ignore[arg-type]
+        tool = replace(
+            tool,
+            run=app_tools.runner(name, caller, token),  # type: ignore[arg-type]
+            timeout_s=app_tools.time_limit(name, data, tool.timeout_s),
+        )
     elif name in browser_tools.NAMES:
         tool = replace(tool, run=browser_tools.runner(name, caller, token))  # type: ignore[arg-type]
     # Shielded: a cancelled request can't skip recording a call a provider may bill.

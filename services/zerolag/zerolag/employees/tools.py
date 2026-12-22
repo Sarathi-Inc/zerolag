@@ -8,8 +8,8 @@ untrusted data (the employee spec wraps every tool but Zerolag's bookkeeping one
 - `people_rank {months, top}` pages Gmail headers in code (the pages never reach the model),
   checkpointing each page in `employee_scan_pages` so a run cut off mid-scan resumes without
   fetching again, and ranks the people the owner exchanges mail with. A read: no approval.
-- `attachment_text {message_id, attachment_id, file_name?}` downloads one attachment and reads
-  it with Level 4's parser; the text, at most 30,000 characters.
+- `attachment_text {message_id, attachment_id, file_name?, first_page?, last_page?}` downloads one
+  attachment and reads it with Level 4's parser; its pages, at most 60,000 characters a call.
 - `knowledge_write {base, title, text}` writes a document into one of the company knowledge
   bases its plan names (activation creates and connects them; a base still missing is created
   and connected here; a connection the owner turned off stays off, and nothing is written). A
@@ -22,12 +22,15 @@ untrusted data (the employee spec wraps every tool but Zerolag's bookkeeping one
   asks to save attachments in Google Drive: one `app_propose` card, one item per file, each the
   composite action `ZEROLAG_DRIVE_FILE_ATTACHMENT` (`connections/composite.py`), a write. The
   job waits on the card; files of the wrong type or too big are left out with a note.
+- `save_attachments {message_id, project_ref, bucket, folder_path?}` does the same for every file
+  of one email, into a private Supabase Storage bucket (`ZEROLAG_SUPABASE_SAVE_ATTACHMENT`). The
+  code finds the attachments, so no attachment id passes through the model.
 """
 
 import asyncio
 import hashlib
 import tempfile
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from pathlib import Path, PurePosixPath
@@ -47,6 +50,7 @@ PEOPLE_RANK = "people_rank"
 ATTACHMENT_TEXT = "attachment_text"
 KNOWLEDGE_WRITE = "knowledge_write"
 DRIVE_FILE_ATTACHMENT = "drive_file_attachment"
+SAVE_ATTACHMENTS = "save_attachments"
 
 GMAIL = "gmail"
 FETCH_EMAILS = "GMAIL_FETCH_EMAILS"
@@ -59,8 +63,9 @@ MAX_MONTHS = 12
 MAX_TOP = 50
 HALF_LIFE_DAYS = 90.0  # a message's weight halves every 90 days
 SCAN_KEEP = timedelta(days=7)
-TEXT_CAP = 30_000
-TEXT_CUT = "[The text was cut at 30,000 characters.]"
+TEXT_CAP = 60_000
+PARSED_KEEP = 8
+TEXT_CUT = "[The text was cut at 60,000 characters. Read the next pages with first_page.]"
 MAX_WRITES = 200  # knowledge writes per run
 MAX_KB_DOCUMENTS = 200  # as an upload: knowledge/routes.MAX_DOCUMENTS
 MAX_TITLE = 120
@@ -404,11 +409,63 @@ def _pick(attachments: list[dict], attachment_id: str) -> dict | None:
     return hit
 
 
-def _read(path: Path) -> str:
+_PARSED: "OrderedDict[tuple[str, str, str], list[tuple[int, str]]]" = OrderedDict()
+
+
+def _read(path: Path) -> list[tuple[int, str]]:
+    """The file's text page by page, as (page number, text); a file without pages is page 1."""
+
     from zerolag_knowledge.ingest.parse import parse
 
     parsed = parse(path)
-    return "\n\n".join(b.text for b in parsed.blocks if b.text and b.text.strip())
+    pages: dict[int, list[str]] = {}
+
+    for block in parsed.blocks:
+        if block.text and block.text.strip():
+            pages.setdefault(block.page or 1, []).append(block.text)
+
+    return [(n, "\n\n".join(parts)) for n, parts in sorted(pages.items())]
+
+
+def _keep(key: tuple[str, str, str], pages: list[tuple[int, str]]) -> None:
+    """Remember a parsed file for this process, so the next page range isn't parsed again."""
+
+    _PARSED[key] = pages
+    _PARSED.move_to_end(key)
+
+    while len(_PARSED) > PARSED_KEEP:
+        _PARSED.popitem(last=False)
+
+
+def _page_range(
+    pages: list[tuple[int, str]], first: int, last: int | None
+) -> tuple[str, int | None, int | None, bool]:
+    """Pages first..last with a marker each, up to TEXT_CAP: the text, the last page given, the next page left, and whether a page was cut."""
+
+    parts: list[str] = []
+    size = 0
+    given = None
+    cut = False
+
+    for number, text in pages:
+        if number < first or (last is not None and number > last):
+            continue
+
+        chunk = f"--- page {number} ---\n{text}"
+
+        if parts and size + len(chunk) > TEXT_CAP:
+            return "\n\n".join(parts), given, number, cut
+
+        if len(chunk) > TEXT_CAP:
+            chunk, cut = chunk[:TEXT_CAP], True
+
+        parts.append(chunk)
+        size += len(chunk)
+        given = number
+
+    later = [n for n, _ in pages if given is not None and n > given and (last is None or n <= last)]
+
+    return "\n\n".join(parts), given, (later[0] if later else None), cut
 
 
 async def attachment_text(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
@@ -417,6 +474,17 @@ async def attachment_text(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     message_id, attachment_id = data.get("message_id"), data.get("attachment_id")
     if not isinstance(message_id, str) or not isinstance(attachment_id, str):
         return _refused(BAD_INPUT)
+    first, last = data.get("first_page", 1), data.get("last_page")
+    if (
+        not isinstance(first, int)
+        or first < 1
+        or (last is not None and (not isinstance(last, int) or last < first))
+    ):
+        return _refused(BAD_INPUT)
+    key = (ctx.owner_id, message_id, attachment_id)
+    if key in _PARSED:
+        _PARSED.move_to_end(key)
+        return _pages_outcome(data.get("file_name") or "", _PARSED[key], first, last)
     name = composite.clean_name(data.get("file_name"))
     size = 0
     if not name:
@@ -432,7 +500,7 @@ async def attachment_text(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     if suffix not in SUPPORTED_SUFFIXES:
         return _refused(WRONG_KIND)
     if size > composite.MAX_FILE_BYTES:
-        return _refused("This file is over 20 MB, so it can't be read.")
+        return _refused("This file is over 50 MB, so it can't be read.")
     out, error = await _app(
         ctx,
         GMAIL,
@@ -445,7 +513,7 @@ async def attachment_text(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     _, _, url = composite.attachment_ref(out)
     try:
         content = await composite.download(
-            ctx.app, url, composite.MAX_FILE_BYTES, "This file is over 20 MB, so it can't be read."
+            ctx.app, url, composite.MAX_FILE_BYTES, "This file is over 50 MB, so it can't be read."
         )
     except composite.FileError as exc:
         return _refused(str(exc))
@@ -453,13 +521,36 @@ async def attachment_text(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         path = Path(tmp) / f"attachment{suffix}"
         path.write_bytes(content)
         try:
-            text = await asyncio.to_thread(_read, path)
+            pages = await asyncio.to_thread(_read, path)
         except ParseError:
             return _refused(CANT_READ)
-    truncated = len(text) > TEXT_CAP
+    _keep(key, pages)
+    return _pages_outcome(name, pages, first, last)
+
+
+def _pages_outcome(
+    name: str, pages: list[tuple[int, str]], first: int, last: int | None
+) -> jobs.ToolOutcome:
+    """The tool's answer for one page range: the text with page markers, the pages given and the next page to read."""
+
+    text, given, next_page, cut = _page_range(pages, first, last)
+    truncated = cut or (next_page is not None and (last is None or next_page <= last))
+
     if truncated:
-        text = text[:TEXT_CAP] + "\n" + TEXT_CUT
-    return jobs.ToolOutcome({"ok": True, "name": name, "text": text, "truncated": truncated})
+        text += "\n" + TEXT_CUT
+
+    return jobs.ToolOutcome(
+        {
+            "ok": True,
+            "name": name,
+            "pages": len(pages),
+            "first_page": first,
+            "last_page_given": given,
+            "next_page": next_page,
+            "text": text,
+            "truncated": truncated,
+        }
+    )
 
 
 # --- knowledge_write ----------------------------------------------------------------------------
@@ -832,6 +923,81 @@ async def drive_file_attachment(ctx: jobs.JobContext, data: dict) -> jobs.ToolOu
     return jobs.ToolOutcome(body if isinstance(body, dict) else {"ok": False, "error": FAILED})
 
 
+# --- save_attachments ---------------------------------------------------------------------------
+
+
+def _own_name(name: str, taken: set[str]) -> str:
+    """The name, with " (2)" and so on when this email already has a file stored under it."""
+    path = PurePosixPath(name)
+    n, free = 1, name
+    while composite.object_part(free).lower() in taken:
+        n += 1
+        free = f"{path.stem} ({n}){path.suffix}"
+    taken.add(composite.object_part(free).lower())
+    return free
+
+
+async def save_attachments(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
+    """Save one email's files to a private Supabase bucket: the code finds them, so no attachment id passes through the model."""
+    message_id, ref, bucket = (data.get(k) for k in ("message_id", "project_ref", "bucket"))
+    if not isinstance(message_id, str) or not message_id:
+        return _refused(BAD_INPUT)
+    if not isinstance(ref, str) or not composite.PROJECT_REF.fullmatch(ref):
+        return _refused(composite.BAD_BUCKET)
+    if not isinstance(bucket, str) or not composite.BUCKET.fullmatch(bucket):
+        return _refused(composite.BAD_BUCKET)
+    try:
+        folder = "/".join(composite.folder_segments(data.get("folder_path") or ""))
+    except composite.FileError:
+        return _refused(BAD_INPUT)
+    meta, error = await _message(ctx, message_id)
+    if error is not None:
+        return _refused(error)
+    assert meta is not None
+    asks: list[dict] = []
+    skipped: list[dict] = []
+    taken: set[str] = set()
+    for a in meta["attachments"]:
+        original = composite.clean_name(a["name"])
+        real = composite.real_type(original, a["mime"], composite.STORABLE) if original else None
+        if real is None:
+            skipped.append({"name": original, "note": composite.NOT_STORED})
+            continue
+        if a["size"] > composite.MAX_FILE_BYTES:
+            skipped.append({"name": original, "note": composite.TOO_BIG})
+            continue
+        args = {
+            "project_ref": ref,
+            "bucket": bucket,
+            "folder_path": folder,
+            "name": _own_name(original, taken),
+            "subject": meta["subject"],
+            "original_name": original,
+            "file_type": composite.type_name(real),
+            "message_id": message_id,
+            "attachment_id": a["id"],
+        }
+        label = f'Save "{original}" ({args["file_type"]}) to {bucket}/{folder}'
+        asks.append(
+            {
+                "app": composite.SUPABASE,
+                "action": composite.SUPABASE_SAVING,
+                "args": args,
+                "label": label[:200],
+            }
+        )
+    if not asks:
+        return jobs.ToolOutcome({"ok": True, "files": 0, "skipped": skipped})
+    if len(asks) > composite_max_items():
+        return _refused(f"This email has {len(asks)} files, too many to save at once.")
+    count = len(asks)
+    summary = f"Save {count} email attachment{'s' if count != 1 else ''} to {bucket} in Supabase"
+    body = await ctx.call_tool(app_tools.APP_PROPOSE, {"summary": summary, "actions": asks})
+    if skipped and isinstance(body, dict) and isinstance(body.get("result"), dict):
+        body["result"]["skipped"] = skipped
+    return jobs.ToolOutcome(body if isinstance(body, dict) else {"ok": False, "error": FAILED})
+
+
 # --- the tools ----------------------------------------------------------------------------------
 
 _ID = {"type": "string", "minLength": 1, "maxLength": 2000}
@@ -870,8 +1036,9 @@ TOOLS = (
     jobs.JobTool(
         ATTACHMENT_TEXT,
         (
-            "Read the text of one email attachment (PDF, Word, slides, sheets, images...), at "
-            "most 30,000 characters. Give its file name when you know it."
+            "Read the text of one email attachment (PDF, Word, slides, sheets, images...), page "
+            "by page, each page marked '--- page N ---', at most 60,000 characters a call. For a "
+            "long file, read on from next_page with first_page. Give its file name when you know it."
         ),
         {
             "type": "object",
@@ -879,6 +1046,8 @@ TOOLS = (
                 "message_id": _ID,
                 "attachment_id": _ID,
                 "file_name": {"type": "string", "maxLength": composite.MAX_NAME},
+                "first_page": {"type": "integer", "minimum": 1},
+                "last_page": {"type": "integer", "minimum": 1},
             },
             "required": ["message_id", "attachment_id"],
             "additionalProperties": False,
@@ -930,5 +1099,28 @@ TOOLS = (
         },
         drive_file_attachment,
         repeatable=False,  # it asks for an approval
+    ),
+    jobs.JobTool(
+        SAVE_ATTACHMENTS,
+        (
+            "Save every PDF, Word, Excel and image attachment of one email to a private Supabase "
+            "Storage bucket, in a folder path. Give the email's message_id only: the files are "
+            "found for you. Files up to 50 MB; a file already there is not replaced, small images "
+            "(logos) and other types are left out with a note. Waits for the owner's approval, "
+            "unless they always allow it."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "message_id": _ID,
+                "project_ref": {"type": "string", "pattern": "^[a-z]{20}$"},
+                "bucket": {"type": "string", "minLength": 1, "maxLength": 100},
+                "folder_path": {"type": "string", "maxLength": 1000},
+            },
+            "required": ["message_id", "project_ref", "bucket"],
+            "additionalProperties": False,
+        },
+        save_attachments,
+        repeatable=False,
     ),
 )
