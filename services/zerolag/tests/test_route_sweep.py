@@ -2183,7 +2183,15 @@ async def _shared_skill_intact(a: httpx.AsyncClient, share_id: str, level: str) 
     uses A's own version (a co-editor's version waits for A)."""
     d = (await a.get(f"/api/skills/{SHARED_SKILL}")).json()
     assert (d["level"], d["delegate_version"]) == ("owner", 1)
-    assert d["versions"][-1]["version"] == 1 and d["body"] in (SHARED_SKILL_BODY, "b")
+    numbers = [v["version"] for v in d["versions"]]  # newest first
+    assert numbers == list(range(len(numbers), 0, -1)) and d["version"] == numbers[0]
+    first, *later = reversed(d["versions"])
+    assert first["editor"] is None  # A's own first version, the one A's Delegate uses
+    if level == "use" or not later:  # nothing of B's: A's text, nothing waiting
+        assert (numbers, d["body"], d["pending_token_version"]) == ([1], SHARED_SKILL_BODY, None)
+    else:  # B's edits: each a co-editor's version, the latest waiting for A to accept
+        assert all(v["editor"] == "b@example.com" for v in later)
+        assert (d["body"], d["pending_token_version"]) == ("b", numbers[0])
     other = (await a.get(f"/api/skills/{A_SKILL}")).json()
     assert (other["level"], other["body"], other["version"]) == ("owner", OTHER_SKILL_BODY, 1)
     shares = (await a.get(f"/api/skills/{SHARED_SKILL}/shares")).json()
