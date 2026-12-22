@@ -15,8 +15,12 @@ export const COLLECTION_SHARE_LINE =
 
 type CollectionShares = Pick<Shares, "audiences" | "shares">;
 
+/** The agent Share dialog's choices, worded as the create dialog's: Everyone at <organisation>. */
+export const collectionAudienceOptions = (s: Pick<Shares, "audiences">) =>
+  audienceOptions(s).map((o) => (o.value === "organisation" ? { ...o, label: o.label.replace(/^Everyone in /, "Everyone at ") } : o));
+
 /** Share a personal collection with the owner's organisation or one department, for use. The
- *  same choices as the agent Share dialog (Only you, Everyone in <organisation>, each
+ *  same choices as the agent Share dialog (Only you, Everyone at <organisation>, each
  *  department); reaching more people is confirmed first, going back to Only you withdraws it. */
 export function CollectionShare({ kb }: { kb: Pick<KnowledgeBase, "id" | "name"> }) {
   const [shares, setShares] = useState<CollectionShares | null>(null);
@@ -49,7 +53,7 @@ export function CollectionShare({ kb }: { kb: Pick<KnowledgeBase, "id" | "name">
     }
   }
 
-  const options = shares ? audienceOptions(shares) : [];
+  const options = shares ? collectionAudienceOptions(shares) : [];
   const label = asking ? options.find((o) => o.value === asking)?.label : null;
   return (
     <section aria-labelledby="kb-share-h" className="flex flex-col gap-2 rounded-card border border-border bg-surface p-4 sm:p-5">

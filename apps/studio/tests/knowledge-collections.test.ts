@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { KbDetail } from "@/components/studio/knowledge/kb-detail";
+import { collectionAudienceOptions } from "@/components/studio/knowledge/collection-share";
 import {
   addEditor,
   createBase,
@@ -218,5 +219,15 @@ describe("collection page by access", () => {
     expect(h).not.toContain("Rename");
     expect(h).not.toContain("Try a search");
     expect(h).not.toContain("Add documents");
+  });
+});
+
+describe("Collection share panel", () => {
+  it("offers Everyone at <organisation>, as the create dialog does", () => {
+    const audiences = [
+      { kind: "organisation" as const, id: "org_1", name: "Acme" },
+      { kind: "department" as const, id: "dep_1", name: "Sales" },
+    ];
+    expect(collectionAudienceOptions({ audiences }).map((o) => o.label)).toEqual(["Only you", "Everyone at Acme", "Sales"]);
   });
 });
