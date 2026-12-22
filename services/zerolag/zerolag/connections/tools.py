@@ -857,7 +857,8 @@ async def _ask(
     it when that isn't the person, or the refusal.
 
     `shared`: the colleague's shared connection every item is on. The card is pinned to it;
-    a card of drafts asks the person, anything more the share's approver (as of now)."""
+    a card of drafts asks the person, anything more the share's approver (as of now), or the
+    connection's owner when the named approver is the person asking."""
     connection_id = approver_id = None
     try:
         async with request.app.state.sessionmaker() as db:
@@ -865,6 +866,8 @@ async def _ask(
                 connection_id = shared.conn.id
                 if not all(is_draft(i.action, i.risk) for i in items):  # type: ignore[arg-type]
                     approver_id = await connection_approver(db, shared.share)
+                    if approver_id == token.owner_id:  # never one's own: the owner answers
+                        approver_id = shared.share.owner_id
             approval = await approvals.create(
                 db,
                 owner_id=token.owner_id,

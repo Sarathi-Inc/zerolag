@@ -232,7 +232,11 @@ def _rule_view(item: ApprovalItem, args: dict | None, agent: bool) -> dict:
     }
 
 
-def _item(item: ApprovalItem, settings, detail: bool, agent: bool = False) -> dict:
+def _item(
+    item: ApprovalItem, settings, detail: bool, agent: bool = False, results: bool = True
+) -> dict:
+    """`results`: the viewer may see what the action returned (the person who asked; never
+    a shared connection's approver, who sees the arguments and decides)."""
     out: dict[str, Any] = {
         "id": item.id,
         "position": item.position,
@@ -253,10 +257,11 @@ def _item(item: ApprovalItem, settings, detail: bool, agent: bool = False) -> di
         except (ConnectionsError, ValueError):
             out["args"] = None
         out.update(_rule_view(item, out["args"], agent))
-        try:
-            out["result"] = approvals.item_result(item, settings)
-        except (ConnectionsError, ValueError):
-            out["result"] = None
+        if results:
+            try:
+                out["result"] = approvals.item_result(item, settings)
+            except (ConnectionsError, ValueError):
+                out["result"] = None
     return out
 
 
@@ -275,6 +280,9 @@ def _dto(
     counts: dict[str, int] = {}
     for i in a.items:
         counts[i.risk] = counts.get(i.risk, 0) + 1
+    # A shared connection's approver sees the arguments and decides; what ran, and where the
+    # person's task came from, stay the person's.
+    requester = user_id is None or a.owner_id == user_id
     return {
         "id": a.id,
         "agent_id": a.agent_id,
@@ -289,11 +297,17 @@ def _dto(
         "decided_at": _iso(a.decided_at),
         # Only an agent's own-connection cards offer "always allow".
         "items": [
-            _item(i, settings, detail, a.agent_id is not None and a.connection_id is None)
+            _item(
+                i,
+                settings,
+                detail,
+                a.agent_id is not None and a.connection_id is None,
+                results=requester,
+            )
             for i in a.items
         ],
         "remembers": a.id in remembering,
-        "source": (sources or {}).get(a.id),
+        "source": (sources or {}).get(a.id) if requester else None,
         # The collaborator who was testing when this was asked (null: the owner's own).
         "requestedByEmail": (requesters or {}).get(a.requested_by) if a.requested_by else None,
         # Names from the task's root to the agent asking, when a hand-off asked (else null).

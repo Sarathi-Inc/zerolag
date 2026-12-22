@@ -45,6 +45,7 @@ from zerolag.connections.service import NOT_CONNECTED
 from zerolag.memory import store as memory_store
 from zerolag.orgs import service as orgs
 from zerolag.orgs.models import Share
+from zerolag.outside.models import FROM_OUTSIDE, EmployeeTask
 
 SOMEONE_ELSE = "Someone else approves actions on this connection."
 NO_ALWAYS = "Actions on a shared connection can't be always allowed."
@@ -260,9 +261,10 @@ async def test_approver_without_agent_reach_can_decide(app, fake, team, people):
 
 async def test_executor_rechecks_share_and_runs_as_owner(app, fake, team):
     priya_c, priya = team["priya"]
-    _, rahul = team["rahul"]
+    rahul_c, rahul = team["rahul"]
     conn = await _connect(app, priya)
     share_id = await _share(app, priya, conn.id, "act")
+    fake.results[("gmail", SEND)] = {"sent": True, "id": "msg-77"}
     plain, agent = await _employee_token(app, rahul)
     card_id = await _send(app, plain)
     # Rahul connects his own Gmail meanwhile: the card still runs on the pinned connection.
@@ -274,9 +276,16 @@ async def test_executor_rechecks_share_and_runs_as_owner(app, fake, team):
     assert card.status == "done" and card.items[0].status == "ok"
     (call,) = [c for c in await _calls(app) if c.outcome == "ok"]
     assert (call.owner_id, call.connection_id, call.connection_owner_id) == (rahul, conn.id, priya)
-    # Rahul's agent sees the result.
+    # Rahul's agent sees the result, and so does Rahul; the approver sees the arguments only.
     status = await _tool(app, plain, "approval_status", {"approval_id": card_id})
     assert status["result"]["items"][0]["status"] == "ok"
+    mine = (await rahul_c.get(f"/api/approvals/{card_id}")).json()
+    assert mine["items"][0]["result"] == {"sent": True, "id": "msg-77"}
+    theirs = (await priya_c.get(f"/api/approvals/{card_id}")).json()
+    assert "result" not in theirs["items"][0]
+    assert theirs["items"][0]["args"] == {"recipient_email": "a@b.test", "body": "hi"}
+    assert "msg-77" not in (await priya_c.get(f"/api/approvals/{card_id}")).text
+    assert "msg-77" not in (await priya_c.get("/api/approvals?status=all")).text
     # The share gone (without the withdraw's clean-up): an approved card fails closed.
     async with app.state.sessionmaker() as db:
         other = await approvals.create(
@@ -426,3 +435,46 @@ async def test_home_counts_for_approver(app, fake, team):
     assert {"kind": "approvals", "count": 1, "agent_id": None, "agent_name": None} in needs
     rahul_home = (await rahul_c.get("/api/home")).json()
     assert not [n for n in rahul_home["needs"] if n["kind"] == "approvals"]
+
+
+async def test_approver_never_sees_the_requesters_outside_source(app, fake, team):
+    priya_c, priya = team["priya"]
+    rahul_c, rahul = team["rahul"]
+    conn = await _connect(app, priya)
+    await _share(app, priya, conn.id, "act")
+    plain, agent = await _employee_token(app, rahul)
+    card_id = await _send(app, plain)
+    job_id = await _waiting_job(app, rahul, agent, card_id)
+    token, _ = await _make(app, rahul, name="Rahul's laptop secret")
+    async with app.state.sessionmaker() as db:
+        db.add(EmployeeTask(owner_id=rahul, token_id=token.id, job_id=job_id, input_json="x"))
+        await db.commit()
+    mine = (await rahul_c.get(f"/api/approvals/{card_id}")).json()
+    assert mine["source"] == FROM_OUTSIDE + "Rahul's laptop secret"
+    for path in (f"/api/approvals/{card_id}", "/api/approvals"):
+        text = (await priya_c.get(path)).text
+        assert "laptop secret" not in text, path
+    assert (await priya_c.get(f"/api/approvals/{card_id}")).json()["source"] is None
+
+
+async def test_named_approver_never_answers_their_own_card(app, fake, team):
+    priya_c, priya = team["priya"]
+    rahul_c, rahul = team["rahul"]
+    conn = await _connect(app, priya)
+    await _share(app, priya, conn.id, "act", approver_id=rahul)
+    plain, _agent_id = await _employee_token(app, rahul)
+    card_id = await _send(app, plain)
+    card = await _card(app, card_id)
+    assert (card.connection_id, card.approver_id) == (conn.id, priya)
+    status = await _tool(app, plain, "approval_status", {"approval_id": card_id})
+    assert status["result"]["message"] == "Waiting for priya@x.io to approve."
+    r = await rahul_c.post(f"/api/approvals/{card_id}/decision", json={"approve": True})
+    assert r.status_code == 403 and r.json()["detail"] == SOMEONE_ELSE
+    token, _ = await _make(app, rahul, permissions=["read", "use", "approve"])
+    async with app.state.sessionmaker() as db:
+        card = await db.get(Approval, card_id)
+        await db.refresh(card, ["items"])
+        assert await approvals.token_may_decide(db, card, token) == SOMEONE_ELSE
+    assert (await rahul_c.get("/api/approvals/count")).json()["pending"] == 0
+    assert (await priya_c.get("/api/approvals/count")).json()["pending"] == 1
+    assert fake.calls == []
