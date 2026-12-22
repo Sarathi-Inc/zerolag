@@ -146,6 +146,10 @@ class Settings(BaseSettings):
     # conversation messages, MCP and A2A calls) going at once, per owner and in all.
     agent_runs_per_owner_max: int = Field(default=10, ge=0)
     agent_runs_max: int = Field(default=50, ge=0)
+    # Native task agents: tasks running at once per owner and in all; items of a batch at once.
+    agent_tasks_per_owner_max: int = Field(default=5, ge=0)
+    agent_tasks_max: int = Field(default=20, ge=0)
+    agent_items_max: int = Field(default=40, ge=0)
 
     @property
     def dbos_url(self) -> str:

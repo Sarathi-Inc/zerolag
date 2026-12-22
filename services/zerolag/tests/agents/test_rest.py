@@ -93,7 +93,7 @@ async def test_runs_are_in_postgres(make_native_agent, app):
         agent.scope.session,
     )
     assert row.build_id == "build_test"
-    assert row.runtime_version == RUNTIME_VERSION == "agents-1"
+    assert row.runtime_version == RUNTIME_VERSION == "agents-2"
     assert json.loads(row.input_json) == "hi" and row.output == "ok"
 
 

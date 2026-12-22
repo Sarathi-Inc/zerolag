@@ -3,11 +3,14 @@ Zerolag's Postgres. Every row is scoped by project, environment and session: `de
 rows have session `""`; `preview` and `check` rows carry the session of the test run."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -135,3 +138,121 @@ class NativeFeedback(Base):
     status_note: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+def _task_fk() -> Mapped[int]:
+    return mapped_column(ForeignKey("native_tasks.seq", ondelete="CASCADE"), index=True)
+
+
+class NativeTask(Base):
+    __tablename__ = "native_tasks"
+    __table_args__ = (
+        UniqueConstraint("project_id", "env", "session", "id", name="uq_native_tasks_scope_id"),
+        UniqueConstraint(
+            "project_id", "env", "session", "idempotency_key", name="uq_native_tasks_scope_idem"
+        ),
+        _temp_envs_index("native_tasks"),
+        CheckConstraint(_ENV_CHECK, name="ck_native_tasks_env"),
+    )
+
+    seq: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    env: Mapped[str] = mapped_column(String)
+    session: Mapped[str] = mapped_column(String, default="")
+    id: Mapped[str] = mapped_column(String(40))
+    shape: Mapped[str] = mapped_column(String(16))  # research | batch
+    status: Mapped[str] = mapped_column(String(16), index=True, default="queued")
+    input: Mapped[Any] = mapped_column(JSON, nullable=True)
+    instruction: Mapped[str | None] = mapped_column(Text, default=None)
+    limits: Mapped[Any] = mapped_column(JSON, nullable=True)
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"))
+    tool_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    running_s: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"))
+    # the end (epoch seconds) of the running time counted so far
+    counted_until: Mapped[float | None] = mapped_column(Float, default=None)
+    event_seq: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    result: Mapped[Any] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    workflow_id: Mapped[str | None] = mapped_column(String(200), default=None)
+    app_version: Mapped[str | None] = mapped_column(String(200), default=None)
+    webhook_url: Mapped[str | None] = mapped_column(Text, default=None)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), default=None)
+    # prompt text, shape, tool names, limits, output schema: taken at creation
+    plan_snapshot: Mapped[Any] = mapped_column(JSON, nullable=True)
+    build_id: Mapped[str | None] = mapped_column(String, default=None)
+    runtime_version: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class NativeTaskEvent(Base):
+    __tablename__ = "native_task_events"
+    __table_args__ = (
+        UniqueConstraint("task_pk", "seq", name="uq_native_task_events_seq"),
+        UniqueConstraint("task_pk", "key", name="uq_native_task_events_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_pk: Mapped[int] = _task_fk()
+    seq: Mapped[int] = mapped_column(Integer)  # per task, from 1, gapless
+    type: Mapped[str] = mapped_column(String(16))
+    key: Mapped[str | None] = mapped_column(String(200), default=None)  # dedupes replays
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class NativeTaskItem(Base):
+    __tablename__ = "native_task_items"
+
+    task_pk: Mapped[int] = mapped_column(
+        ForeignKey("native_tasks.seq", ondelete="CASCADE"), primary_key=True
+    )
+    index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    input: Mapped[Any] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    result: Mapped[Any] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+
+
+class NativeTaskTurn(Base):
+    __tablename__ = "native_task_turns"
+    __table_args__ = (UniqueConstraint("task_pk", "step_key", name="uq_native_task_turns_step"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_pk: Mapped[int] = _task_fk()
+    step_key: Mapped[str] = mapped_column(String(200))
+    messages: Mapped[Any] = mapped_column(JSON, nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class NativeTaskNote(Base):
+    """A note the model wrote, or one to-do item of its plan (`kind`)."""
+
+    __tablename__ = "native_task_notes"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_pk: Mapped[int] = _task_fk()
+    kind: Mapped[str] = mapped_column(String(8), default="note")  # note | plan
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str | None] = mapped_column(String(16), default=None)  # plan items
+    sources: Mapped[Any] = mapped_column(JSON, nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class NativeWebhookDelivery(Base):
+    __tablename__ = "native_webhook_deliveries"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_pk: Mapped[int] = _task_fk()
+    event: Mapped[str] = mapped_column(String(32))
+    webhook_id: Mapped[str] = mapped_column(String(100))
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    status_code: Mapped[int | None] = mapped_column(Integer, default=None)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

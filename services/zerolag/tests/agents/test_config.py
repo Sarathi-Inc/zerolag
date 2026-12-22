@@ -32,7 +32,7 @@ def _files(**over):
 
 
 def test_runtime_version():
-    assert RUNTIME_VERSION == "agents-1"
+    assert RUNTIME_VERSION == "agents-2"
 
 
 def test_from_rendered_chat():
