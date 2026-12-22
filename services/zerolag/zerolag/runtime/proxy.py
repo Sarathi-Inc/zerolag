@@ -22,6 +22,9 @@ agent), or the owner's use token.
   and headers that act on the origin (cookies, service workers, clear-site-data, CORS,
   refresh, off-agent redirects) are dropped, as are hop-by-hop headers. Level 1 agents are
   called server-to-server, so no CORS header of the agent's gets through.
+- A native agent (chat and io inside Zerolag: its container is a `native/…` scope name) is
+  reached in-process through the native router (`app.state.native_http`), after the same
+  checks; its path follows the scope name. Every rule here applies to it the same way.
 - Its own HTTP client: no cookie jar (one caller's agent cookies never reach another) and
   a connection pool apart from Zerolag's internal calls to agents, plus a per-agent cap on
   requests in flight. An event stream gives its in-flight slot back once its headers arrive
@@ -44,6 +47,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from starlette.background import BackgroundTask
 
+from zerolag.agents.scope import is_native
 from zerolag.proxy.tokens import hash_token
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
@@ -453,8 +457,13 @@ async def agent_proxy(slug: str, path: str, request: Request):
         base = httpx.URL(await app.state.target.url(container))
     except RuntimeUnavailable:
         return _error(503, NOT_RUNNING_MESSAGE)
-    # Only the path and query change: scheme, host and port stay the container's own.
-    url = base.copy_with(path=agent_path, query=request.url.query.encode() or None)
+    # Only the path and query change: scheme, host and port stay the container's own. A
+    # native agent's path follows its name on the router.
+    native = is_native(container)
+    url = base.copy_with(
+        path=base.path + agent_path if native else agent_path,
+        query=request.url.query.encode() or None,
+    )
     headers = {k: v for k, v in request.headers.items() if k.lower() in FORWARD_REQUEST}
     if agent_key is not None:  # the container never sees the token
         headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
@@ -465,7 +474,7 @@ async def agent_proxy(slug: str, path: str, request: Request):
     if release is None:
         return _error(429, BUSY_MESSAGE)
 
-    client = _client(app)
+    client = app.state.native_http if native else _client(app)
     upstream = client.build_request(
         request.method, url, headers=headers, content=body, timeout=timeout_s
     )

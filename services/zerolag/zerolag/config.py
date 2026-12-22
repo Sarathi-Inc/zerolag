@@ -139,6 +139,10 @@ class Settings(BaseSettings):
     memory_upkeep_max_pairs: int = 20
     memory_upkeep_owners_per_run: int = 200
     approval_reason_chars: int = 300
+    # Native agents (chat and io inside Zerolag): requests that may run the model (runs,
+    # conversation messages, MCP and A2A calls) going at once, per owner and in all.
+    agent_runs_per_owner_max: int = Field(default=10, ge=0)
+    agent_runs_max: int = Field(default=50, ge=0)
 
     @property
     def dbos_url(self) -> str:

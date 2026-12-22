@@ -1,0 +1,428 @@
+"""The native router: one ASGI app, never mounted publicly, that serves every chat and io
+agent running inside Zerolag. It is reached in-process only (`app.state.native_http`), by
+the public proxy and by Zerolag's own readers, at `http://native.zerolag.internal/<name>`,
+where `<name>` is the agent's scope name (`native/<project_id>/<env>/<session>`) followed by
+the agent's own path (`…/deployed/` + `/v1/runs`: a deployed scope's session is empty).
+
+- Resolution: a `deployed` scope is the project's `AgentRuntime` while it is `running` at
+  that name (key: its hash; model token: sealed); a `preview` scope is the project's live
+  Try session at that name (key and token in memory); a `check` scope is only what a build
+  check registered in `app.state.native_checks` (name -> its own ASGI app), served as is.
+  Anything else is a 404; a sealed value that won't open (the secret key changed) a 409.
+- Apps: one `create_agent_app` per (scope, build, secrets), cached in `app.state.native_apps`,
+  so a redeploy never changes the app a request is already on. Each app's lifespan runs in a
+  task of its own for as long as the app is cached; an app that is replaced or pushed out
+  of the cache is closed once its last request ends, and every app at shutdown.
+- Ceilings: `POST` runs, conversation messages, MCP and A2A calls (the requests that may run
+  the model) count against `agent_runs_per_owner_max` per owner (whoever pays: the agent's
+  owner, or the person running a Try session) and `agent_runs_max` in all; past either, a
+  429. Check scopes are exempt.
+- The agents' model and tool calls go to this process's own gateway through in-process
+  clients (`app.state.native_model_http`, `native_tools_http`).
+"""
+
+import asyncio
+import hmac
+import json
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx2
+from fastapi import FastAPI
+from sqlalchemy import select
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from zerolag.agents import config as agent_config
+from zerolag.agents.app import create_agent_app
+from zerolag.agents.scope import AgentScope, parse
+from zerolag.builder.client import BASE_URL
+from zerolag.proxy.tokens import hash_token
+from zerolag.runtime.models import AgentRuntime
+from zerolag.runtime.proxy import NOT_DEPLOYED_MESSAGE
+
+log = logging.getLogger(__name__)
+
+NATIVE_HOST = "native.zerolag.internal"
+NATIVE_BASE = f"http://{NATIVE_HOST}"
+TOOLS_BASE = BASE_URL.rsplit("/", 1)[0]  # the tool gateway is at the root: /tools/{name}
+UNREADABLE_MESSAGE = "Redeploy this agent to use it."
+TOO_MANY_MESSAGE = "Too many agent runs are going at once. Try again in a moment."
+APPS_MAX = 256  # agent apps kept open at once; the least recently used idle ones close
+_PREFIX = "/native/"
+_COUNTED = re.compile(r"^/(?:v1/runs|v1/conversations/[^/]+/messages|mcp|a2a)/?$")
+
+
+class Unreadable(Exception):
+    """A sealed key or token that won't open: the agent must be redeployed."""
+
+
+@dataclass(frozen=True)
+class Resolved:
+    scope: AgentScope
+    payer_id: str  # whose ceiling a run counts against
+    build_id: str
+    key_hash: str = field(repr=False)
+    model_token: str = field(repr=False)
+    public_url: str | None = None
+
+    def cache_key(self) -> tuple[str, str, str]:
+        # A key rotation or a new token on the same build is a new app, too.
+        secrets = hash_token(f"{self.key_hash}\n{hash_token(self.model_token)}")
+        return (self.scope.name(), self.build_id, secrets)
+
+
+def init_state(app: FastAPI) -> None:
+    app.state.native_apps = {}  # Resolved.cache_key() -> _Entry
+    app.state.native_apps_lock = asyncio.Lock()
+    app.state.native_checks = {}  # check scope name -> its ASGI app (build checks)
+    app.state.native_runs = _Ceilings()
+    # The agents' model and tool calls: into this app's own gateway, in-process.
+    app.state.native_model_http = httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url=BASE_URL
+    )
+    app.state.native_tools_http = httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url=TOOLS_BASE
+    )
+
+
+def url(name: str) -> str:
+    """Where the router serves the agent named `name` (its paths follow)."""
+    return f"{NATIVE_BASE}/{name}"
+
+
+# --- resolution -----------------------------------------------------------------------------
+
+
+def open_sealed(app: FastAPI, sealed: str | None) -> str:
+    from zerolag.assistant.runtime import unseal  # lazy: the assistant imports much
+    from zerolag.connections.crypto import ConnectionsError
+
+    if not sealed:
+        raise Unreadable
+    try:
+        value = unseal(sealed, app.state.settings)
+    except (ConnectionsError, ValueError):
+        raise Unreadable from None
+    if not isinstance(value, str) or not value:
+        raise Unreadable
+    return value
+
+
+async def deployed_row(app: FastAPI, scope: AgentScope) -> AgentRuntime | None:
+    """The project's runtime record while it runs at this scope's name."""
+    if scope.env != "deployed" or scope.session:
+        return None
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == scope.project_id))
+        await s.commit()  # no connection held while the agent runs
+    if (
+        rt is None
+        or rt.deployed_status != "running"
+        or rt.deployed_container != scope.name()
+        or not rt.deployed_build_id
+        or not rt.agent_key_hash
+    ):
+        return None
+    return rt
+
+
+def preview_session(app: FastAPI, scope: AgentScope) -> tuple[Any, str] | None:
+    """The live Try session at this scope's name and its key."""
+    if scope.env != "preview":
+        return None
+    session = app.state.previews.get(scope.project_id)
+    key = app.state.preview_keys.get(scope.project_id)
+    if (
+        session is None
+        or not key
+        or session.container != scope.name()
+        or datetime.now(UTC) >= session.expires_at
+        or not session.model_token
+    ):
+        return None
+    return session, key
+
+
+async def resolve(app: FastAPI, scope: AgentScope) -> Resolved | None:
+    """The deployed agent or Try session at `scope` (None: there is none). Raises
+    `Unreadable` when its sealed model token won't open. Check scopes never resolve here."""
+    if scope.env == "deployed":
+        rt = await deployed_row(app, scope)
+        if rt is None:
+            return None
+        token = open_sealed(app, rt.agent_token_sealed)
+        public = app.state.settings.agent_public_url(rt.slug) if rt.slug else None
+        assert rt.deployed_build_id and rt.agent_key_hash
+        return Resolved(scope, rt.owner_id, rt.deployed_build_id, rt.agent_key_hash, token, public)
+    found = preview_session(app, scope)
+    if found is None:
+        return None
+    session, key = found
+    payer = getattr(session, "payer", None) or session.owner_id
+    return Resolved(scope, payer, session.build_id, hash_token(key), session.model_token)
+
+
+def _key_check(key_hash: str) -> Callable[[str], bool]:
+    def check(given: str) -> bool:
+        return hmac.compare_digest(hash_token(given), key_hash)
+
+    return check
+
+
+# --- the agent apps -------------------------------------------------------------------------
+
+
+@dataclass(eq=False)
+class _Entry:
+    app: FastAPI
+    stop: asyncio.Event
+    task: asyncio.Task
+    in_flight: int = 0
+    stale: bool = False  # replaced or pushed out: closes once idle
+
+
+async def _open_app(agent: FastAPI) -> _Entry:
+    """Run `agent`'s lifespan (its MCP session manager) in a task of its own, kept open until
+    `_close`: an anyio task group must be left by the task that entered it."""
+    started = asyncio.Event()
+    stop = asyncio.Event()
+    failed: list[BaseException] = []
+
+    async def hold() -> None:
+        try:
+            async with agent.router.lifespan_context(agent):
+                started.set()
+                await stop.wait()
+        except BaseException as e:
+            failed.append(e)
+            started.set()
+            if not isinstance(e, Exception):
+                raise
+
+    task = asyncio.create_task(hold(), name="native-agent-lifespan")
+    await started.wait()
+    if failed:
+        raise failed[0]
+    return _Entry(agent, stop, task)
+
+
+async def _close(entry: _Entry) -> None:
+    entry.stop.set()
+    try:
+        await entry.task
+    except BaseException:
+        log.exception("a native agent app didn't close cleanly")
+
+
+async def _retire(entry: _Entry) -> None:
+    entry.stale = True
+    if entry.in_flight == 0:
+        await _close(entry)
+
+
+async def _app_for(app: FastAPI, r: Resolved) -> _Entry:
+    cache: dict[tuple[str, str, str], _Entry] = app.state.native_apps
+    key = r.cache_key()
+    entry = cache.get(key)
+    if entry is None:
+        async with app.state.native_apps_lock:
+            entry = cache.get(key)
+            if entry is None:
+                entry = await _make(app, r)
+                for old_key in [k for k in cache if k[0] == key[0]]:
+                    await _retire(cache.pop(old_key))  # an older build or secret of this agent
+                cache[key] = entry
+                for old_key in [k for k, e in cache.items() if e.in_flight == 0 and k != key]:
+                    if len(cache) <= APPS_MAX:
+                        break
+                    await _retire(cache.pop(old_key))
+    else:
+        cache[key] = cache.pop(key)  # most recently used last
+    entry.in_flight += 1
+    return entry
+
+
+async def _make(app: FastAPI, r: Resolved) -> _Entry:
+    try:
+        config = await agent_config.for_build(app, r.build_id)
+    except ValueError:
+        raise Unreadable from None
+    agent = create_agent_app(
+        config,
+        r.scope,
+        sessionmaker=app.state.sessionmaker,
+        model_http=app.state.native_model_http,
+        tools_http=app.state.native_tools_http,
+        model_token=r.model_token,
+        agent_key_check=_key_check(r.key_hash),
+        build_id=r.build_id,
+        public_url=r.public_url,
+    )
+    return await _open_app(agent)
+
+
+async def _done(entry: _Entry) -> None:
+    entry.in_flight -= 1
+    if entry.stale and entry.in_flight == 0:
+        await _close(entry)
+
+
+async def shutdown(app: FastAPI) -> None:
+    """Close every cached agent app (the API is stopping)."""
+    cache = getattr(app.state, "native_apps", None)
+    if not cache:
+        return
+    entries = list(cache.values())
+    cache.clear()
+    for entry in entries:
+        entry.stale = True
+        await _close(entry)
+
+
+async def close(app: FastAPI) -> None:
+    """Shutdown: the agent apps, then the router's clients."""
+    try:
+        await shutdown(app)
+    finally:
+        for name in ("native_http", "native_model_http", "native_tools_http"):
+            client = getattr(app.state, name, None)
+            if client is not None:
+                try:
+                    await client.aclose()
+                except Exception:
+                    log.exception("could not close %s", name)
+
+
+# --- the ceilings ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Ceilings:
+    total: int = 0
+    owners: dict[str, int] = field(default_factory=dict)
+
+    def take(self, owner_id: str, per_owner: int, most: int) -> Callable[[], None] | None:
+        if self.total >= most or self.owners.get(owner_id, 0) >= per_owner:
+            return None
+        self.total += 1
+        self.owners[owner_id] = self.owners.get(owner_id, 0) + 1
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            self.total -= 1
+            left = self.owners.get(owner_id, 1) - 1
+            if left > 0:
+                self.owners[owner_id] = left
+            else:
+                self.owners.pop(owner_id, None)
+
+        return release
+
+
+def _counted(method: str, path: str) -> bool:
+    return method == "POST" and _COUNTED.fullmatch(path) is not None
+
+
+# --- the router -----------------------------------------------------------------------------
+
+
+def split(path: str) -> tuple[AgentScope, str] | None:
+    """`/native/<project>/<env>/<session>/<rest>` -> (its scope, `/<rest>`)."""
+    if not path.startswith(_PREFIX):
+        return None
+    parts = path[1:].split("/", 4)
+    if len(parts) < 4:
+        return None
+    scope = parse("/".join(parts[:4]))
+    if scope is None or (scope.env == "deployed" and scope.session):
+        return None
+    if scope.env != "deployed" and not scope.session:
+        return None
+    return scope, "/" + (parts[4] if len(parts) == 5 else "")
+
+
+async def _answer(send: Send, status: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+def build_router(app: FastAPI) -> ASGIApp:
+    async def router(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":  # nothing to start: agent apps open on first use
+            while (message := await receive())["type"] != "lifespan.shutdown":
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+            await send({"type": "lifespan.shutdown.complete"})
+            return
+        if scope["type"] != "http":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        found = split(scope["path"])
+        if found is None:
+            await _answer(send, 404, NOT_DEPLOYED_MESSAGE)
+            return
+        agent_scope, agent_path = found
+        prefix = ("/" + agent_scope.name()).encode()
+        raw = scope.get("raw_path") or b""
+        inner = {
+            **scope,
+            "path": agent_path,
+            "raw_path": raw[len(prefix) :] if raw.startswith(prefix) else agent_path.encode(),
+        }
+        if agent_scope.env == "check":
+            check = app.state.native_checks.get(agent_scope.name())
+            if check is None:
+                await _answer(send, 404, NOT_DEPLOYED_MESSAGE)
+                return
+            await check(inner, receive, send)
+            return
+        try:
+            resolved = await resolve(app, agent_scope)
+        except Unreadable:
+            await _answer(send, 409, UNREADABLE_MESSAGE)
+            return
+        if resolved is None:
+            await _answer(send, 404, NOT_DEPLOYED_MESSAGE)
+            return
+        release: Callable[[], None] | None = None
+        if _counted(scope["method"], agent_path):
+            settings = app.state.settings
+            release = app.state.native_runs.take(
+                resolved.payer_id, settings.agent_runs_per_owner_max, settings.agent_runs_max
+            )
+            if release is None:
+                await _answer(send, 429, TOO_MANY_MESSAGE)
+                return
+        try:
+            try:
+                entry = await _app_for(app, resolved)
+            except Unreadable:
+                await _answer(send, 409, UNREADABLE_MESSAGE)
+                return
+            try:
+                await entry.app(inner, receive, send)
+            finally:
+                await _done(entry)
+        finally:
+            if release is not None:
+                release()
+
+    return router

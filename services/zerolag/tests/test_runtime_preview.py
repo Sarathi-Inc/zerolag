@@ -435,7 +435,7 @@ async def test_rebuilt_agent_restarts_the_preview(app, upstream_mock, fake_targe
 def test_tests_never_get_the_real_docker_target(settings, monkeypatch):
     monkeypatch.setattr(target, "docker_available", lambda: True)
     app = create_app(settings, provider_keys={})
-    assert isinstance(app.state.target, Unavailable)
+    assert isinstance(app.state.target.inner, Unavailable)
 
 
 async def test_a_stale_request_cant_stop_a_newer_session(
