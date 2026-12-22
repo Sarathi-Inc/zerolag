@@ -8,7 +8,7 @@ import httpx
 from sqlalchemy import select
 from test_generate_build import _login, _project
 from test_generate_runner import package
-from test_runtime_preview import PW, Upstream, agents  # noqa: F401
+from test_runtime_preview import PW, Upstream, _close_native, agents, settings  # noqa: F401
 
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.generate.build import _finish, run_build
@@ -224,7 +224,8 @@ async def test_deploy_and_preview_use_current_build(app, upstream_mock, fake_tar
         assert (await deploy._build_to_deploy(s, project, False)).id == b1
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 200, r.text
-    assert fake_target.containers[f"zl-preview-{pid}"].image == f"zerolag-agent/{pid}:{b1}"
+    assert app.state.previews[pid].build_id == b1
+    assert fake_target.containers == {}  # a chat agent's session runs inside Zerolag
 
 
 async def test_package_download_uses_the_current_version(app):

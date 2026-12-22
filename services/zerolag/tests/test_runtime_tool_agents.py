@@ -161,18 +161,25 @@ async def run(app, key: str, text: str) -> dict[str, Any]:
     return r.json()
 
 
-async def test_a_test_session_token_carries_the_builds_tools(app, fake_target, stub_agents):
+async def test_a_test_session_token_carries_the_builds_tools(app, upstream_mock, fake_target):
+    ScriptUpstream(upstream_mock)
     c, owner = await login(app)
-    pid, _ = await tool_project(app, owner, ["calculator", "web_search"], stub=True)
+    pid, _ = await tool_project(app, owner, ["calculator", "web_search"])
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 200, r.text
-    env = fake_target.containers[f"zl-preview-{pid}"].env
-    assert env["ZEROLAG_TOOLS_URL"] == "http://api:8000"
+    assert fake_target.containers == {}  # served inside Zerolag: tools through its gateway
     [token] = await tokens(app, owner, "preview")
     assert token.tools == ["calculator", "web_search"]
     r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "what is 6*7"})
     assert r.status_code == 200, r.text
-    assert r.json()["tool_calls"] == [{"name": "calculator", "ok": True, "error": None, "urls": []}]
+    assert r.json()["output"] == "42"
+    [call] = r.json()["tool_calls"]
+    assert (call["name"], call["ok"], call.get("error"), call["urls"]) == (
+        "calculator",
+        True,
+        None,
+        [],
+    )
     await c.aclose()
 
 

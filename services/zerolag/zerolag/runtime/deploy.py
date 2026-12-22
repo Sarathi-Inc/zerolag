@@ -116,7 +116,7 @@ class SecretKeyMissing(RuntimeUnavailable):
         super().__init__(NO_SECRET_KEY_MESSAGE)
 
 
-def _check_secret_key(settings: Any) -> None:
+def check_secret_key(settings: Any) -> None:
     try:
         seal("", settings)
     except ConnectionsError:
@@ -390,7 +390,7 @@ async def _prepare(
         s.expunge(project)
     old_container = legacy_build_id = None
     if native:
-        _check_secret_key(app.state.settings)
+        check_secret_key(app.state.settings)
         name = AgentScope(project_id, "deployed").name()
         if previous and not is_native(previous):
             old_container = previous

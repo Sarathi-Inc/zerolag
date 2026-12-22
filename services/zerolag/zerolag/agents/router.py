@@ -276,6 +276,17 @@ async def _make(app: FastAPI, r: Resolved) -> _Entry:
     return await _open_app(agent)
 
 
+async def forget(app: FastAPI, name: str) -> None:
+    """Close the agent apps cached for the scope `name` (a Try session that ended): each
+    closes once its last request ends."""
+    cache: dict[tuple[str, str, str], _Entry] | None = getattr(app.state, "native_apps", None)
+    if not cache:
+        return
+    async with app.state.native_apps_lock:
+        for key in [k for k in cache if k[0] == name]:
+            await _retire(cache.pop(key))
+
+
 async def _done(entry: _Entry) -> None:
     entry.in_flight -= 1
     if entry.stale and entry.in_flight == 0:

@@ -3,6 +3,8 @@
 import httpx
 import httpx2
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from test_generate_runner import Upstream, package
 from test_runtime_preview import _login, _ready_project
 
@@ -123,6 +125,8 @@ async def test_a_preview_chat_end_to_end(settings, upstream_mock, monkeypatch):
     """The Test tab's path in inprocess mode: start, chat through the gateway, end."""
     Upstream(upstream_mock)
     monkeypatch.setenv("ZEROLAG_RUNTIME", "inprocess")
+    key = SecretStr(Fernet.generate_key().decode())  # chat agents need Zerolag's secret key
+    settings = settings.model_copy(update={"zerolag_secret_key": key})
     app = create_app(settings, upstream=upstream_mock.client, provider_keys={})
     gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
     app.state.target.model_http = gateway  # in e2e the agent reaches the gateway over HTTP

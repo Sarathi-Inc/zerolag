@@ -450,7 +450,8 @@ async def test_the_deployed_agent_gets_its_data_volume(app, upstream_mock, fake_
     # A chat agent's previews keep no history across sessions: no volume.
     chat, _ = await ready_project(app, owner)
     assert (await c.post(f"/api/projects/{chat}/preview", json={})).status_code == 200
-    assert fake_target.containers[f"zl-preview-{chat}"].volumes == {}
+    assert f"zl-preview-{chat}" not in fake_target.containers  # served inside Zerolag
+    assert set(fake_target.volumes) == {"zl-data-refund-helper"}
 
     # A redeploy, and an undeploy then deploy, keep the same volume.
     _, shown = await deploy_now(app, c, pid)

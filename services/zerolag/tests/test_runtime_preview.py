@@ -1,4 +1,6 @@
-"""Preview containers for the Test tab: FakeTarget runs the real rendered agent in-process."""
+"""Test sessions for the Test tab: a chat or io agent's is served inside Zerolag (the native
+router, no container); a long-running (`task`) agent's is a FakeTarget container running the
+real rendered agent in-process."""
 
 import asyncio
 import contextlib
@@ -11,9 +13,11 @@ from uuid import uuid4
 import httpx
 import httpx2
 import pytest
-from sqlalchemy import select, update
+from agents.native_helpers import _close_native, settings  # noqa: F401  (fixtures)
+from sqlalchemy import func, select, update
 from test_generate_runner import PRD, Upstream, package
 
+from zerolag.agents.scope import AgentScope
 from zerolag.app import create_app
 from zerolag.builder.client import BASE_URL
 from zerolag.builder.models import PrdVersion, Project
@@ -113,21 +117,18 @@ async def test_start_then_run_injects_the_key_server_side(app, upstream_mock, fa
     expires = datetime.fromisoformat(started["expiresAt"])
     assert timedelta(minutes=14) < expires - datetime.now(UTC) <= timedelta(minutes=15)
 
-    name = f"zl-preview-{pid}"
-    container = fake_target.containers[name]
-    key = app.state.preview_keys[pid]
-    assert container.role == "preview"
-    assert container.image == f"zerolag-agent/{pid}:{bid}"
-    assert list(fake_target.images) == [container.image]
-    assert container.labels["zerolag.owner"] == owner
-    assert container.labels["zerolag.project"] == pid
-    assert container.labels["zerolag.managed"] == "true"
-    assert container.env["AGENT_API_KEY"] == key
-    assert container.env["MODEL"] == PRD["modelTier"]["modelId"]
-    assert container.env["MODEL_BASE_URL"] == app.state.settings.agent_gateway_url
-    assert container.env["MODEL_API_KEY"].startswith("zlm_")
-    assert "DATABASE_URL" not in container.env
+    # A chat agent's session is served inside Zerolag: no image, no container.
+    assert fake_target.containers == {} and fake_target.images == {}
     [token] = await _tokens(app, owner)
+    name = AgentScope(pid, "preview", session=token.id).name()
+    session = app.state.previews[pid]
+    key = app.state.preview_keys[pid]
+    assert session.container == name and session.build_id == bid and session.owner_id == owner
+    assert session.model_token.startswith("zlm_")
+    assert await app.state.target.env(name) == {
+        "AGENT_API_KEY": key,
+        "MODEL_API_KEY": session.model_token,
+    }
     assert token.revoked_at is None
     assert token.agent_id == (await _runtime(app, pid)).id  # spend counts toward the project
 
@@ -137,8 +138,10 @@ async def test_start_then_run_injects_the_key_server_side(app, upstream_mock, fa
     assert run["status"] == "succeeded"
     assert run["output"] == "Sure, what's your order number?"
     assert up.bodies[-1]["model"] == "claude-haiku-5-5"  # the agent's call went via the gateway
-    # The agent saw the preview key as its bearer; /health is public, the run carried it.
-    assert agents[0].auth[-1] == f"Bearer {key}".encode()
+    # The agent takes the preview key as its bearer, and nothing else.
+    for bearer, code in ((key, 200), ("not-the-key", 401)):
+        seen = await preview.agents.call_agent(app, name, bearer, "GET", "/v1/runs")
+        assert seen.status_code == code, seen.text
 
     r = await c.get(f"/api/projects/{pid}/preview/runs/{run['run_id']}")
     assert r.status_code == 200 and r.json()["id"] == run["run_id"]
@@ -161,10 +164,10 @@ async def test_start_is_idempotent_while_running(app, upstream_mock, fake_target
     c, owner = await _login(app)
     pid, _ = await _ready_project(app, owner)
     first = (await c.post(f"/api/projects/{pid}/preview", json={})).json()
-    cid = fake_target.containers[f"zl-preview-{pid}"].id
+    session = app.state.previews[pid]
     second = await c.post(f"/api/projects/{pid}/preview", json={})
     assert second.status_code == 200 and second.json() == first
-    assert fake_target.containers[f"zl-preview-{pid}"].id == cid
+    assert app.state.previews[pid] is session
     assert len(await _tokens(app, owner)) == 1
     await c.aclose()
 
@@ -256,8 +259,25 @@ async def _started(app, upstream_mock) -> tuple[httpx.AsyncClient, str, str]:
     return c, owner, pid
 
 
+async def _preview_rows(app, pid: str) -> int:
+    from zerolag.agents.models import NativeConversation, NativeRun
+
+    async with app.state.sessionmaker() as s:
+        n = 0
+        for model in (NativeRun, NativeConversation):
+            n += await s.scalar(
+                select(func.count())
+                .select_from(model)
+                .where(model.project_id == pid, model.env == "preview")
+            )
+        return n
+
+
 async def _assert_stopped(app, fake_target, owner: str, pid: str) -> None:
     assert f"zl-preview-{pid}" not in fake_target.containers
+    # a chat or io session: its rows and its agent app are gone too
+    assert await _preview_rows(app, pid) == 0
+    assert not any(k[0].startswith(f"native/{pid}/preview/") for k in app.state.native_apps)
     assert pid not in app.state.preview_keys and pid not in app.state.previews
     assert all(t.revoked_at is not None for t in await _tokens(app, owner))
     rt = await _runtime(app, pid)
@@ -268,8 +288,12 @@ async def test_reaper_stops_sessions_past_the_token_lifetime(
     app, upstream_mock, fake_target, agents
 ):
     c, owner, pid = await _started(app, upstream_mock)
+    session = app.state.previews[pid]
+    r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "I want my money back"})
+    assert r.status_code == 200 and await _preview_rows(app, pid) == 1
     await preview.reap(app, now=datetime.now(UTC) + timedelta(minutes=10))
-    assert f"zl-preview-{pid}" in fake_target.containers  # still within 15 minutes
+    assert app.state.previews[pid] is session  # still within 15 minutes
+    assert await app.state.target.status(session.container) == "running"
     await preview.reap(app, now=datetime.now(UTC) + timedelta(minutes=15, seconds=1))
     await _assert_stopped(app, fake_target, owner, pid)
     await c.aclose()
@@ -372,16 +396,21 @@ async def test_another_users_project_is_404(app, upstream_mock, fake_target, age
     ]:
         r = await other.request(method, f"/api/projects/{pid}/preview{path}", json=body)
         assert r.status_code == 404, (method, path)
-    assert f"zl-preview-{pid}" in fake_target.containers  # untouched
-    assert len(agents[0].auth) == 1  # only the start's /health reached the agent
+    session = app.state.previews[pid]  # untouched
+    assert await app.state.target.status(session.container) == "running"
+    assert await _preview_rows(app, pid) == 0  # nothing reached the agent
     await c.aclose()
     await other.aclose()
 
 
-async def test_runtime_unavailable_is_503(app, agents):
-    app.state.target = Unavailable()
+async def test_runtime_unavailable_is_503(app, upstream_mock, agents):
+    app.state.target.inner = Unavailable()  # no Docker: a task agent can't be tried
+    chatter, chatter_id = await _login(app)
+    chat, _ = await _ready_project(app, chatter_id)  # a chat agent needs no Docker
+    assert (await chatter.post(f"/api/projects/{chat}/preview", json={})).status_code == 200
+    await chatter.aclose()
     c, owner = await _login(app)
-    pid, _ = await _ready_project(app, owner)
+    pid, _ = await _ready_task_project(app, owner)
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 503
     assert r.json() == {"detail": UNAVAILABLE_MESSAGE}
@@ -397,7 +426,7 @@ async def test_agent_that_never_gets_healthy_is_cleaned_up(app, fake_target, mon
     fake_target.app_factory = lambda env: None  # the container runs but nothing answers
     monkeypatch.setattr(preview, "HEALTH_TIMEOUT_S", 0.2)
     c, owner = await _login(app)
-    pid, _ = await _ready_project(app, owner)
+    pid, _ = await _ready_task_project(app, owner)  # only a task agent has a container
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 502
     assert r.json() == {"detail": "Your agent didn't start — try again."}
@@ -414,7 +443,9 @@ async def test_proxy_routes_need_json(app, upstream_mock, agents):
 
 async def test_rebuilt_agent_restarts_the_preview(app, upstream_mock, fake_target, agents):
     c, owner, pid = await _started(app, upstream_mock)
-    first = fake_target.containers[f"zl-preview-{pid}"].image
+    first = app.state.previews[pid]
+    r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "I want my money back"})
+    assert r.status_code == 200 and await _preview_rows(app, pid) == 1
     files, _ = package()
     async with app.state.sessionmaker() as s:
         b = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
@@ -425,14 +456,17 @@ async def test_rebuilt_agent_restarts_the_preview(app, upstream_mock, fake_targe
         new = b.id
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 200
-    assert fake_target.containers[f"zl-preview-{pid}"].image == f"zerolag-agent/{pid}:{new}"
-    assert first != f"zerolag-agent/{pid}:{new}"
+    second = app.state.previews[pid]
+    assert second.build_id == new and first.build_id != new
+    assert second.container != first.container  # a new session, with no rows of the old one's
+    assert await _preview_rows(app, pid) == 0
+    assert fake_target.containers == {}
     tokens = await _tokens(app, owner)
     assert len(tokens) == 2 and sum(t.revoked_at is None for t in tokens) == 1
     await c.aclose()
 
 
-def test_tests_never_get_the_real_docker_target(settings, monkeypatch):
+def test_tests_never_get_the_real_docker_target(settings, monkeypatch):  # noqa: F811
     monkeypatch.setattr(target, "docker_available", lambda: True)
     app = create_app(settings, provider_keys={})
     assert isinstance(app.state.target.inner, Unavailable)
@@ -456,7 +490,8 @@ async def test_a_stale_request_cant_stop_a_newer_session(
     assert r.status_code == 409 and r.json()["detail"] == "Your test session ended — start again."
     b = app.state.previews[pid]
     assert b is not a
-    assert fake_target.containers[f"zl-preview-{pid}"].status == "running"
+    assert await app.state.target.status(b.container) == "running"
+    assert await app.state.target.status(a.container) == "missing"
     assert pid in app.state.preview_keys
     tokens = {t.id: t for t in await _tokens(app, owner)}
     assert tokens[a.token_id].revoked_at is not None and tokens[b.token_id].revoked_at is None
@@ -474,19 +509,19 @@ async def test_end_then_start_at_once_keeps_the_new_session(
     app, upstream_mock, fake_target, agents, monkeypatch
 ):
     c, _, pid = await _started(app, upstream_mock)
-    real_remove = fake_target.remove
+    real_delete = preview.store.delete_scope
 
-    async def slow_remove(name):
+    async def slow_delete(sessions, scope):
         await asyncio.sleep(0.05)
-        await real_remove(name)
+        await real_delete(sessions, scope)
 
-    monkeypatch.setattr(fake_target, "remove", slow_remove)
+    monkeypatch.setattr(preview.store, "delete_scope", slow_delete)
     ended, started = await asyncio.gather(
         c.delete(f"/api/projects/{pid}/preview"), c.post(f"/api/projects/{pid}/preview", json={})
     )
     assert ended.status_code == 200 and started.status_code == 200
-    assert fake_target.containers[f"zl-preview-{pid}"].status == "running"
     assert pid in app.state.previews and pid in app.state.preview_keys
+    assert await app.state.target.status(app.state.previews[pid].container) == "running"
     await c.aclose()
 
 
@@ -500,7 +535,8 @@ async def test_concurrent_starts_share_one_start(app, upstream_mock, fake_target
     )
     assert one.status_code == two.status_code == 200
     assert one.json() == two.json()
-    assert len(await _tokens(app, owner)) == 1 and len(agents) == 1
+    assert len(await _tokens(app, owner)) == 1 and len(app.state.previews) == 1
+    assert fake_target.containers == {}
     await c.aclose()
 
 
@@ -525,11 +561,7 @@ async def test_a_reply_with_a_session_secret_is_withheld(
     app, upstream_mock, fake_target, agents, monkeypatch, secret
 ):
     c, _, pid = await _started(app, upstream_mock)
-    value = (
-        app.state.preview_keys[pid]
-        if secret == "key"
-        else fake_target.containers[f"zl-preview-{pid}"].env["MODEL_API_KEY"]
-    )
+    value = app.state.preview_keys[pid] if secret == "key" else app.state.previews[pid].model_token
 
     async def leaky(*args, **kw):
         return httpx.Response(200, json={"status": "succeeded", "output": f"it is {value}"})
@@ -568,7 +600,8 @@ async def test_shutdown_cancels_a_start_in_flight_and_cleans_up(
 ):
     Upstream(upstream_mock)
     c, owner = await _login(app)
-    pid, _ = await _ready_project(app, owner)
+    pid, _ = await _ready_task_project(app, owner)  # only a task agent's start waits on health
+    fake_target.app_factory = lambda env: StubTaskAgent()
 
     async def never_healthy(*args, **kw):
         await asyncio.sleep(3600)
@@ -684,7 +717,7 @@ async def test_a_chat_preview_has_no_volume_and_a_plain_token(
     c, owner = await _login(app)
     pid, _ = await _ready_project(app, owner)
     assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    assert fake_target.containers[f"zl-preview-{pid}"].volumes == {}
+    assert fake_target.containers == {} and fake_target.volumes == {}
     [token] = await _tokens(app, owner)
     assert token.long_running is False and token.max_tool_calls is None
     await c.aclose()

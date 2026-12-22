@@ -305,3 +305,14 @@ async def delete_scope(sessions: async_sessionmaker[AsyncSession], scope: AgentS
                 )
             )
         await s.commit()
+
+
+async def delete_env(sessions: async_sessionmaker[AsyncSession], env: str) -> None:
+    """Remove every row of every scope in a `preview` or `check` environment (on startup: no
+    Try session or check survives a restart)."""
+    if env == "deployed":
+        raise ValueError("The deployed agent's data is never deleted as a scope.")
+    async with sessions() as s:
+        for model in (NativeRun, NativeConversation, NativeMemory, NativeFeedback):
+            await s.execute(delete(model).where(model.env == env))
+        await s.commit()
