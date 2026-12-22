@@ -928,6 +928,10 @@ async def stop_jobs_out_of_reach(db: AsyncSession, people: Iterable[str]) -> lis
     jobs (the owner's), are never touched. Call after the change is flushed; the caller
     commits. Returns the job ids.
 
+    The same for colleagues' shared connections (Level 10, plan 4): a waiting card of theirs
+    pinned to a connection no share reaches them with any more expires, and their jobs waiting
+    on it stop, whichever agent asked (`_stop_on_shared_connections`).
+
     Each person's job lock (`start_job`'s) is taken in a fixed order before their jobs are
     read: a start either committed before this looks (and is stopped here) or waits for the
     change's commit and is refused by it."""
@@ -967,7 +971,50 @@ async def stop_jobs_out_of_reach(db: AsyncSession, people: Iterable[str]) -> lis
                 await browser_runs.expire_approval(db, approval_id, owner_id=person)
             await _expire_job_approvals(db, job)
             stopped.append(job.id)
+        stopped += await _stop_on_shared_connections(db, person)
     await db.flush()
+    return stopped
+
+
+async def _stop_on_shared_connections(db: AsyncSession, person: str) -> list[str]:
+    """The person's waiting cards on colleagues' shared connections that no share reaches
+    them with now: each expires, and the person's jobs waiting on it stop (their cards
+    expire too). The caller holds the person's job lock. Returns the stopped jobs' ids."""
+    from zerolag.browser import runs as browser_runs
+    from zerolag.connections.models import Approval
+    from zerolag.orgs.access import connection_level
+
+    cards = (
+        await db.execute(
+            select(Approval.id, Approval.connection_id).where(
+                Approval.owner_id == person,
+                Approval.status == "pending",
+                Approval.connection_id.is_not(None),
+            )
+        )
+    ).all()
+    stopped: list[str] = []
+    for approval_id, connection_id in cards:
+        if await connection_level(db, person, connection_id) is not None:
+            continue
+        waiting = (
+            await db.scalars(
+                select(AssistantJob)
+                .join(AssistantStep, AssistantStep.job_id == AssistantJob.id)
+                .where(
+                    AssistantStep.approval_id == approval_id,
+                    AssistantJob.owner_id == person,
+                    AssistantJob.status.in_(ACTIVE),
+                )
+                .order_by(AssistantJob.id)
+                .with_for_update(of=AssistantJob)
+            )
+        ).all()
+        for job in waiting:
+            job.stop_requested = True
+            await _expire_job_approvals(db, job)
+            stopped.append(job.id)
+        await browser_runs.expire_approval(db, approval_id, owner_id=person)
     return stopped
 
 

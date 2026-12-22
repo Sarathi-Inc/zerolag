@@ -249,3 +249,15 @@ def best_connection_shares(
         if have is None or rank.get(s.level, 0) > rank.get(have[0].level, 0):
             best[c.app] = (s, c)
     return best
+
+
+async def connection_level(db: AsyncSession, person: User | str, connection_id: str) -> str | None:
+    """The highest level at which this colleague's connection is shared with the person now
+    (live, reaching them, the owner in their organisation), else None. Read on every call:
+    what a card pinned to the connection is checked against again before it runs."""
+    user = person if isinstance(person, User) else await db.get(User, person)
+    if user is None:
+        return None
+    rank = _RANK["connection"]
+    levels = [s.level for s, c in await connection_shares(db, user) if c.id == connection_id]
+    return max(levels, key=lambda lv: rank.get(lv, 0)) if levels else None

@@ -937,6 +937,10 @@ async def propose_correction(
     ).first()
     if found is None:
         return None
+    from zerolag.connections.models import Approval
+
+    if await db.scalar(select(Approval.connection_id).where(Approval.id == approval_id)):
+        return None  # a card on a colleague's shared connection is never remembered
     job, thread = found
     if thread.private or thread.helper_user_id is not None:  # nothing from a helper thread
         return None

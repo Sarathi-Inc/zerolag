@@ -4,6 +4,12 @@ standing "always allow" permissions.
 Session only. A model token (`x-api-key` or `Bearer zlm_…`) never answers an approval, even
 when a login cookie rides along: the agent being asked must not be able to approve itself.
 Errors are plain sentences. Arguments are shown decrypted to the owner only.
+
+A card on a colleague's shared connection (Level 10, plan 4) is seen by the person who asked
+and by the share's approver it is routed to; only the approver answers it (the person is told
+"Someone else approves actions on this connection."). The approver sees the arguments and the
+asking agent's name without reaching that agent; the person's reach is checked instead. Such
+a card is never always allowed, and declining it is never remembered.
 """
 
 import asyncio
@@ -28,7 +34,13 @@ from zerolag.connections import approvals, scopes
 from zerolag.connections.approvals import ApprovalError
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.executor import RUNNABLE, run_approved
-from zerolag.connections.models import AppCall, Approval, ApprovalItem, StandingPermission
+from zerolag.connections.models import (
+    AppCall,
+    Approval,
+    ApprovalItem,
+    Connection,
+    StandingPermission,
+)
 from zerolag.connections.risk import call_risk
 from zerolag.connections.service import connection_for, provider_for
 from zerolag.employees import who
@@ -85,18 +97,67 @@ class Decision(BaseModel):
 # --- views -----------------------------------------------------------------------------------
 
 
+def _shown(p: Project) -> str:
+    return DELEGATE if p.kind == ASSISTANT_KIND else p.title
+
+
 async def _agent_names(db: AsyncSession, user: User, approvals_: list[Approval]) -> dict:
     """The shown name of each approval's agent: the person's own, or one shared with them for
-    use (an AI employee run as them asks them)."""
+    use (an AI employee run as them asks them). The approver of a card on their shared
+    connection sees the asking agent's name too, without reaching it."""
     ids = {a.agent_id for a in approvals_ if a.agent_id}
     rows = await usable_projects(db, user, ids)
-    return {p.id: DELEGATE if p.kind == ASSISTANT_KIND else p.title for p in rows}
+    names = {p.id: _shown(p) for p in rows}
+    routed = {
+        a.agent_id
+        for a in approvals_
+        if a.agent_id and a.agent_id not in names and a.approver_id == user.id
+    }
+    if routed:
+        for p in await db.scalars(select(Project).where(Project.id.in_(routed))):
+            names[p.id] = _shown(p)
+    return names
+
+
+async def _shared_views(db: AsyncSession, approvals_: list[Approval]) -> dict[str, dict]:
+    """For cards pinned to a colleague's shared connection: the app and its label, and the
+    emails of its owner, of who answers it and of who asked. Nothing else of the connection."""
+    pinned = [a for a in approvals_ if a.connection_id]
+    if not pinned:
+        return {}
+    conns = {
+        c.id: c
+        for c in await db.scalars(
+            select(Connection).where(Connection.id.in_({a.connection_id for a in pinned}))
+        )
+    }
+    people = {a.owner_id for a in pinned} | {a.approver_id for a in pinned if a.approver_id}
+    people |= {c.owner_id for c in conns.values()}
+    emails = dict((await db.execute(select(User.id, User.email).where(User.id.in_(people)))).all())
+    out: dict[str, dict] = {}
+    for a in pinned:
+        c = conns.get(a.connection_id)
+        out[a.id] = {
+            "app": c.app if c else None,
+            "label": c.label if c else None,
+            "owner_email": emails.get(c.owner_id) if c else None,
+            "approver_email": emails.get(a.approver_id or a.owner_id),
+            "requester_email": emails.get(a.owner_id),
+        }
+    return out
+
+
+def _can_decide(a: Approval, user_id: str) -> bool:
+    if a.approver_id is not None:
+        return a.approver_id == user_id
+    return a.owner_id == user_id
 
 
 async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approval]) -> set[str]:
     """The approvals an Assistant or AI employee job asked for outside a private thread: a
-    reason given when declining one can be remembered for next time."""
-    ids = [a.id for a in approvals_]
+    reason given when declining one can be remembered for next time. Never a card on a
+    colleague's shared connection."""
+    ids = [a.id for a in approvals_ if a.connection_id is None]
     if not ids:
         return set()
     rows = await db.scalars(
@@ -208,6 +269,8 @@ def _dto(
     sources: dict[str, str] | None = None,
     requesters: dict[str, str] | None = None,
     chains: dict[str, list[str]] | None = None,
+    shared: dict[str, dict] | None = None,
+    user_id: str | None = None,
 ) -> dict:
     counts: dict[str, int] = {}
     for i in a.items:
@@ -224,7 +287,11 @@ def _dto(
         "created_at": _iso(a.created_at),
         "expires_at": _iso(a.expires_at),
         "decided_at": _iso(a.decided_at),
-        "items": [_item(i, settings, detail, a.agent_id is not None) for i in a.items],
+        # Only an agent's own-connection cards offer "always allow".
+        "items": [
+            _item(i, settings, detail, a.agent_id is not None and a.connection_id is None)
+            for i in a.items
+        ],
         "remembers": a.id in remembering,
         "source": (sources or {}).get(a.id),
         # The collaborator who was testing when this was asked (null: the owner's own).
@@ -233,6 +300,9 @@ def _dto(
         "chain": (chains or {}).get(a.handoff_id) if a.handoff_id else None,
         # Who answered it in their own app ("{token name} · {approver}"; null: in Zerolag).
         "decided_via": a.decided_via,
+        # A card on a colleague's shared connection (else null), and whether you answer it.
+        "shared_connection": (shared or {}).get(a.id),
+        "can_decide": _can_decide(a, user_id) if user_id else True,
     }
 
 
@@ -245,10 +315,12 @@ async def _expire_now(db: AsyncSession) -> None:
 # --- routes ----------------------------------------------------------------------------------
 
 
-async def _listed(db: AsyncSession, owner_id: str) -> list:
+async def _listed(db: AsyncSession, owner_id: str, answering: bool = False) -> list:
     """The owner's approvals as the Approvals page lists them: Delegate's (the Assistant's)
-    are answered in its own chat and counted on Home, so they are left out here."""
-    where = [Approval.owner_id == owner_id]
+    are answered in its own chat and counted on Home, so they are left out here. Cards routed
+    to them as a shared connection's approver are listed too; `answering`: only the cards they
+    answer (not their own waiting on someone else)."""
+    where = [approvals.decider(owner_id) if answering else approvals.viewer(owner_id)]
     delegate = await assistant_project_id(db, owner_id)
     if delegate is not None:
         where.append(Approval.agent_id.is_distinct_from(delegate))
@@ -270,6 +342,7 @@ async def list_approvals(
     sources = await _sources(db, rows)
     requesters = await _requesters(db, rows)
     chains = await _chains(db, user.id, rows)
+    shared = await _shared_views(db, rows)
     return {
         "approvals": [
             _dto(
@@ -280,6 +353,8 @@ async def list_approvals(
                 sources=sources,
                 requesters=requesters,
                 chains=chains,
+                shared=shared,
+                user_id=user.id,
             )
             for a in rows
         ]
@@ -292,7 +367,7 @@ async def count_pending(db: Db, user: Owner) -> dict:
     n = await db.scalar(
         select(func.count())
         .select_from(Approval)
-        .where(*await _listed(db, user.id), Approval.status == "pending")
+        .where(*await _listed(db, user.id, answering=True), Approval.status == "pending")
     )
     await token_requests.expire(db, owner_id=user.id)
     asked = await token_requests.count_pending(db, user.id)
@@ -300,7 +375,9 @@ async def count_pending(db: Db, user: Owner) -> dict:
 
 
 async def _owned(db: AsyncSession, owner_id: str, approval_id: str) -> Approval:
-    a = await approvals.get_for_owner(db, owner_id, approval_id)
+    """A card the person sees: theirs, or one routed to them as a shared connection's
+    approver."""
+    a = await approvals.get_for_viewer(db, owner_id, approval_id)
     if a is None:
         raise HTTPException(status_code=404, detail=approvals.MSG_NOT_FOUND)
     return a
@@ -323,6 +400,8 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
         sources=sources,
         requesters=await _requesters(db, [a]),
         chains=await _chains(db, user.id, [a]),
+        shared=await _shared_views(db, [a]),
+        user_id=user.id,
     )
 
 
@@ -346,15 +425,23 @@ async def item_screenshot(
     )
 
 
-def _schema_for(request: Request, db: AsyncSession, owner_id: str):
+def _schema_for(request: Request, db: AsyncSession, card: Approval):
+    """An edited action's schema, from the connection the card runs on: the one it is pinned
+    to (a colleague's, asked as its owner), else the person's own."""
+
     async def lookup(app_slug: str, action: str) -> dict | None:
-        conn = await connection_for(db, owner_id, app_slug)
+        if card.connection_id is not None:
+            conn = await db.get(Connection, card.connection_id)
+            if conn is not None and conn.app != app_slug:
+                conn = None
+        else:
+            conn = await connection_for(db, card.owner_id, app_slug)
         if conn is None:
             return None
         provider = provider_for(request.app, conn)
         if provider is None:
             return None
-        return await approvals.schema_lookup(provider, owner_id)(app_slug, action)
+        return await approvals.schema_lookup(provider, conn.owner_id)(app_slug, action)
 
     return lookup
 
@@ -380,6 +467,10 @@ async def decide(
     settings = request.app.state.settings
     await _expire_now(db)
     card = await _owned(db, user.id, approval_id)
+    if not _can_decide(card, user.id):  # the share's approver answers it
+        raise HTTPException(status_code=403, detail=approvals.MSG_SOMEONE_ELSE)
+    if card.connection_id is not None and body.always_allow:
+        raise HTTPException(status_code=400, detail=approvals.MSG_SHARED_NO_STANDING)
     was_pending = card.status == "pending"
     if was_pending:
         await _still_reaches(db, user, card)
@@ -392,7 +483,7 @@ async def decide(
             selected=set(body.selected) if body.selected is not None else None,
             edits=body.edits,
             confirm_pay=body.confirm_pay,
-            schema_for=_schema_for(request, db, user.id),
+            schema_for=_schema_for(request, db, card),
             settings=settings,
             reason=body.reason,
         )
@@ -404,12 +495,13 @@ async def decide(
                     raise ApprovalError(approvals.MSG_UNKNOWN_ITEM)
                 await approvals.grant_rule(db, user.id, one.item_id, one.choice, settings)
         # A saved-login request is answered here: approving it is the permission.
-        await approvals.settle_login_requests(db, user.id, a, settings)
+        await approvals.settle_login_requests(db, a.owner_id, a, settings)
     except ApprovalError as exc:
         raise HTTPException(status_code=_status_for(exc), detail=str(exc)) from exc
     await db.flush()
-    if was_pending and a.status == "rejected" and a.reason_ciphertext:
-        # A declined Assistant or employee action with a reason: offer it as a correction.
+    if was_pending and a.status == "rejected" and a.reason_ciphertext and a.connection_id is None:
+        # A declined Assistant or employee action with a reason: offer it as a correction
+        # (never for a card on a colleague's shared connection).
         # Best effort in a savepoint: a failure here (e.g. embedding) never undoes the decline.
         try:
             async with db.begin_nested():
@@ -429,6 +521,8 @@ async def decide(
         sources=await _sources(db, [a]),
         requesters=await _requesters(db, [a]),
         chains=await _chains(db, user.id, [a]),
+        shared=await _shared_views(db, [a]),
+        user_id=user.id,
     )
     if a.status in RUNNABLE:
         # The session commits (and closes) before the response, so the runner sees the decision.
@@ -440,17 +534,23 @@ async def _still_reaches(db: AsyncSession, user: User, card: Approval) -> None:
     """A card from someone else's AI employee is answered only while the person still reaches
     it. Once they don't (they left the organisation, the share was withdrawn), the card
     expires, their jobs on it stop, and they are told (404 for a former member, 409 for a
-    colleague whose share is gone). Checked before the card is locked for the decision."""
-    sentence = await who.refusal(db, user, card.agent_id)
+    colleague whose share is gone). Checked before the card is locked for the decision.
+
+    The approver of a card on their shared connection needn't reach the asking agent: the
+    person who asked must, else the card expires and their jobs on that agent stop (409)."""
+    approver = card.owner_id != user.id
+    sentence = await who.refusal(db, card.owner_id if approver else user, card.agent_id)
     if sentence is None:
         return
     from zerolag.assistant import runtime as jobs
     from zerolag.browser import runs as browser_runs
 
     # Jobs before the card: a job ending now locks its row, then its cards (`_end`).
-    await jobs.stop_jobs_out_of_reach(db, [user.id])
-    await browser_runs.expire_approval(db, card.id, owner_id=user.id)
+    await jobs.stop_jobs_out_of_reach(db, [card.owner_id])
+    await browser_runs.expire_approval(db, card.id, owner_id=card.owner_id)
     await db.commit()
+    if approver:
+        raise HTTPException(status_code=409, detail=approvals.MSG_EXPIRED)
     raise HTTPException(status_code=409 if sentence == who.SHARED_AWAY else 404, detail=sentence)
 
 

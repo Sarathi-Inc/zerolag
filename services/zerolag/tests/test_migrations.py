@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0078"]
+    assert script.get_heads() == ["0079"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 79)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 80)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1909,4 +1909,58 @@ def test_0078_app_call_connection() -> None:
     command.downgrade(cfg, "0077")
     assert not {"connection_id", "connection_owner_id"} & columns()
     assert asyncio.run(run("SELECT id FROM app_calls")) == [("c1",)]
+    command.upgrade(cfg, "head")
+
+
+def test_0079_approval_approver() -> None:
+    """0079: a card on a colleague's shared connection is pinned to it and names who answers
+    it; older cards keep NULL, and the downgrade drops both columns and the index."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def columns() -> set[str]:
+        rows = asyncio.run(
+            run("SELECT column_name FROM information_schema.columns WHERE table_name = 'approvals'")
+        )
+        return {r[0] for r in rows}
+
+    def indexes() -> set[str]:
+        rows = asyncio.run(run("SELECT indexname FROM pg_indexes WHERE tablename = 'approvals'"))
+        return {r[0] for r in rows}
+
+    command.upgrade(cfg, "0078")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO approvals (id, owner_id, summary, status, dedupe_key, created_at, "
+            "expires_at, edited) VALUES ('a1', 'u1', 's', 'pending', 'k', now(), now(), false)"
+        )
+    )
+    command.upgrade(cfg, "head")
+    assert {"connection_id", "approver_id"} <= columns()
+    assert "ix_approvals_approver_id_status" in indexes()
+    assert asyncio.run(run("SELECT connection_id, approver_id FROM approvals")) == [(None, None)]
+    asyncio.run(run("UPDATE approvals SET connection_id = 'con_1', approver_id = 'u2'"))
+    command.downgrade(cfg, "0078")
+    assert not {"connection_id", "approver_id"} & columns()
+    assert "ix_approvals_approver_id_status" not in indexes()
+    assert asyncio.run(run("SELECT id FROM approvals")) == [("a1",)]
     command.upgrade(cfg, "head")

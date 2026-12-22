@@ -104,7 +104,14 @@ class AppCall(Base):
 
 class Approval(Base):
     """A request for the owner to approve one or more app actions. The owner decides, or a use
-    token with `approve` for a task it started (`token_decide`)."""
+    token with `approve` for a task it started (`token_decide`).
+
+    `owner_id` is always the person who asked (their job waits on it). A card on a colleague's
+    shared connection (Level 10, plan 4) is pinned to that connection (`connection_id`; NULL
+    for every other card) and, for an action beyond a draft, answered by the share's approver
+    (`approver_id`: the named approver, else the connection's owner), never by the person who
+    asked. Plain strings like `token_id`: a card outlives a disconnect or a deleted account,
+    and then nobody answers it until it expires."""
 
     __tablename__ = "approvals"
     __table_args__ = (
@@ -114,6 +121,7 @@ class Approval(Base):
         ),
         Index("ix_approvals_owner_id_status", "owner_id", "status"),
         Index("ix_approvals_agent_id_status", "agent_id", "status"),
+        Index("ix_approvals_approver_id_status", "approver_id", "status"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("apr"))
@@ -139,6 +147,9 @@ class Approval(Base):
     reason_ciphertext: Mapped[str | None] = mapped_column(String, default=None)
     # Who answered it outside Zerolag: "{token name} · {approver}" (None: the Studio).
     decided_via: Mapped[str | None] = mapped_column(String(200), default=None)
+    # A colleague's shared connection this card is pinned to, and who answers it (above).
+    connection_id: Mapped[str | None] = mapped_column(String, default=None)
+    approver_id: Mapped[str | None] = mapped_column(String, default=None)
 
     items: Mapped[list["ApprovalItem"]] = relationship(
         order_by="ApprovalItem.position",

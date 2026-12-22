@@ -2,9 +2,10 @@
 
 Priya shares her Gmail with the organisation. Rahul's runs use his own Gmail when he has one;
 otherwise hers, called as her account at the provider, and only as far as the share's level
-allows: `read` runs reads, `draft` also runs the listed non-publishing drafts (no approval),
-`act` asks for approval for every other write (never "always allow", never the auto-limit),
-and delete and pay never run. Composites need your own connection. Every call is logged with
+allows: `read` runs reads, `draft` also allows the listed non-publishing drafts (each one asks
+Rahul, as on his own Gmail), `act` every other write (each asks the share's approver; Task 4),
+never with "always allow" or the auto-limit, and delete and pay never run. Only Rahul's
+Delegate and AI employees use it. Composites need your own connection. Every call is logged with
 both people, and shared views never show secrets, provider ids or config.
 """
 
@@ -171,6 +172,13 @@ async def _agent(app, owner_id: str, perms: dict[str, list[str] | None]) -> str:
         return p.id
 
 
+async def _staff(app, person: str, apps=("gmail", "googledrive", "slack")) -> str:
+    """A token of one of the person's own AI employees, allowed these apps (every action):
+    only Delegate and AI employees use a colleague's shared connection."""
+    agent = await _agent(app, person, {a: None for a in apps})
+    return await _token(app, person, "employee", agent_id=agent)
+
+
 async def _run(app, plain: str, action=FETCH, args=None, slug="gmail") -> dict:
     async with _client(app) as c:
         r = await c.post(
@@ -247,7 +255,7 @@ async def test_shared_read_runs_as_owner_account(app, fake, team):
     _, rahul = team["rahul"]
     conn = await _connect(app, priya)
     await _share(app, priya, conn.id, "read")
-    plain = await _token(app, rahul)
+    plain = await _staff(app, rahul)
     out = await _run(app, plain, args={"q": "x"})
     assert out["ok"] is True and out["result"] == {"emails": ["hi"]}
     assert fake.calls == [(priya, "gmail", FETCH, {"q": "x"})]
@@ -273,7 +281,7 @@ async def test_read_share_refuses_write(app, fake, team):
     _, rahul = team["rahul"]
     conn = await _connect(app, priya)
     await _share(app, priya, conn.id, "read")
-    plain = await _token(app, rahul)
+    plain = await _staff(app, rahul)
     for action in (SEND, CREATE_DRAFT, SEND_DRAFT, LABEL, TRASH):
         out = await _run(app, plain, action, {"recipient_email": "a@b.test"})
         assert out["ok"] is False and out["error"] == DOESNT_ALLOW, action
@@ -290,20 +298,23 @@ async def test_read_share_refuses_write(app, fake, team):
     assert fake.calls == [] and await _approvals(app) == []
 
 
-async def test_draft_share_runs_draft_without_approval_refuses_send(app, fake, team):
+async def test_draft_share_asks_the_person_for_drafts_refuses_send(app, fake, team):
     _, priya = team["priya"]
     _, rahul = team["rahul"]
     conn = await _connect(app, priya)
     await _share(app, priya, conn.id, "draft")
-    plain = await _token(app, rahul)
+    plain = await _staff(app, rahul)
+    # A draft asks Rahul himself, as on his own Gmail (never a rule or the auto-limit): the
+    # card is pinned to Priya's connection and nobody else answers it.
     out = await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test", "body": "hi"})
-    assert out["ok"] is True and out["result"] == {"draft_id": "d1"}
-    assert fake.calls == [(priya, "gmail", CREATE_DRAFT, {"to": "a@b.test", "body": "hi"})]
+    assert out["status"] == "approval_required"
+    (card,) = await _approvals(app)
+    assert (card.owner_id, card.connection_id, card.approver_id) == (rahul, conn.id, None)
     for action in (SEND, SEND_DRAFT, LABEL, TRASH):
         out = await _run(app, plain, action, {"draft_id": "d1"})
         assert out["ok"] is False and out["error"] == DOESNT_ALLOW, action
-    assert len(fake.calls) == 1 and await _approvals(app) == []
-    # In a batch too: the read and the draft run, nothing waits.
+    assert fake.calls == [] and len(await _approvals(app)) == 1
+    # In a batch too: the read runs, the draft waits.
     body = {
         "summary": "Draft a reply",
         "actions": [
@@ -312,17 +323,39 @@ async def test_draft_share_runs_draft_without_approval_refuses_send(app, fake, t
         ],
     }
     out = (await _tool(app, plain, "app_propose", body))["result"]
-    assert out["status"] == "done" and out["counts"] == {
+    assert out["status"] == "approval_required" and out["counts"] == {
         "read_ran": 1,
-        "auto_ran": 1,
-        "waiting": 0,
+        "auto_ran": 0,
+        "waiting": 1,
     }
-    assert {c[0] for c in fake.calls} == {priya}
-    assert await _approvals(app) == []
-    # the draft run is logged once, as Rahul's, in Priya's name
-    drafts = [c for c in await _calls(app) if c.action == CREATE_DRAFT and c.outcome == "ok"]
-    assert len(drafts) == 2
+    assert [(c[0], c[2]) for c in fake.calls] == [(priya, FETCH)]
+    batch = next(a for a in await _approvals(app) if a.id == out["approval_id"])
+    assert (batch.connection_id, batch.approver_id) == (conn.id, None)
+    # the draft is logged as Rahul's, in Priya's name
+    drafts = [c for c in await _calls(app) if c.action == CREATE_DRAFT]
+    assert len(drafts) == 2 and {c.outcome for c in drafts} == {"pending"}
     assert {(c.owner_id, c.connection_owner_id) for c in drafts} == {(rahul, priya)}
+
+
+async def test_a_batch_on_a_shared_connection_stands_alone(app, fake, team):
+    _, priya = team["priya"]
+    _, rahul = team["rahul"]
+    conn = await _connect(app, priya)
+    await _share(app, priya, conn.id, "act")
+    await _connect(app, rahul, "slack", "Slack")
+    fake.actions["slack"] = [ActionInfo("SLACK_SEND_MESSAGE", "Post a message")]
+    plain = await _staff(app, rahul)
+    body = {
+        "summary": "Tell everyone",
+        "actions": [
+            {"app": "slack", "action": "SLACK_SEND_MESSAGE", "args": {"text": "hi"}},
+            {"app": "gmail", "action": SEND, "args": {"recipient_email": "x@y.test"}},
+        ],
+    }
+    out = (await _tool(app, plain, "app_propose", body))["result"]
+    assert out["ok"] is False
+    assert out["error"] == "Ask for actions on a shared connection on their own."
+    assert fake.calls == [] and await _approvals(app) == []
 
 
 async def test_act_share_asks_approval_never_standing_rule_or_auto_limit(app, fake, team):
@@ -356,7 +389,7 @@ async def test_act_share_asks_approval_never_standing_rule_or_auto_limit(app, fa
             )
         )
         await db.commit()
-    plain = await _token(app, rahul, "agent", agent_id=agent)
+    plain = await _token(app, rahul, "employee", agent_id=agent)
     out = await _run(app, plain, SEND, {"recipient_email": "a@b.test", "body": "hi"})
     assert out["status"] == "approval_required"
     out = await _run(app, plain, LABEL, {"message_id": "m1"})
@@ -368,10 +401,13 @@ async def test_act_share_asks_approval_never_standing_rule_or_auto_limit(app, fa
     out = await _run(app, plain, TRASH, {"message_id": "m1"})
     assert out["ok"] is False and out["error"] == DOESNT_ALLOW
     assert len(await _approvals(app)) == 2
-    # drafts are covered by act: they run without asking
+    # drafts are covered by act: they ask the person, not the approver
     out = await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"})
-    assert out["ok"] is True
-    assert fake.calls == [(priya, "gmail", CREATE_DRAFT, {"to": "a@b.test"})]
+    assert out["status"] == "approval_required"
+    cards = {a.id: a for a in await _approvals(app)}
+    assert cards[out["approval_id"]].approver_id is None
+    assert {a.approver_id for i, a in cards.items() if i != out["approval_id"]} == {priya}
+    assert fake.calls == []
     # a batch's writes all wait, rules or not
     body = {
         "summary": "Send two",
@@ -382,7 +418,7 @@ async def test_act_share_asks_approval_never_standing_rule_or_auto_limit(app, fa
     }
     out = (await _tool(app, plain, "app_propose", body))["result"]
     assert out["status"] == "approval_required" and out["counts"]["waiting"] == 2
-    assert len(fake.calls) == 1
+    assert fake.calls == []
     assert not [c for c in await _calls(app) if c.outcome == "auto_approved"]
 
 
@@ -392,7 +428,7 @@ async def test_composite_refused_on_shared(app, fake, team):
     drive = await _connect(app, priya, "googledrive", "Google Drive")
     await _share(app, priya, drive.id, "act")
     await _connect(app, rahul)  # his own Gmail doesn't make Priya's Drive his
-    plain = await _token(app, rahul)
+    plain = await _staff(app, rahul)
     out = await _run(app, plain, FILING, {"message_id": "m1"}, slug="googledrive")
     assert out["ok"] is False and out["error"] == NEEDS_OWN_DRIVE
     assert fake.calls == [] and fake.uploads == [] and await _approvals(app) == []
@@ -406,7 +442,7 @@ async def test_appcall_logs_both_people(app, fake, team):
     _, rahul = team["rahul"]
     conn = await _connect(app, priya)
     await _share(app, priya, conn.id, "act")
-    plain = await _token(app, rahul)
+    plain = await _staff(app, rahul)
     await _run(app, plain)
     await _run(app, plain, SEND, {"recipient_email": "a@b.test"})
     await _run(app, plain, TRASH, {"message_id": "m1"})
@@ -431,7 +467,7 @@ async def test_withdraw_refuses_next_call(app, fake, team):
     _, rahul = team["rahul"]
     conn = await _connect(app, priya)
     share_id = await _share(app, priya, conn.id, "act")
-    plain = await _token(app, rahul)
+    plain = await _staff(app, rahul)
     assert (await _run(app, plain))["ok"] is True
     async with app.state.sessionmaker() as db:
         await shares.withdraw(db, await db.get(User, priya), share_id)
@@ -441,7 +477,8 @@ async def test_withdraw_refuses_next_call(app, fake, team):
     assert len(fake.calls) == 1
     # A level drop takes effect on the next call too (never the 5-minute action cache).
     share_id = await _share(app, priya, conn.id, "draft")
-    assert (await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"}))["ok"] is True
+    out = await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"})
+    assert out["status"] == "approval_required"
     await _share(app, priya, conn.id, "read")
     out = await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"})
     assert out["error"] == DOESNT_ALLOW
@@ -451,7 +488,7 @@ async def test_withdraw_refuses_next_call(app, fake, team):
         await db.commit()
     out = await _run(app, plain)
     assert out["ok"] is False and out["error"] == NOT_CONNECTED
-    assert len(fake.calls) == 2
+    assert len(fake.calls) == 1
 
 
 async def test_shared_view_has_no_secret_or_config(app, fake, team):
@@ -535,7 +572,7 @@ async def test_owner_sees_calls_through_shared_connection(app, fake, team):
     _, rahul = team["rahul"]
     conn = await _connect(app, priya)
     await _share(app, priya, conn.id, "read")
-    plain = await _token(app, rahul)
+    plain = await _staff(app, rahul)
     await _run(app, plain, args={"q": "secret words"})
     view = (await priya_c.get(f"/api/connections/{conn.id}/shares")).json()
     (call,) = view["calls"]
@@ -556,10 +593,11 @@ async def test_delegate_uses_shared_within_level(app, fake, team):
         await db.commit()
     plain = await _token(app, rahul, "assistant", agent_id=identity.agent_id)
     assert (await _run(app, plain))["ok"] is True
-    assert (await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"}))["ok"] is True
+    out = await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"})
+    assert out["status"] == "approval_required"
     out = await _run(app, plain, SEND, {"recipient_email": "a@b.test"})
     assert out["error"] == DOESNT_ALLOW
-    assert [c[0] for c in fake.calls] == [priya, priya]
+    assert [c[0] for c in fake.calls] == [priya]
     apps = (await _tool(app, plain, "apps_list", {}))["result"]["apps"]
     assert next(a for a in apps if a["app"] == "gmail")["level"] == "draft"
     # Computed at call time: no permission row is ever stored for the shared app.
@@ -580,7 +618,38 @@ async def test_delegate_uses_shared_within_level(app, fake, team):
     sam_plain = await _token(app, sam, "assistant", agent_id=sams.agent_id)
     out = await _run(app, sam_plain)
     assert out["ok"] is False and out["error"] == NOT_ALLOWED
-    assert len(fake.calls) == 2
+    assert len(fake.calls) == 1
+
+
+async def test_dev_preview_and_helper_tokens_never_use_shared(app, fake, team, people):
+    """Only Delegate and AI employees use a colleague's shared connection: never a developer
+    token, a preview or deployed agent's token, or a collaborator's test."""
+    _, priya = team["priya"]
+    _, rahul = team["rahul"]
+    _, helper = await people("helper@elsewhere.io")
+    conn = await _connect(app, priya)
+    await _share(app, priya, conn.id, "act")
+    agent = await _agent(app, rahul, {"gmail": None})
+    async with app.state.sessionmaker() as db:
+        test_plain, _row = await issue_token(
+            db, rahul, "employee", "t", agent_id=agent, tools=APP_TOOLS, actor_user_id=helper
+        )
+        await db.commit()
+    for plain in (
+        await _token(app, rahul),
+        await _token(app, rahul, "preview", agent_id=agent),
+        await _token(app, rahul, "agent", agent_id=agent),
+        test_plain,
+    ):
+        out = await _run(app, plain)
+        assert out["ok"] is False and out["error"] == NOT_CONNECTED
+        out = await _run(app, plain, SEND, {"recipient_email": "a@b.test"})
+        assert out["ok"] is False and out["error"] == NOT_CONNECTED
+        listed = await _tool(app, plain, "app_actions", {"app": "gmail"})
+        assert listed["ok"] is False
+        apps = (await _tool(app, plain, "apps_list", {}))["result"]["apps"]
+        assert not [a for a in apps if a.get("shared_by")]
+    assert fake.calls == [] and await _approvals(app) == []
 
 
 async def test_employee_needs_agent_permission_too(app, fake, team):
@@ -590,7 +659,7 @@ async def test_employee_needs_agent_permission_too(app, fake, team):
     await _share(app, priya, conn.id, "act")
     # An agent of Rahul's with no Gmail permission: the share alone isn't enough.
     bare = await _agent(app, rahul, {})
-    plain = await _token(app, rahul, "agent", agent_id=bare)
+    plain = await _token(app, rahul, "employee", agent_id=bare)
     assert (await _run(app, plain))["error"] == NOT_ALLOWED
     listed = await _tool(app, plain, "app_actions", {"app": "gmail"})
     assert listed["ok"] is False
@@ -598,7 +667,7 @@ async def test_employee_needs_agent_permission_too(app, fake, team):
     assert "gmail" not in [a["app"] for a in apps]
     # Allowed only to fetch: a send is refused by the agent's own permission first.
     fetcher = await _agent(app, rahul, {"gmail": [FETCH]})
-    plain = await _token(app, rahul, "agent", agent_id=fetcher)
+    plain = await _token(app, rahul, "employee", agent_id=fetcher)
     assert (await _run(app, plain))["ok"] is True
     out = await _run(app, plain, SEND, {"recipient_email": "a@b.test"})
     assert out["error"] == NOT_ALLOWED

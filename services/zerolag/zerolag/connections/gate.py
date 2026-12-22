@@ -4,9 +4,11 @@ Order (the first that applies wins):
 
 1. a collaborator's test: ask (every call, reads too);
 2. a read: run;
-3. a colleague's shared connection: a listed draft runs, whatever the token (the share's level
-   allows it, checked before this; a draft publishes nothing); anything else asks. "Always
-   allow" rules and the daily auto-limit never apply to a shared connection;
+3. a colleague's shared connection: ask, for every write and send the share's level allows
+   (checked before this). A listed draft asks the person, as on their own connection; anything
+   more asks the share's approver (`tools._ask`). "Always allow" rules and the daily
+   auto-limit never apply to a shared connection, so it is never more permissive than the
+   person's own;
 4. Delegate over a personal token, a dev token (no agent), or a risk that rules never cover
    (delete, pay): ask;
 5. a send whose recipients live elsewhere (a Gmail draft): find them with the configured read;
@@ -31,7 +33,7 @@ from sqlalchemy import func, select, update
 from zerolag.builder.models import Project
 from zerolag.connections import approvals, scopes
 from zerolag.connections.models import AppCall, Connection
-from zerolag.connections.risk import Risk, call_risk, is_draft
+from zerolag.connections.risk import Risk, call_risk
 from zerolag.proxy.tokens import OUTSIDE_DELEGATE, ModelToken
 
 DEFAULT_DAILY_LIMIT = 200
@@ -80,7 +82,7 @@ async def decide(
     if risk == "read":
         return Decision(True, risk)
     if shared:
-        return Decision(is_draft(action, risk), risk)
+        return Decision(False, risk)
     if (
         token.agent_id is None
         or token.purpose == OUTSIDE_DELEGATE

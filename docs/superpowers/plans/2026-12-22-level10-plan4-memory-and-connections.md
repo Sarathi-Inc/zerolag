@@ -56,12 +56,13 @@
   - **Which connection a run uses:** the person's own connection for that app always wins. If they have none, a connection shared with them is used. If several are shared, the oldest share wins (builder's call: deterministic).
   - **Actions by level** (risk always comes from `classify`, never from the model):
     - `read`: only `read` actions run.
-    - `draft`: read actions, plus actions listed under a new `draft:` key in `config/app_risk.yaml` (non-publishing writes such as creating an email draft). These run without approval.
+    - `draft`: read actions, plus actions listed under a new `draft:` key in `config/app_risk.yaml` (non-publishing writes such as creating an email draft). Each draft asks the person using the connection (a card to them, `approver_id` NULL), as on their own connection, never under "always allow" or the auto-limit (controller ruling, Task 4: a shared connection is never more permissive than one's own).
     - `act`: every action except `delete` and `pay`.
   - **Refusals:** an action above the level is refused with `That shared <App> connection doesn't allow this.` Composite actions such as Drive filing are refused on a shared connection with `This action needs your own <App> connection.`
   - **Approvals:**
-    - Every `act` write on a shared connection asks for approval. "Always allow" rules and the daily auto-limit never apply to it.
-    - The card goes to the approver (named approver, else the connection owner).
+    - Every write on a shared connection asks for approval. "Always allow" rules and the daily auto-limit never apply to it.
+    - A draft's card goes to the person who asked. Every other (`act`) card goes to the approver (named approver, else the connection owner).
+    - Only the person's Delegate and AI employees use a shared connection: never a developer token, a preview or deployed agent's token, or a collaborator's test (controller ruling, Task 4).
     - The requester's job waits as usual and sees the result. The approver sees the arguments and decides.
     - The requester's personal token can't answer it. `/v1/approvals`, `token_decide` and the MCP decide refuse with `Someone else approves actions on this connection.`
     - A declined shared card never writes to anyone's memory.
@@ -235,7 +236,7 @@ The `_live` rules:
 ## Rulings made while writing this plan
 
 - **A person's own connection always wins over a shared one** (spec: "uses Rahul's own connections by default"). If several connections are shared, the oldest share wins.
-- **Drafts run without approval;** only acts ask. Draft actions come from a config list, so publishing writes can't slip in.
+- **Drafts ask the person, acts ask the approver** (amended in Task 4: drafts first ran without approval, which made a shared connection more permissive than one's own). Draft actions come from a config list, so publishing writes can't slip in.
 - **Shared connections are usable by the person's Delegate and AI employees,** within the level. Permission is computed at call time.
 - **Editing a shared fact keeps the share.** Colleagues read the current text.
 - **No person audience** for facts or connections in this plan.

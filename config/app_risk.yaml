@@ -60,8 +60,9 @@ overrides:
 
 # Drafts (Level 10, plan 4): writes that only make something in the connection owner's own
 # account and publish nothing: no one is sent, invited, notified or shown anything, and the
-# owner can still look before it goes anywhere. A connection shared at the Draft level runs
-# these without approval, besides reads (connections/risk.py `draft_actions`).
+# owner can still look before it goes anywhere. A connection shared at the Draft level allows
+# these, besides reads (connections/risk.py `draft_actions`); each one still asks the person
+# using it, as on their own connection (never "always allow" or the auto-limit).
 #
 # A judgement list, kept short on purpose: an action that isn't listed needs the Act level, and
 # a listed action that doesn't classify as `write` is never treated as a draft. Left out:

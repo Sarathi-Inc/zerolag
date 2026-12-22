@@ -196,10 +196,12 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
         )
         if admin is None:
             raise OrgError(404, NOT_FOUND)
-    audience = await _audience(db, s) if s.kind == "agent" else []
+    audience = await _audience(db, s) if s.kind in ("agent", "connection") else []
     await db.delete(s)
     await db.flush()
-    if audience:  # their jobs on it stop now, and the cards those wait on expire
+    # Their jobs on it stop now, and the cards those wait on expire (on a connection: the
+    # cards pinned to it, and the jobs waiting on those).
+    if audience:
         from zerolag.assistant import runtime as jobs
 
         await jobs.stop_jobs_out_of_reach(db, audience)

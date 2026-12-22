@@ -15,6 +15,12 @@ action may have happened. Exactly once, or not at all.
 Browser steps (app `browser`) are never run here: the waiting browser run performs them itself
 in its own page, and `browser.gate.wait_for_decision` closes their approval.
 
+A card on a colleague's shared connection (Level 10, plan 4) runs on the connection it is
+pinned to (`Approval.connection_id`), never one looked up again, after the share is read
+again: it must still reach the person (live, the owner in their organisation) at a level that
+allows the action (`orgs.access.connection_allows`), and the agent must still be one that may
+use it. The provider is called as the connection's owner (`tools.execute`).
+
 Knowledge writes (app `knowledge`, an outside task's `knowledge_write`) are Zerolag's own, not
 a connected app: no app permission or connection applies. The executor writes the document
 itself (`employees.tools.write_document`), which re-checks that the base is one the
@@ -28,17 +34,21 @@ from typing import Any
 
 from sqlalchemy import func, select, update
 
+from zerolag.assistant.identity import may_use_shared
 from zerolag.connections import approvals
 from zerolag.connections import tools as app_tools
 from zerolag.connections.crypto import ConnectionsError
-from zerolag.connections.models import Approval, ApprovalItem
+from zerolag.connections.models import Approval, ApprovalItem, Connection
+from zerolag.connections.risk import call_risk
 from zerolag.connections.service import (
     NEEDS_RECONNECT,
+    NOT_CONNECTED,
     connection_for,
     provider_for,
     refusal_for,
 )
 from zerolag.employees.who import refusal as access_refusal
+from zerolag.orgs.access import connection_allows, connection_level
 from zerolag.tools.models import ToolEvent
 
 log = logging.getLogger(__name__)
@@ -53,6 +63,7 @@ class _Who:
         self.owner_id = approval.owner_id
         self.agent_id = approval.agent_id
         self.token_id = approval.token_id
+        self.connection_id = approval.connection_id  # a colleague's shared connection
 
 
 async def run_approved(app: Any, approval_id: str) -> None:
@@ -122,11 +133,18 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
             who.agent_id is None
             or await app_tools._agent_may_use(db, who.owner_id, who.agent_id, app_slug, action)
         )
-        conn = None if knowledge else await connection_for(db, who.owner_id, app_slug)
         try:
             args: dict | None = approvals.item_args(item, settings)
         except (ConnectionsError, ValueError):
             args = None
+        shared_refusal: str | None = None
+        if who.connection_id is not None:
+            conn, shared_refusal = await _shared(db, who, app_slug, action, risk, args)
+            allowed = allowed or await may_use_shared(db, who.owner_id, who.agent_id)
+            if who.agent_id is None:  # a developer token never uses a shared connection
+                allowed = False
+        else:
+            conn = None if knowledge else await connection_for(db, who.owner_id, app_slug)
 
     ok, out = False, UNREADABLE_ARGS
     if away is not None:
@@ -136,6 +154,8 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
             ok, out = await _write_knowledge(app, who, args)
     elif not allowed:
         ok, out = False, app_tools.NOT_ALLOWED
+    elif shared_refusal is not None:
+        ok, out = False, shared_refusal
     elif args is not None:
         if sentence := refusal_for(conn):
             ok, out = False, sentence
@@ -200,6 +220,24 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
                 await db.commit()
     except Exception as exc:  # noqa: BLE001 - the action already happened
         log.error("failed to write approval audit: %s", type(exc).__name__)
+
+
+async def _shared(
+    db: Any, who: _Who, app_slug: str, action: str, risk: str, args: dict | None
+) -> tuple[Connection | None, str | None]:
+    """The pinned shared connection and, when it may not run this item now, why: it is gone
+    or not this app's, or no share reaches the person any more ("That app isn't connected."),
+    or the share's level no longer allows the action (read again now, never cached)."""
+    conn = await db.get(Connection, who.connection_id)
+    if conn is None or conn.app != app_slug or conn.owner_id == who.owner_id:
+        return None, NOT_CONNECTED
+    level = await connection_level(db, who.owner_id, conn.id)
+    if level is None:
+        return None, NOT_CONNECTED
+    call = call_risk(app_slug, action, risk, args or {})  # type: ignore[arg-type]
+    if not connection_allows(level, action, call):
+        return conn, app_tools.SHARED_DOESNT_ALLOW.format(app=app_tools._app_name(conn))
+    return conn, None
 
 
 async def _write_knowledge(app: Any, who: _Who, args: dict) -> tuple[bool, Any]:

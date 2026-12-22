@@ -18,6 +18,11 @@ One browser action is different: `use_login` asks whether an agent may use one o
 saved logins. Approving it (or always allowing it) gives the agent a standing permission for
 that one saved login (`use_login:<profile id>`), revoked from the agent's permissions list. It
 is deduplicated like app actions. Standing permissions never apply to browser commits.
+
+A card on a colleague's shared connection (Level 10, plan 4) is pinned to it (`connection_id`).
+A draft there asks the person, as on their own connection; anything more is routed to the
+share's approver (`approver_id`), who alone answers it (`decider`): not the person who asked,
+in Zerolag or with a token (`MSG_SOMEONE_ELSE`). It is never always allowed.
 """
 
 import base64
@@ -31,7 +36,7 @@ from typing import Any
 
 from jsonschema import exceptions as js_exceptions
 from jsonschema import validators
-from sqlalchemy import and_, delete, exists, func, select, text, update
+from sqlalchemy import and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -87,6 +92,10 @@ MSG_CHANGED = "This action changed. Show it again before deciding."
 MSG_ALREADY = "This one was already answered."
 IN_ZEROLAG_RISKS = ("pay", "delete")
 DECIDED_VIA_MAX = 200  # the column's length
+# A card on a colleague's shared connection (Level 10, plan 4).
+MSG_SOMEONE_ELSE = "Someone else approves actions on this connection."
+MSG_SHARED_NO_STANDING = "Actions on a shared connection can't be always allowed."
+MSG_WAITING_FOR = "Waiting for {email} to approve."
 MSG_KNOWLEDGE_NO_STANDING = (
     "Knowledge saves from outside Zerolag can't be always allowed; each one needs your approval."
 )
@@ -201,6 +210,53 @@ def _dedupe_key(items: list[tuple[str, str, str]]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def routed_elsewhere(approval: Approval) -> bool:
+    """The card is answered by someone other than the person who asked: an action on a
+    colleague's shared connection, routed to the share's approver."""
+    return approval.approver_id is not None and approval.approver_id != approval.owner_id
+
+
+def decider(user_id: str) -> Any:
+    """The cards `user_id` answers: their own, unless routed to an approver, and the ones
+    routed to them."""
+    return or_(
+        and_(Approval.owner_id == user_id, Approval.approver_id.is_(None)),
+        Approval.approver_id == user_id,
+    )
+
+
+def viewer(user_id: str) -> Any:
+    """The cards `user_id` sees: the ones they asked (waiting on someone else included) and
+    the ones routed to them."""
+    return or_(Approval.owner_id == user_id, Approval.approver_id == user_id)
+
+
+async def get_for_viewer(db: AsyncSession, user_id: str, approval_id: str) -> Approval | None:
+    return await db.scalar(select(Approval).where(Approval.id == approval_id, viewer(user_id)))
+
+
+async def reroute_from(db: AsyncSession, user_id: str) -> None:
+    """A named approver left the organisation: their waiting cards go to each connection's
+    owner (cards on their own connections stop with the shares themselves)."""
+    from zerolag.connections.models import Connection
+
+    owner = (
+        select(Connection.owner_id).where(Connection.id == Approval.connection_id).scalar_subquery()
+    )
+    await db.execute(
+        update(Approval)
+        .where(
+            Approval.approver_id == user_id,
+            Approval.status == "pending",
+            Approval.connection_id.is_not(None),
+            owner.is_not(None),
+            owner != user_id,
+        )
+        .values(approver_id=owner)
+        .execution_options(synchronize_session=False)
+    )
+
+
 def _same_agent(agent_id: str | None):
     return Approval.agent_id.is_(None) if agent_id is None else Approval.agent_id == agent_id
 
@@ -280,8 +336,13 @@ async def create(
     now: datetime | None = None,
     expires_at: datetime | None = None,
     requested_by: str | None = None,
+    connection_id: str | None = None,
+    approver_id: str | None = None,
 ) -> Approval:
     """A new pending approval, or the existing pending one for the same actions and args.
+
+    `connection_id`: the colleague's shared connection every item runs on (pinned for the
+    executor); `approver_id`, who answers it (None: the person). Both are part of the match.
 
     `expires_at` overrides the TTL (a browser step expires at its run's deadline). Approvals
     with a browser step are never matched to an existing one: each run waits on its own.
@@ -323,6 +384,8 @@ async def create(
                 Approval.dedupe_key == key,
                 Approval.requested_by.is_not_distinct_from(requested_by),
                 Approval.handoff_id.is_not_distinct_from(handoff_id),
+                Approval.connection_id.is_not_distinct_from(connection_id),
+                Approval.approver_id.is_not_distinct_from(approver_id),
                 await _same_caller(db, token_id),
             )
             .order_by(Approval.created_at)
@@ -349,6 +412,8 @@ async def create(
         created_at=now,
         expires_at=expires_at or now + timedelta(hours=settings.approval_ttl_hours),
         edited=False,
+        connection_id=connection_id,
+        approver_id=approver_id,
     )
     approval.items = [
         ApprovalItem(
@@ -449,7 +514,9 @@ async def decide(
     now: datetime | None = None,
     reason: str | None = None,
 ) -> Approval:
-    """Record the owner's decision. Atomic: the row is locked, and only `pending` moves.
+    """Record the decision of `owner_id`, the person who answers the card (`decider`: the
+    person who asked, or the approver of a card on a shared connection). Atomic: the row is
+    locked, and only `pending` moves.
 
     A decided approval is returned unchanged (a second decision is a no-op). An expired one is
     refused with "That approval expired." Nothing changes unless every check passes.
@@ -457,7 +524,7 @@ async def decide(
     now = now or _now()
     approval = await db.scalar(
         select(Approval)
-        .where(Approval.id == approval_id, Approval.owner_id == owner_id)
+        .where(Approval.id == approval_id, decider(owner_id))
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -632,6 +699,8 @@ async def _token_reason(db: AsyncSession, approval: Approval, token: Any) -> str
         return MSG_NO_APPROVE
     if not has(fresh, "approve") or not has(fresh, "use"):
         return MSG_NO_APPROVE
+    if routed_elsewhere(approval):  # the share's approver answers it, in Zerolag
+        return MSG_SOMEONE_ELSE
     if approval.agent_id is None or not tokens.can_use(fresh, approval.owner_id, approval.agent_id):
         return MSG_NOT_FOUND
     if not await started_only_by(db, approval.id, fresh.id):
@@ -805,17 +874,20 @@ async def grant_rule(
     The app, action, agent and arguments come from the stored item (after the owner's edits)
     and its approval, never from the caller: the caller only picks which offered option
     ("default", "exact" or "domain"). Writes and sends only, never pay, delete or read, and
-    only what `scopes.options` offers for the item's final arguments."""
+    only what `scopes.options` offers for the item's final arguments. Never on a colleague's
+    shared connection."""
     row = (
         await db.execute(
-            select(ApprovalItem, Approval.agent_id)
+            select(ApprovalItem, Approval.agent_id, Approval.connection_id)
             .join(Approval, Approval.id == ApprovalItem.approval_id)
             .where(ApprovalItem.id == item_id, Approval.owner_id == owner_id)
         )
     ).first()
     if row is None:
         raise ApprovalError(MSG_UNKNOWN_ITEM)
-    item, agent_id = row
+    item, agent_id, shared_connection = row
+    if shared_connection is not None:  # a colleague's connection: every action is asked
+        raise ApprovalError(MSG_SHARED_NO_STANDING)
     if is_login_request(item):
         if agent_id is None:
             raise ApprovalError(MSG_NO_AGENT)
