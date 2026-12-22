@@ -1,9 +1,11 @@
 """One dependency for every agent route: who may act on this agent, and as whom.
 
-A collaborator acts as the owner for that one agent (`scope` is the owner's), so every
-cost lands on the owner. Strangers, and people the agent is only shared with (a use share:
-they use it as themselves through the employee routes), get 404; owner-only routes refuse
-collaborators with 403.
+A co-editor (an edit share, `role` "editor") and a collaborator (a `ProjectCollaborator` row:
+someone outside the owner's organisation, from before co-editors) work on the owner's agent:
+`scope` is the owner's for the agent's data, and `person` is who acts. Neither ever sees the
+owner's other things, usage or real runs. Strangers, and people the agent is only shared with
+for use (they use it as themselves through the employee routes), get 404. Owner-only routes
+answer a co-editor 404, as if they weren't there, and a collaborator 403 (as before).
 """
 
 from dataclasses import dataclass
@@ -17,8 +19,10 @@ from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
-from zerolag.orgs.access import can, is_collaborator
+from zerolag.orgs.access import can, is_collaborator, share_level
 from zerolag.scoped import OwnerScope
+
+Role = Literal["owner", "editor", "collaborator"]
 
 
 @dataclass(frozen=True)
@@ -26,12 +30,18 @@ class AgentAccess:
     scope: OwnerScope
     project: Project
     user: User
-    role: Literal["owner", "collaborator"]
+    role: Role
     owner: User
+    # Who acts: the signed-in person (equal to `user`; left out, it is set to `user`).
+    person: User | None = None
     # The owner's personal token acting through `/v1` or `/mcp` (None in the Studio): its
     # work is recorded as "token", never as the owner's own, and its spend counts toward the
     # token's cap.
     personal_token_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.person is None:
+            object.__setattr__(self, "person", self.user)
 
 
 async def agent_access(
@@ -45,23 +55,36 @@ async def agent_access(
         raise HTTPException(status_code=404, detail="Not found")
     if project.owner_id == user.id:
         return AgentAccess(OwnerScope(db, user.id), project, user, "owner", user)
-    if not await is_collaborator(db, user, project.id):
-        # Reached through a share only (Level 10): they use it as themselves (their own chat,
-        # apps and memory through the employee routes), never act as the owner on its agent
-        # routes.
+    role: Role
+    if await share_level(db, user, "agent", project.owner_id, project.id) == "edit":
+        role = "editor"  # a co-editor: an edit share to them by name, in the owner's organisation
+    elif await is_collaborator(db, user, project.id):
+        # An AI employee is shared with a collaborator in helper mode: its owner-only routes
+        # (routines, pause, the owner's chat, outside access, approvals) stay keyed on the
+        # owner's id.
+        role = "collaborator"
+    else:
+        # Reached through a use share only (Level 10): they use it as themselves (their own
+        # chat, apps and memory through the employee routes), never on its agent routes.
         raise HTTPException(status_code=404, detail="Not found")
-    # A collaborator. An AI employee is shared in helper mode: its owner-only routes
-    # (routines, pause, the owner's chat, outside access, approvals) stay keyed on the owner's id.
     owner = await db.get(User, project.owner_id)
     if owner is None or owner.disabled_at is not None:
         raise HTTPException(status_code=404, detail="Not found")
-    return AgentAccess(OwnerScope(db, owner.id), project, user, "collaborator", owner)
+    return AgentAccess(OwnerScope(db, owner.id), project, user, role, owner)
 
 
 async def owner_only_access(access: Annotated[AgentAccess, Depends(agent_access)]) -> AgentAccess:
+    if access.role == "editor":  # owner-only things aren't there for a co-editor
+        raise HTTPException(status_code=404, detail="Not found")
     if access.role != "owner":
         raise HTTPException(status_code=403, detail="Only the agent's owner can do that.")
     return access
+
+
+def not_owner(access: AgentAccess) -> bool:
+    """A co-editor or a collaborator: they never see the owner's spending, limits, other
+    knowledge, apps, skills or agents."""
+    return access.role != "owner"
 
 
 def actor_user_id_of(access: AgentAccess) -> str | None:
@@ -71,13 +94,14 @@ def actor_user_id_of(access: AgentAccess) -> str | None:
 
 
 TOKEN = "token"  # the actor of what a personal token did: never the owner's own
-NOT_OWNER = ("collaborator", TOKEN)  # people's actors Level 8 never trusts as the owner's
+# People's actors Level 8 never trusts as the owner's. A co-editor ("editor") is trusted.
+NOT_OWNER = ("collaborator", TOKEN)
 
 
 def actor_of(access: AgentAccess) -> str:
     """Who did it, as recorded on feedback, saved cases, Changes lines and improvements:
-    "owner", "collaborator", or "token" for the owner's personal token (an AI tool's action
-    is never recorded as the owner's own)."""
+    "owner", "editor" (a co-editor), "collaborator", or "token" for the owner's personal
+    token (an AI tool's action is never recorded as the owner's own)."""
     return TOKEN if access.personal_token_id is not None else access.role
 
 

@@ -421,7 +421,7 @@ async def _owned(request: Request, access: Agent) -> Project:
     """The owner or a collaborator (who acts as the owner). Resolved before the body is
     validated, so a stranger's project is a 404 first. A collaborator's replies hide the
     owner's spending refusals (`_seen`)."""
-    request.state.collaborator = access.role == "collaborator"
+    request.state.collaborator = access.role != "owner"  # a co-editor or a collaborator
     await access.scope.db.commit()  # hold no connection while the agent starts or answers
     return access.project
 

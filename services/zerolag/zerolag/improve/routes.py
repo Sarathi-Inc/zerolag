@@ -42,6 +42,7 @@ from zerolag.sharing.access import (
     actor_of,
     employee_helper,
     helper_job_ids,
+    not_owner,
 )
 from zerolag.versions import cases as saved_cases
 from zerolag.versions import runs
@@ -160,10 +161,13 @@ async def _json(
     row: Improvement,
     collaborator: bool = False,
     helper: AgentAccess | None = None,
+    viewer: AgentAccess | None = None,
 ) -> dict[str, Any]:
-    """The improvement for the Studio; `collaborator`: shown to one of the agent's
-    collaborators, who can't approve it (only the owner can). `helper`: a collaborator on an
-    AI employee: the owner's cases show only pass or fail, and the owner's feedback none."""
+    """The improvement for the Studio; `collaborator`: shown to a co-editor or one of the
+    agent's collaborators, who can't approve it (only the owner can). `helper`: a
+    collaborator on an AI employee: the owner's cases show only pass or fail, and the owner's
+    feedback none. `viewer`: who it is shown to (a co-editor sees feedback on runs they didn't
+    rate only as its correction and step)."""
     db, settings = scope.db, request.app.state.settings
     error = row.error
     results: list[Any] = []
@@ -194,7 +198,14 @@ async def _json(
         results = json_for_collaborator(results)
     feedback: list[dict[str, Any]] = []
     try:
-        feedback = [feedback_store.item_json(item, settings) for item in items]
+        feedback = [
+            feedback_store.item_json(
+                item,
+                settings,
+                viewer is None or feedback_store.whole_for(item, viewer.role, viewer.user.id),
+            )
+            for item in items
+        ]
         if collaborator:
             feedback = json_for_collaborator(feedback)
     except ConnectionsError as e:
@@ -312,10 +323,10 @@ async def start_improvement(
             request.app, project.id, actor_of(access), **token_kw(access.personal_token_id)
         )
     except start_mod.Refused as e:
-        detail = for_collaborator(e.sentence) if access.role == "collaborator" else e.sentence
+        detail = for_collaborator(e.sentence) if not_owner(access) else e.sentence
         raise HTTPException(status_code=e.status, detail=detail) from None
     row = await scope.get(Improvement, started.id)
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await scope.db.commit()
     return out
 
@@ -351,7 +362,7 @@ async def latest_improvement(access: Agent, request: Request) -> dict[str, Any]:
     open_ = any(r.status in ("running", "review") for r in rows)
     out = {
         "improvement": await _json(
-            request, scope, latest, access.role == "collaborator", await _helper(access)
+            request, scope, latest, not_owner(access), await _helper(access), access
         )
         if latest is not None
         else None,
@@ -368,7 +379,7 @@ async def get_improvement(iid: str, access: Agent, request: Request) -> dict[str
     row = await _improvement(scope, project, iid)
     if improve_run.end_if_interrupted(row):
         await scope.db.commit()
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await scope.db.commit()
     return out
 
@@ -416,7 +427,7 @@ async def retry_improvement(
         raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)
     capped = await _cap_reached(scope, request, project.owner_id)
     if capped:
-        detail = for_collaborator(capped) if access.role == "collaborator" else capped
+        detail = for_collaborator(capped) if not_owner(access) else capped
         raise HTTPException(status_code=429, detail=detail)
     if not runs.reserve(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
@@ -435,7 +446,7 @@ async def retry_improvement(
         runs.release(project.id)
         raise
     improve_run.start(app, row.id, project.id, **token_kw(access.personal_token_id))
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await db.commit()
     return out
 
@@ -503,6 +514,6 @@ async def discard_improvement(
     )
     await db.commit()
     await _write_back(request, moved)
-    out = await _json(request, scope, row, access.role == "collaborator", await _helper(access))
+    out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await db.commit()
     return out

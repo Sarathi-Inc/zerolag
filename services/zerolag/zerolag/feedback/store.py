@@ -44,9 +44,10 @@ async def add_as_test(
 ) -> Any:
     """Make `draft` (the item's checked case) a saved case of the agent, linked to the item
     (`case_added`); returns the case. `actor` is who added it ("collaborator" for one of the
-    agent's collaborators). Raises `CaseRefused` or `ConnectionsError`. The caller commits."""
+    agent's collaborators, "editor" for a co-editor). Raises `CaseRefused` or
+    `ConnectionsError`. The caller commits."""
     # A collaborator's (or a personal token's) accepted case is theirs (`autonomy.decide`
-    # asks about it).
+    # asks about it); a co-editor's is trusted like the owner's.
     source = actor if actor in ("collaborator", "token") else "feedback"
     row = await versions_store.add_saved_case(
         db, settings, project, project.owner_id, source, draft, ADDED_SUMMARY, pool, actor
@@ -110,10 +111,12 @@ def status_text(item: FeedbackItem) -> str:
 USER_NOTE = "From someone using your shared AI employee. Their messages and app data stay private."
 
 
-def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+def item_json(item: FeedbackItem, settings: Any, whole: bool = True) -> dict[str, Any]:
     """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one.
     A "user" item (someone using a shared AI employee) has no conversation: it carries the
-    note and the step that went wrong instead, and never says who rated it."""
+    note and the step that went wrong instead, and never says who rated it. Not `whole` (a
+    co-editor's view of a run they didn't rate, `whole_for`): only the correction and the
+    step, never the run's input, answer, conversation, draft case or id."""
     content = content_of(item, settings)
     out = {
         "id": item.id,
@@ -138,7 +141,23 @@ def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
     }
     if item.source == "user":  # the run is theirs: never named to the owner
         out |= {"runId": None, "note": USER_NOTE, "step": content.get("step")}
+    if not whole:
+        out |= {
+            "runId": None,
+            "input": None,
+            "output": None,
+            "history": [],
+            "hasUser": False,
+            "draft": None,
+            "step": content.get("step"),
+        }
     return out
+
+
+def whole_for(item: FeedbackItem, role: str, person_id: str) -> bool:
+    """Whether someone working on the agent sees the item whole: the owner (and an outside
+    collaborator, as before co-editors) always; a co-editor only an item they rated."""
+    return role != "editor" or item.rater_id == person_id
 
 
 def raters_item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
@@ -191,7 +210,8 @@ async def owner_item(
     rater_id: str | None = None,
 ) -> FeedbackItem | None:
     """The run's rating from Zerolag by `source` ("owner", "collaborator" for the agent's
-    collaborators, or "user" with `rater_id` for someone using a shared AI employee)."""
+    collaborators, or "editor" or "user" with `rater_id` for a co-editor or someone using a
+    shared AI employee)."""
     return await db.scalar(
         select(FeedbackItem)
         .where(

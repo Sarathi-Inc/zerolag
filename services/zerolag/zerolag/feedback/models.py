@@ -25,7 +25,19 @@ from zerolag.ids import new_id
 # "user": someone using the owner's shared AI employee rated their own run (Level 10): only
 # their comment and the step that went wrong are kept, never their request, chat, answer or
 # app results (`rater_id` is who, never shown to the owner).
-SOURCES = ("owner", "caller", "rollback", "drift", "collaborator", "handoff", "token", "user")
+SOURCES = (
+    "owner",
+    "caller",
+    "rollback",
+    "drift",
+    "collaborator",
+    "handoff",
+    "token",
+    "user",
+    "editor",
+)
+# Ratings Level 8 trusts as the owner's own: the owner's, and a co-editor's.
+TRUSTED = ("owner", "editor")
 RATINGS = ("up", "down")
 LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
 STATUSES = (

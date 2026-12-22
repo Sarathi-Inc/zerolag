@@ -111,6 +111,10 @@ class Share(Base):
             name="ck_shares_audience_kind",
         ),
         CheckConstraint("level IN ('use','edit')", name="ck_shares_level"),
+        # A co-editor is always at edit level.
+        CheckConstraint(
+            "audience_kind <> 'person' OR level = 'edit'", name="ck_shares_person_edit"
+        ),
         UniqueConstraint(
             "kind", "thing_id", "audience_kind", "audience_id", name="uq_shares_thing_audience"
         ),

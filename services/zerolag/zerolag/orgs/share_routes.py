@@ -4,26 +4,33 @@ GET and PUT `/api/agents/{project_id}/shares` are the owner's: who it can reach,
 audience it is shared with now (for use), and the knowledge people it reaches will search
 through it. DELETE `/api/shares/{id}` withdraws one share (its owner, or an admin of the
 organisation it was made to). Anyone else gets "not found". Who a share reaches is decided in
-`orgs.access`; writes are committed before the response is sent."""
+`orgs.access`; writes are committed before the response is sent.
+
+`/api/agents/{project_id}/coeditors`: the owner lists, adds (a colleague by email) and removes
+co-editors (edit shares to one person); an org admin may remove one in their organisation,
+and a co-editor may leave (`DELETE …/coeditors/me`). The owner's remaining collaborators from
+outside their organisation are listed apart, removed through the collaborator route."""
 
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.accounts.service import normalize_email
 from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.employees.models import Employee
 from zerolag.http import require_json
 from zerolag.knowledge.models import AgentConnection, DocumentSwitch
 from zerolag.orgs import service, shares
-from zerolag.orgs.access import can
-from zerolag.orgs.models import Department, Organisation, Share
+from zerolag.orgs.access import can, same_organisation
+from zerolag.orgs.models import Department, Organisation, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
+from zerolag.sharing.models import ProjectCollaborator
 from zerolag_knowledge.models import Document, KnowledgeBase
 
 router = APIRouter(tags=["sharing"], dependencies=[Depends(session_only)])
@@ -196,6 +203,110 @@ async def set_shares(project_id: str, body: AudienceIn, db: Db, user: Person) ->
 
 @router.delete("/api/shares/{share_id}", status_code=204, dependencies=[Json])
 async def delete_share(share_id: str, db: Db, user: Person) -> Response:
+    try:
+        await shares.withdraw(db, user, share_id)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return Response(status_code=204)
+
+
+# --- co-editors ---------------------------------------------------------------------------------
+
+
+class CoeditorIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(max_length=320)
+
+
+async def _coeditors(db: AsyncSession, project: Project) -> dict:
+    """The agent's co-editors, oldest first (`live`: still in the owner's organisation; one
+    who left reaches nothing, and is listed so the owner can remove them), and its remaining
+    collaborators from outside the organisation."""
+    rows = (
+        await db.execute(
+            select(Share, User.email)
+            .outerjoin(User, User.id == Share.audience_id)
+            .where(
+                Share.kind == "agent",
+                Share.thing_id == project.id,
+                Share.audience_kind == "person",
+            )
+            .order_by(Share.created_at, Share.id)
+        )
+    ).all()
+    outside = (
+        await db.execute(
+            select(ProjectCollaborator.user_id, User.email)
+            .join(User, User.id == ProjectCollaborator.user_id)
+            .where(ProjectCollaborator.project_id == project.id)
+            .order_by(ProjectCollaborator.created_at, ProjectCollaborator.user_id)
+        )
+    ).all()
+    return {
+        "coeditors": [
+            {
+                "share_id": s.id,
+                "user_id": s.audience_id,
+                "email": email,
+                "live": await same_organisation(db, project.owner_id, s.audience_id),
+            }
+            for s, email in rows
+        ],
+        "outside": [{"user_id": uid, "email": email} for uid, email in outside],
+    }
+
+
+@router.get("/api/agents/{project_id}/coeditors")
+async def get_coeditors(project_id: str, db: Db, user: Person) -> dict:
+    project = await _owned(db, user, project_id)
+    out = await _coeditors(db, project)
+    await db.commit()
+    return out
+
+
+@router.post("/api/agents/{project_id}/coeditors", status_code=201, dependencies=[Json])
+async def add_coeditor(project_id: str, body: CoeditorIn, db: Db, user: Person) -> dict:
+    """Make a colleague (by their email) a co-editor. Anyone who isn't a member of the
+    owner's organisation now, or no account at all, gets the same 422."""
+    project = await _owned(db, user, project_id)
+    email = normalize_email(body.email)
+    person = await db.scalar(
+        select(User)
+        .join(OrgMember, OrgMember.user_id == User.id)
+        .where(User.email == email, User.disabled_at.is_(None))
+    )
+    if person is None:
+        raise HTTPException(status_code=422, detail=shares.NOT_IN_ORG)
+    try:
+        await shares.share(db, user, "agent", project.id, "person", person.id, "edit")
+    except OrgError as e:
+        raise _refuse(e) from None
+    out = await _coeditors(db, project)
+    await db.commit()
+    return out
+
+
+# Declared before `/coeditors/{share_id}`, so "me" is never read as a share id.
+@router.delete("/api/agents/{project_id}/coeditors/me", status_code=204, dependencies=[Json])
+async def leave_agent(project_id: str, db: Db, user: Person) -> Response:
+    """A co-editor stops being one (Leave)."""
+    try:
+        await shares.leave(db, user, project_id)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/api/agents/{project_id}/coeditors/{share_id}", status_code=204, dependencies=[Json]
+)
+async def remove_coeditor(project_id: str, share_id: str, db: Db, user: Person) -> Response:
+    """The owner, or an admin of the organisation the co-editor is in, removes one."""
+    s = await db.get(Share, share_id)
+    if s is None or s.kind != "agent" or s.thing_id != project_id or s.audience_kind != "person":
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     try:
         await shares.withdraw(db, user, share_id)
     except OrgError as e:

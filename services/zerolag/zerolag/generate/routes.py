@@ -49,7 +49,7 @@ async def get_build(access: Agent) -> dict[str, Any]:
     if build is None:
         raise HTTPException(status_code=404, detail="Not found")
     out = {**(await build_summary(db, project.id) or {}), "round": build.round}
-    if access.role == "collaborator":  # the owner's spending refusal stays theirs
+    if access.role != "owner":  # the owner's spending refusal stays theirs
         out["error"] = for_collaborator(out.get("error"))
     return out
 

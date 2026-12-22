@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
-from zerolag.feedback.models import FeedbackItem
+from zerolag.feedback.models import TRUSTED, FeedbackItem
 from zerolag.versions.score import score_reply
 
 log = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ async def load_anchors(
     user, or that can't be opened are skipped."""
     items = await db.scalars(
         select(FeedbackItem)
-        .where(FeedbackItem.project_id == project_id, FeedbackItem.source == "owner")
+        .where(FeedbackItem.project_id == project_id, FeedbackItem.source.in_(TRUSTED))
         .order_by(FeedbackItem.created_at.desc(), FeedbackItem.id.desc())
     )
     out: list[Anchor] = []

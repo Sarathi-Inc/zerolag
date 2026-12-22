@@ -46,7 +46,7 @@ from zerolag.proxy.limits import for_collaborator, is_limit_refusal
 from zerolag.proxy.tokens import token_kw
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
+from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of, not_owner
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.teams.build import (
     PART_OF_TEAM,
@@ -233,10 +233,11 @@ async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]
 @router.get("/shared")
 async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
-    each with its owner's email, `isEmployee` and `access`: "collaborator" (an invite link)
-    or "use" (shared with their organisation or a department, `orgs.access`); a collaborator
-    row wins. A collaborator's row has `needs_you` always false and `runs_week` counting only
-    their own tests' runs; a "use" row holds only `id`, `title`, `status`, `ownerEmail`,
+    each with its owner's email, `isEmployee` and `access`: "edit" (a co-editor),
+    "collaborator" (an invite link) or "use" (shared with their organisation or a department,
+    `orgs.access`); an edit share wins, then a collaborator row. A co-editor's or a
+    collaborator's row has `needs_you` always false and `runs_week` counting only their own
+    runs (a collaborator's tests); a "use" row holds only `id`, `title`, `status`, `ownerEmail`,
     `isEmployee`, `access` and the person's own finished jobs this week (`runs_week`). An
     agent whose owner is disabled is left out (`sharing.access`)."""
     db = scope.db
@@ -247,13 +248,16 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
             )
         ).all()
     )
-    used = set(await visible_ids(db, user, "agent")) - collaborating
+    levels = await visible_ids(db, user, "agent")
+    editing = {i for i, level in levels.items() if level == "edit"}
+    collaborating -= editing
+    used = set(levels) - collaborating - editing
     found = (
         await db.execute(
             select(Project, User.email)
             .join(User, User.id == Project.owner_id)
             .where(
-                Project.id.in_(collaborating | used),
+                Project.id.in_(collaborating | used | editing),
                 Project.owner_id != user.id,
                 Project.kind == "agent",
                 User.disabled_at.is_(None),
@@ -279,11 +283,21 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     # person using it only their own jobs.
     since = week_start(user.timezone, datetime.now(UTC))
     helped = await helper_runs(db, user.id, [i for i in owners if i in collaborating], since)
-    own = await own_runs(db, user.id, [i for i in owners if i in used], since)
+    own = await own_runs(db, user.id, [i for i in owners if i in used | editing], since)
     out: list[dict[str, Any]] = []
     for r in rows:
         shared = {"ownerEmail": owners[r["id"]], "isEmployee": r["id"] in employees}
-        if r["id"] in collaborating:
+        if r["id"] in editing:
+            out.append(
+                {
+                    **r,
+                    "needs_you": False,
+                    "runs_week": own.get(r["id"], 0),
+                    **shared,
+                    "access": "edit",
+                }
+            )
+        elif r["id"] in collaborating:
             out.append(
                 {
                     **r,
@@ -346,9 +360,7 @@ async def agent_view(
     access: AgentAccess, settings: Any, project: Project | None = None
 ) -> dict[str, Any]:
     """The draft as the signed-in person sees it, with what they may do on it (`access`)."""
-    out = await _draft(
-        access.scope.db, project or access.project, settings, access.role == "collaborator"
-    )
+    out = await _draft(access.scope.db, project or access.project, settings, not_owner(access))
     out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
     return out
 
@@ -361,7 +373,10 @@ async def get_project(access: Agent, request: Request) -> dict[str, Any]:
 
 @router.get("/{project_id}/usage")
 async def project_usage(access: Agent, request: Request, days: Days = 30) -> dict[str, Any]:
-    # The owner's usage (a collaborator's turns are spent on the owner's account).
+    # The owner's usage (a collaborator's turns are spent on the owner's account). Never a
+    # co-editor's to read: it isn't there for them.
+    if access.role == "editor":
+        raise HTTPException(status_code=404, detail="Not found")
     out = await usage_summary(
         access.scope.db,
         access.owner,
@@ -425,15 +440,10 @@ async def send_message(
     _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
     project = access.project
-    helper = access.user if access.role == "collaborator" else None
-    await _turn(
-        request,
-        access.scope,
-        project,
-        body.text,
-        helper.email if helper else None,
-        helper.id if helper else None,
-    )
+    # A co-editor's or a collaborator's turn: their email is kept on their message, and the
+    # builder never shows them the owner's other things (`collaborator` semantics).
+    author = access.user.email if not_owner(access) else None
+    await _turn(request, access.scope, project, body.text, author, actor_user_id_of(access))
     return await agent_view(access, request.app.state.settings, project)
 
 

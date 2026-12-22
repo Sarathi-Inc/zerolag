@@ -624,6 +624,49 @@ async def _org_department(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_coeditor(client: httpx.AsyncClient):
+    """A's agent with a co-editor (a person edit share to someone else): B, a stranger or a
+    colleague who isn't the co-editor, can't list, add, remove or leave it."""
+    from sqlalchemy import select
+
+    from zerolag.orgs.models import Share
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    project_id, _verify = await _create_project(client)
+    async with app.state.sessionmaker() as s:
+        me = (await client.get("/api/auth/me")).json()["id"]
+        row = Share(
+            kind="agent",
+            thing_id=project_id,
+            owner_id=me,
+            audience_kind="person",
+            audience_id="usr_coeditor",
+            level="edit",
+            created_by=me,
+        )
+        s.add(row)
+        await s.commit()
+        share_id = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        async with app.state.sessionmaker() as s:
+            assert await s.scalar(select(Share.id).where(Share.id == share_id)) == share_id
+
+    return project_id, share_id, verify
+
+
+async def _create_coeditors(client: httpx.AsyncClient):
+    project_id, _share_id, verify = await _create_coeditor(client)
+    return project_id, verify
+
+
+async def _create_coeditor_share(client: httpx.AsyncClient):
+    """For `…/coeditors/{share_id}`: the path's project id is filled with the same value, so
+    B's attempt names A's share under an agent id that isn't its own (not found either way)."""
+    _project_id, share_id, verify = await _create_coeditor(client)
+    return share_id, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -660,6 +703,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {}}
     if path.endswith("/shares") and method == "PUT":
         return {"json": {"audience": "only_me"}}
+    if path.endswith("/coeditors") and method == "POST":
+        return {"json": {"email": "b@example.com"}}
     if path.endswith("/sharing/allowance"):
         return {"json": {"helperAllowanceUsd": "1.00"}}
     if path.endswith("/autonomy") and method == "PUT":
@@ -725,6 +770,10 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/agents/{project_id}/shares"): _create_shares,
     ("PUT", "/api/agents/{project_id}/shares"): _create_shares,
     ("DELETE", "/api/shares/{share_id}"): _create_share,
+    ("GET", "/api/agents/{project_id}/coeditors"): _create_coeditors,
+    ("POST", "/api/agents/{project_id}/coeditors"): _create_coeditors,
+    ("DELETE", "/api/agents/{project_id}/coeditors/me"): _create_coeditors,
+    ("DELETE", "/api/agents/{project_id}/coeditors/{share_id}"): _create_coeditor_share,
     ("PUT", "/api/projects/{project_id}/sharing/allowance"): _create_project,
     ("DELETE", "/api/projects/{project_id}/invite-links/{link_id}"): _create_project,
     ("DELETE", "/api/projects/{project_id}/collaborators/{user_id}"): _create_project,

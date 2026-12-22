@@ -424,7 +424,7 @@ async def _bad_runs(db: AsyncSession, watch: ReleaseWatch) -> list[str]:
     downs = select(FeedbackItem.run_id).where(
         FeedbackItem.project_id == watch.project_id,
         FeedbackItem.rating == "down",
-        FeedbackItem.source.in_(("owner", "caller", "handoff")),
+        FeedbackItem.source.in_(("owner", "editor", "caller", "handoff")),
     )
     return list(
         await db.scalars(

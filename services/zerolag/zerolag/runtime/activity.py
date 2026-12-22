@@ -306,8 +306,11 @@ RunId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
 
 
 async def _owned(request: Request, access: Agent) -> Project:
-    """The owner or a collaborator (who acts as the owner); anyone else gets a 404. A
+    """The owner or a collaborator (who acts as the owner); anyone else gets a 404, a
+    co-editor too (the owner's real runs and conversations stay the owner's). A
     collaborator's view hides the owner's spending refusals (`_seen`)."""
+    if access.role == "editor":
+        raise HTTPException(status_code=404, detail="Not found")
     request.state.collaborator = access.role == "collaborator"
     await access.scope.db.commit()  # hold no connection while the agent answers
     return access.project

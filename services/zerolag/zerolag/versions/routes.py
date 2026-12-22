@@ -29,6 +29,7 @@ from zerolag.sharing.access import (
     OwnerAgent,
     actor_of,
     employee_helper,
+    not_owner,
 )
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
@@ -278,7 +279,7 @@ async def edit_case(
     if who in NOT_OWNER:
         row.source = who
     elif row.source in NOT_OWNER:
-        row.source = "owner"
+        row.source = who  # the owner's or a co-editor's: trusted again
     await db.flush()
     await store.record_change(
         db, project.id, project.owner_id, "case_edited", "Edited a saved test case.", actor=who
@@ -420,9 +421,7 @@ async def get_latest_run(access: Agent, request: Request) -> dict[str, Any]:
     )
     if run is None:
         raise HTTPException(status_code=404, detail="No test runs yet for this agent.")
-    return await _run_json(
-        scope, request, run, access.role == "collaborator", await employee_helper(access)
-    )
+    return await _run_json(scope, request, run, not_owner(access), await employee_helper(access))
 
 
 @router.get("/{project_id}/cases/runs/{run_id}")
@@ -431,6 +430,4 @@ async def get_run(run_id: str, access: Agent, request: Request) -> dict[str, Any
     run = await scope.get(CaseRun, run_id)
     if run.project_id != project.id:
         raise HTTPException(status_code=404, detail="Not found")
-    return await _run_json(
-        scope, request, run, access.role == "collaborator", await employee_helper(access)
-    )
+    return await _run_json(scope, request, run, not_owner(access), await employee_helper(access))

@@ -82,7 +82,8 @@ async def _share_with_person(
     db: AsyncSession, by: User, kind: str, thing_id: str, person_id: str, level: str
 ) -> Share:
     """Make a colleague a co-editor of an agent the caller owns (checked by `share`): they
-    must be in the owner's organisation now, and an agent has at most ten. A repeat call
+    must be in the owner's organisation now, and an agent has at most ten (counting only
+    co-editors still in it: a share to someone who left reaches nobody). A repeat call
     returns the existing share."""
     if kind != "agent" or level != "edit":
         raise OrgError(404, NOT_FOUND)
@@ -100,10 +101,17 @@ async def _share_with_person(
     )
     if found is not None:
         return found
+    org_id = (await service.membership(db, by.id)).org_id
     count = await db.scalar(
         select(func.count())
         .select_from(Share)
-        .where(Share.kind == "agent", Share.thing_id == thing_id, Share.audience_kind == "person")
+        .join(OrgMember, OrgMember.user_id == Share.audience_id)
+        .where(
+            Share.kind == "agent",
+            Share.thing_id == thing_id,
+            Share.audience_kind == "person",
+            OrgMember.org_id == org_id,
+        )
     )
     if (count or 0) >= MAX_COEDITORS:
         raise OrgError(409, TOO_MANY_COEDITORS)
@@ -153,6 +161,26 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
         from zerolag.assistant import runtime as jobs
 
         await jobs.stop_jobs_out_of_reach(db, audience)
+
+
+async def leave(db: AsyncSession, by: User, project_id: str) -> None:
+    """A co-editor gives up their own edit share of an agent (Leave); OrgError 404 when
+    they have none. Their jobs on it stop, as when the owner removes them."""
+    s = await db.scalar(
+        select(Share).where(
+            Share.kind == "agent",
+            Share.thing_id == project_id,
+            Share.audience_kind == "person",
+            Share.audience_id == by.id,
+        )
+    )
+    if s is None:
+        raise OrgError(404, NOT_FOUND)
+    await db.delete(s)
+    await db.flush()
+    from zerolag.assistant import runtime as jobs
+
+    await jobs.stop_jobs_out_of_reach(db, [by.id])
 
 
 async def _audience(db: AsyncSession, s: Share) -> list[str]:

@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0069"]
+    assert script.get_heads() == ["0070"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 70)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 71)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1326,8 +1326,9 @@ def test_0067_routine_threads_per_person() -> None:
 def test_migration_moves_in_org_collaborators_keeps_outside_ones() -> None:
     """0069: a collaborator in the owner's organisation becomes a co-editor (an edit person
     share) and their collaborator row goes; one outside it keeps the collaborator row (helper
-    mode); open, unused invite links are revoked. The downgrade turns co-editors back into
-    collaborators."""
+    mode); open, unused invite links are revoked. The new co-editor's helper threads stay the
+    owner's, and their running helper jobs stop (the approvals they wait on expire). The
+    downgrade turns co-editors still in the owner's organisation back into collaborators."""
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from zerolag.accounts.models import User
@@ -1396,6 +1397,38 @@ def test_migration_moves_in_org_collaborators_keeps_outside_ones() -> None:
             )
         )
 
+    # Each collaborator's helper thread on the agent, with a job waiting on an approval.
+    for uid in ("inside", "outside"):
+        asyncio.run(
+            run(
+                "INSERT INTO assistant_threads (id, owner_id, title, agent_id, helper_user_id, "
+                f"created_at, updated_at) VALUES ('th_{uid}', 'owner', '', 'p1', '{uid}', now(), "
+                "now())"
+            )
+        )
+        asyncio.run(
+            run(
+                "INSERT INTO assistant_jobs (id, thread_id, owner_id, agent_id, kind, model, "
+                "status, steps, spent_usd, active_seconds, max_steps, max_usd, max_seconds, "
+                f"input_json, created_at, actor_user_id) VALUES ('j_{uid}', 'th_{uid}', 'owner', "
+                f"'p1', 'assistant', 'm', 'waiting', 0, 0, 0, 10, 1, 600, 'x', now(), '{uid}')"
+            )
+        )
+        asyncio.run(
+            run(
+                "INSERT INTO approvals (id, owner_id, agent_id, summary, status, dedupe_key, "
+                f"created_at, expires_at, edited) VALUES ('a_{uid}', 'owner', 'p1', '', "
+                "'pending', 'k', now(), now() + interval '1 day', false)"
+            )
+        )
+        asyncio.run(
+            run(
+                "INSERT INTO assistant_steps (id, job_id, seq, kind, name, status, cost_usd, "
+                f"seconds, created_at, approval_id) VALUES ('s_{uid}', 'j_{uid}', 0, 'tool', "
+                f"'app_run', 'started', 0, 0, now(), 'a_{uid}')"
+            )
+        )
+
     command.upgrade(cfg, "head")
     rows = asyncio.run(
         run(
@@ -1420,17 +1453,47 @@ def test_migration_moves_in_org_collaborators_keeps_outside_ones() -> None:
         ("l_used", False, None),
     ]
 
-    async def access() -> tuple[str, bool]:
+    # the co-editor's helper job stops and its approval expires; the outside one's runs on
+    rows = asyncio.run(
+        run(
+            "SELECT j.id, j.stop_requested, a.status FROM assistant_jobs j "
+            "JOIN approvals a ON a.id = 'a_' || substr(j.id, 3) ORDER BY j.id"
+        )
+    )
+    assert [tuple(r) for r in rows] == [
+        ("j_inside", True, "expired"),
+        ("j_outside", False, "pending"),
+    ]
+    rows = asyncio.run(run("SELECT id FROM assistant_threads ORDER BY id"))
+    assert [tuple(r) for r in rows] == [("th_inside",), ("th_outside",)]  # history, kept
+
+    async def access() -> tuple[str, str, bool]:
         engine = create_async_engine(migrate_url)
         async with async_sessionmaker(engine, expire_on_commit=False)() as s:
             outside = await s.get(User, "outside")
             inside = await s.get(User, "inside")
             role = (await agent_access("p1", s, outside)).role
+            inside_role = (await agent_access("p1", s, inside)).role
             edits = await can(s, inside, "edit", "agent", "owner", "p1")
         await engine.dispose()
-        return role, edits
+        return role, inside_role, edits
 
-    assert asyncio.run(access()) == ("collaborator", True)
+    assert asyncio.run(access()) == ("collaborator", "editor", True)
+
+    # A co-editor who has left the organisation since isn't made a collaborator again.
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('gone', 'gone@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+            "level, created_by, created_at) VALUES ('s_gone', 'agent', 'p1', 'owner', 'person', "
+            "'gone', 'edit', 'owner', '2026-12-01T00:00:00Z')"
+        )
+    )
 
     command.downgrade(cfg, "0068")
     rows = asyncio.run(
@@ -1449,4 +1512,68 @@ def test_migration_moves_in_org_collaborators_keeps_outside_ones() -> None:
                 "'inside', 'edit', 'owner', now())"
             )
         )
+    command.upgrade(cfg, "head")
+
+
+def test_0070_editor_actor_and_person_shares_at_edit() -> None:
+    """0070: "editor" is a feedback source and a Changes actor; a person share is always at
+    edit level. The downgrade records a co-editor's rows as a collaborator's."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "head")
+    for uid in ("u1", "u2"):
+        asyncio.run(
+            run(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                f"VALUES ('{uid}', '{uid}@x.io', 'x', now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, kind, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 'agent', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO feedback_items (id, project_id, owner_id, source, origin, run_id, "
+            "rating, content_ciphertext, label, status, created_at, updated_at, rater_id) VALUES "
+            "('fbi_1', 'p1', 'u1', 'editor', 'test', 'r1', 'down', 'x', 'fix', 'received', "
+            "now(), now(), 'u2')"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_changes (id, project_id, owner_id, kind, summary, created_at, "
+            "actor) VALUES ('c1', 'p1', 'u1', 'case_added', 's', now(), 'editor')"
+        )
+    )
+    with pytest.raises(ProgrammingError, match="ck_shares_person_edit"):
+        asyncio.run(
+            run(
+                "INSERT INTO shares (id, kind, thing_id, owner_id, audience_kind, audience_id, "
+                "level, created_by, created_at) VALUES ('s', 'agent', 'p1', 'u1', 'person', "
+                "'u2', 'use', 'u1', now())"
+            )
+        )
+    command.downgrade(cfg, "0069")
+    assert asyncio.run(run("SELECT source FROM feedback_items")) == [("collaborator",)]
+    assert asyncio.run(run("SELECT actor FROM agent_changes")) == [("collaborator",)]
+    with pytest.raises(ProgrammingError, match="ck_feedback_items_source"):
+        asyncio.run(run("UPDATE feedback_items SET source = 'editor'"))
     command.upgrade(cfg, "head")

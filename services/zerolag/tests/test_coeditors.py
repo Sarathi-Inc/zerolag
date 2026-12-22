@@ -181,3 +181,133 @@ async def test_choosing_an_audience_keeps_the_coeditors(app, kdb):
     async with app.state.sessionmaker() as s:
         kinds = (await s.scalars(select(Share.audience_kind))).all()
         assert kinds == ["person"]
+
+
+async def test_cap_counts_only_coeditors_still_in_the_organisation(db):
+    priya = await _user(db, "priya@x.io")
+    p = await _agent(db, priya)
+    people = [await _colleague(db, priya, f"c{i}@x.io") for i in range(11)]
+    for person in people[:10]:
+        await _coeditor(db, priya, p, person)
+    await service.leave(db, people[0])  # their share stays, but reaches nobody
+    s = await _coeditor(db, priya, p, people[10])
+    assert s.audience_id == people[10].id
+
+
+async def test_person_share_is_always_edit_in_the_database(db):
+    from sqlalchemy.exc import IntegrityError
+
+    priya = await _user(db, "priya@x.io")
+    rahul = await _colleague(db, priya, "rahul@x.io")
+    p = await _agent(db, priya)
+    db.add(
+        Share(
+            kind="agent",
+            thing_id=p.id,
+            owner_id=priya.id,
+            audience_kind="person",
+            audience_id=rahul.id,
+            level="use",
+            created_by=priya.id,
+        )
+    )
+    with pytest.raises(IntegrityError, match="ck_shares_person_edit"):
+        await db.flush()
+
+
+# --- the co-editor routes ---------------------------------------------------------------------
+
+
+async def _org_people(app, owner_id: str, *emails: str) -> dict[str, User]:
+    """Accounts that join the owner's organisation, by email (and an outsider of their own)."""
+    out = {}
+    async with app.state.sessionmaker() as s:
+        priya = await s.get(User, owner_id)
+        for email in emails:
+            out[email] = await _colleague(s, priya, email)
+        out["out@other.io"] = await _user(s, "out@other.io")
+        await s.commit()
+    return out
+
+
+async def test_owner_adds_lists_and_removes_coeditors(app):
+    from zerolag.sharing.models import ProjectCollaborator
+
+    owner, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    people = await _org_people(app, oid, "rahul@x.io", "sam@x.io")
+    async with app.state.sessionmaker() as s:  # a collaborator from outside, from before
+        s.add(ProjectCollaborator(project_id=pid, user_id=people["out@other.io"].id, added_by=oid))
+        await s.commit()
+    url = f"/api/agents/{pid}/coeditors"
+    r = await owner.post(url, json={"email": "  Rahul@X.io "})
+    assert r.status_code == 201, r.text
+    [row] = r.json()["coeditors"]
+    assert (row["user_id"], row["email"], row["live"]) == (
+        people["rahul@x.io"].id,
+        "rahul@x.io",
+        True,
+    )
+    assert r.json()["outside"] == [{"user_id": people["out@other.io"].id, "email": "out@other.io"}]
+    for email in ("out@other.io", "nobody@x.io", "not an email"):
+        r = await owner.post(url, json={"email": email})
+        assert (r.status_code, r.json()) == (422, {"detail": NOT_IN_ORG}), email
+    r = await owner.post(url, json={"email": "sam@x.io"})
+    assert [c["email"] for c in r.json()["coeditors"]] == ["rahul@x.io", "sam@x.io"]
+    # one who leaves the organisation is still listed, as not live, so the owner can remove them
+    async with app.state.sessionmaker() as s:
+        await service.leave(s, await s.get(User, people["sam@x.io"].id))
+        await s.commit()
+    listed = (await owner.get(url)).json()["coeditors"]
+    assert [(c["email"], c["live"]) for c in listed] == [("rahul@x.io", True), ("sam@x.io", False)]
+    r = await owner.delete(f"{url}/{listed[1]['share_id']}")
+    assert r.status_code == 204, r.text
+    assert [c["email"] for c in (await owner.get(url)).json()["coeditors"]] == ["rahul@x.io"]
+    # a share id of another agent is not found here
+    other = await _project(app, oid, status="ready")
+    r = await owner.delete(f"/api/agents/{other}/coeditors/{listed[0]['share_id']}")
+    assert r.status_code == 404
+
+
+async def test_too_many_coeditors_409_through_the_route(app):
+    owner, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    emails = [f"c{i}@x.io" for i in range(11)]
+    await _org_people(app, oid, *emails)
+    for email in emails[:10]:
+        assert (await owner.post(f"/api/agents/{pid}/coeditors", json={"email": email})).is_success
+    r = await owner.post(f"/api/agents/{pid}/coeditors", json={"email": emails[10]})
+    assert (r.status_code, r.json()) == (409, {"detail": TOO_MANY})
+
+
+async def test_only_the_owner_manages_coeditors_and_a_coeditor_may_leave(app):
+    owner, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    rahul, rid = await _login(app, "rahul@x.io")
+    boss, _bid = await _login(app, "boss@x.io")
+    for email, role in (("rahul@x.io", "member"), ("boss@x.io", "admin")):
+        r = await owner.post("/api/organisation/invites", json={"email": email, "role": role})
+        who = rahul if email.startswith("rahul") else boss
+        assert (
+            await who.post(f"/api/organisation/invites/{r.json()['id']}/accept", json={})
+        ).is_success
+    r = await owner.post(f"/api/agents/{pid}/coeditors", json={"email": "rahul@x.io"})
+    share_id = r.json()["coeditors"][0]["share_id"]
+    url = f"/api/agents/{pid}/coeditors"
+    for who in (rahul, boss):  # the co-editor and an org admin don't list or add
+        assert (await who.get(url)).status_code == 404
+        assert (await who.post(url, json={"email": "boss@x.io"})).status_code == 404
+    r = await boss.delete(f"/api/agents/{pid}/coeditors/me")  # not a co-editor
+    assert r.status_code == 404
+    assert (await rahul.delete(f"{url}/{share_id}")).status_code == 404  # only owner or admin
+    assert (await rahul.get(f"/api/projects/{pid}")).status_code == 200
+    r = await rahul.delete(f"/api/agents/{pid}/coeditors/me")
+    assert r.status_code == 204, r.text
+    assert (await rahul.get(f"/api/projects/{pid}")).status_code == 404
+    assert (await owner.get(url)).json()["coeditors"] == []
+    # an org admin may remove a co-editor in their organisation
+    r = await owner.post(url, json={"email": "rahul@x.io"})
+    share_id = r.json()["coeditors"][0]["share_id"]
+    assert (await boss.delete(f"{url}/{share_id}")).status_code == 204
+    async with app.state.sessionmaker() as s:
+        assert not await can(s, await s.get(User, rid), "edit", "agent", oid, pid)

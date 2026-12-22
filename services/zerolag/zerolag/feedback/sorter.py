@@ -348,7 +348,10 @@ async def _apply(
     elif verdict["label"] == "duplicate":
         item.status = "duplicate"
     elif verdict["label"] == "fix" and draft is not None:
-        if item.source in ("owner", "collaborator", "token") and item.origin in OWNER_ADDS:
+        if (
+            item.source in ("owner", "editor", "collaborator", "token")
+            and item.origin in OWNER_ADDS
+        ):
             await _add_for_owner(db, settings, project, item, draft)
         else:
             # Callers' items, and runs the owner (or a collaborator) rated from Activity
