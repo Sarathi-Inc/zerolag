@@ -398,7 +398,8 @@ reaches only what it names; outside addresses stay the owner's). Plan 2c (copies
 shared chat and io agents on the Try page) built 2026-12-22, not merged yet: anyone who can use an
 agent or AI employee makes their own copy (Make a copy), which carries its plan, the skills they can
 use and its build tests, never the owner's private things (conversation, feedback, memory,
-approvals, connections, runs, history, outside access, team, its documents and knowledge), and
+approvals, connections, runs, history, outside access, team, its documents and the knowledge
+the copier can't read), and
 says what it left behind; a copied AI employee's routines start off. Owners share skills with their
 organisation or a department (use or edit) and with co-editors; deleting and sharing stay the
 owner's; a co-editor's version waits for the owner's Delegate; agents pinning a withdrawn skill

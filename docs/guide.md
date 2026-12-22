@@ -551,12 +551,13 @@ your organisation can't copy (a copy would take the agent out of it).
 
 **What it carries:** the title, the plan it runs now (instructions, prompt, its routines as
 definitions, the apps the plan grants), the skills it pins that you can use (shared with you,
-Zerolag's, or your own), and the saved tests the build wrote.
+Zerolag's, or your own), the collections it is connected to that you can read (a company
+collection, a department's you are in, one shared with you), and the saved tests the build wrote.
 
 **What it never carries:** the builder conversation, feedback and the saved tests made from it,
 memory, approvals and "Always allow" rules, connections, runs, version history, autonomy settings,
-outside access, Can ask lists, team members, the agent's own documents and the company knowledge
-it searches. Zerolag says what was left behind in one line: `Copied. Not copied: its own
+outside access, Can ask lists, team members, the agent's own documents and the collections you
+can't read (listed as the owner's knowledge). Zerolag says what was left behind in one line: `Copied. Not copied: its own
 documents, the owner's knowledge, 2 skills not shared with you, team members.`, or `Copied.` when
 nothing was. The button is disabled while the copy is made, so a double click makes one copy.
 
