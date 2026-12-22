@@ -530,6 +530,8 @@ async def test_stale_editor_rows_do_not_count(company, kapp):  # noqa: F811
     async with kapp.state.sessionmaker() as db:
         db.add(KbEditor(kb_id=pitches, user_id=sam.id, added_by=priya.id))  # Sam isn't in Sales
         await db.commit()
+    editors = (await priya.c.get(f"{BASE}/bases/{pitches}/editors")).json()
+    assert editors == {"editors": [{"user_id": priya.id, "email": "priya@x.io"}]}
     r = await priya.c.delete(f"{BASE}/bases/{pitches}/editors/{priya.id}")
     assert (r.status_code, r.json()["detail"]) == (400, "A collection needs at least one editor.")
     assert (await priya.c.delete(f"{BASE}/bases/{pitches}/editors/{sam.id}")).status_code == 204

@@ -200,11 +200,13 @@ class EditorIn(BaseModel):
     email: str = Field(min_length=1, max_length=320)
 
 
-async def _editors(db: AsyncSession, kb_id: str) -> dict:
+async def _editors(db: AsyncSession, kb: KnowledgeBase) -> dict:
+    """The editors who count (`_live_editors`): a row of someone who left isn't listed."""
+    live = await _live_editors(db, kb)
     rows = await db.execute(
         select(KbEditor.user_id, User.email)
         .outerjoin(User, User.id == KbEditor.user_id)
-        .where(KbEditor.kb_id == kb_id)
+        .where(KbEditor.kb_id == kb.id, KbEditor.user_id.in_(live))
         .order_by(KbEditor.created_at, KbEditor.user_id)
     )
     return {"editors": [{"user_id": uid, "email": email} for uid, email in rows.all()]}
@@ -273,7 +275,7 @@ async def _live_editors(db: AsyncSession, kb: KnowledgeBase) -> set[str]:
 @router.get("/bases/{kb_id}/editors")
 async def get_editors(kb_id: str, db: Db, user: Person) -> dict:
     kb, _ = await wiki(db, user, kb_id, "manage")
-    return await _editors(db, kb.id)
+    return await _editors(db, kb)
 
 
 @router.put("/bases/{kb_id}/editors", dependencies=[Json])
@@ -286,7 +288,7 @@ async def add_editor(kb_id: str, body: EditorIn, db: Db, user: Person) -> dict:
     email = normalize_email(body.email)
     person = await db.scalar(select(User).where(User.email == email, User.disabled_at.is_(None)))
     if person is not None and person.id == kb.account_id and await db.get(KbGroup, kb.id) is None:
-        return await _editors(db, kb.id)  # a personal collection's owner manages it already
+        return await _editors(db, kb)  # a personal collection's owner manages it already
     ok, group_name = await _in_group(db, kb, person)
     if person is None or not ok:
         raise HTTPException(
@@ -297,7 +299,7 @@ async def add_editor(kb_id: str, body: EditorIn, db: Db, user: Person) -> dict:
             raise HTTPException(status_code=400, detail=TOO_MANY_EDITORS)
         db.add(KbEditor(kb_id=kb.id, user_id=person.id, added_by=user.id))
         await db.flush()
-    out = await _editors(db, kb.id)
+    out = await _editors(db, kb)
     await db.commit()
     return out
 
