@@ -176,7 +176,7 @@ export default function Page() {
               </Section>
             ) : null}
             {shown.deployed.length ? (
-              <Section id="ad-h" title="Agents you've deployed" note="Run on their own, without Zerolag" head="Runs as" mutedTitle>
+              <Section id="ad-h" title="Agents you've deployed" note="Runs inside Zerolag, as an API, an MCP server and an A2A agent." head="Runs as" mutedTitle>
                 {shown.deployed.map((p) => (
                   <DeployedRosterRow key={p.id} project={p} teams={shown.deployedTeams[p.id] ?? 0} />
                 ))}

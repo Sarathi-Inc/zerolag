@@ -1,7 +1,7 @@
 // A knowledge agent end to end: a company knowledge base, a builder plan that connects it, the build
 // (its citation cases run once the documents are ready), then a cited answer in Try and a
 // "doesn't know" answer once the document is switched off. The model is the scripted mock
-// (e2e/mock-anthropic.mjs); the deploy and download parts are covered by the live smoke instead.
+// (e2e/mock-anthropic.mjs); the deploy part is covered by the live smoke instead.
 import { test, expect } from "./fixtures";
 
 const PROMPT = "Build an assistant that answers questions about our policies from our documents.";

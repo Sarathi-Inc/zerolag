@@ -25,8 +25,8 @@ https://github.com/user-attachments/assets/25418e48-edc1-414f-b3c4-356f0679b0c4
 - **It gets better at the job.** AI employees remember you, learn from your feedback and release an
   improvement only when it passes your saved tests, with one-click revert.
 - **You own the agents you build.** Chat agents, input → output agents and long tasks are code in
-  their own container, with a REST API, an MCP server and an A2A agent card, and they keep working
-  without Zerolag.
+  Zerolag, with a REST API, an MCP server and an A2A agent card, on hosted Zerolag or on your own
+  copy of it.
 
 ## How it works
 

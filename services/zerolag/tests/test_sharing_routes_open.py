@@ -463,7 +463,6 @@ OWNER_ONLY = [
     ("POST", "/api/projects/{pid}/deployment/webhook-secret", {}),
     ("GET", "/api/projects/{pid}/deployment", None),
     ("POST", "/api/projects/{pid}/undeploy", {}),
-    ("GET", "/api/projects/{pid}/package.zip", None),
     # autonomy
     ("GET", "/api/projects/{pid}/autonomy", None),
     ("PUT", "/api/projects/{pid}/autonomy", {"mode": "off"}),

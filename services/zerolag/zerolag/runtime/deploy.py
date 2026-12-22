@@ -34,17 +34,14 @@ Assumes a single API process, like previews: the per-project lock lives in memor
 import asyncio
 import base64
 import contextlib
-import io
 import logging
 import secrets
-import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import docker.errors
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -57,11 +54,9 @@ from zerolag.autonomy import history
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
-from zerolag.generate import templates
 from zerolag.generate.models import Build
-from zerolag.knowledge import jobs, snapshot
 from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
-from zerolag.runtime import agents, images, proxy
+from zerolag.runtime import agents, proxy
 from zerolag.runtime.models import AgentRuntime, slugify
 from zerolag.runtime.target import (
     AGENT_DATA,
@@ -90,11 +85,6 @@ BUSY_MESSAGE = "Zerolag is already deploying this agent."
 DID_NOT_START_MESSAGE = "Your agent didn't start — deploy again."
 IMAGE_FAILED_MESSAGE = "Zerolag couldn't build your agent's image — try again."
 STOPPED_MESSAGE = "The agent stopped — deploy again."
-NO_PACKAGE_MESSAGE = "Build the agent before downloading it."
-LARGE_HEADER = "X-Zerolag-Warning"
-LARGE_SNAPSHOT = (
-    "This agent's documents are large (over 200 MB), so the download and its image are too."
-)
 STOP_FAILED_MESSAGE = "Zerolag couldn't stop your agent — try again."
 NOT_DEPLOYED_MESSAGE = "Deploy the agent before rotating its webhook secret."
 NOT_TASK_MESSAGE = "Only long-running agents have a webhook secret."
@@ -1001,62 +991,3 @@ async def undeploy_route(request: Request, _json: Json, project: Owned) -> dict[
         log.warning("undeploy of %s failed: %s", project.id, e)
         raise HTTPException(status_code=503, detail=STOP_FAILED_MESSAGE) from None
     return await _view_of(app, runtime)
-
-
-REBUILD_MESSAGE = "Build the agent again to download it."
-
-
-def _shippable(path: str) -> bool:
-    """Defence in depth: a package never holds secrets, but no `.env*` file (other than
-    `.env.example`) and no path outside the package ever leaves anyway."""
-    try:
-        images._safe(path)
-    except ValueError:
-        return False
-    return not any(p.startswith(".env") and p != ".env.example" for p in path.split("/"))
-
-
-def _add(z: zipfile.ZipFile, name: str, data: bytes | str) -> None:
-    """One file in the package, readable by others: `writestr` with a plain name stores 0600,
-    and the non-root user in the image could not read the unzipped files."""
-    info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-    info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = (0o755 if name.endswith(".sh") else 0o644) << 16
-    z.writestr(info, data)
-
-
-@router.get("/{project_id}/package.zip")
-async def package_zip(request: Request, project: Owned) -> Response:
-    async with request.app.state.sessionmaker() as s:
-        build = await agents.current_build(s, project.id)
-        if build is None:
-            raise HTTPException(status_code=409, detail=NO_PACKAGE_MESSAGE)
-        files = await images.package_files(s, build.id)
-        knowledge = None
-        if templates.uses_knowledge(await agents.tools_of(s, build)):
-            # Downloaded, the agent searches its documents itself: the snapshot as they are
-            # now, and the package files that install and explain that search.
-            embedder, _ = await jobs.models(request.app)
-            try:
-                knowledge = await snapshot.export_snapshot(
-                    s, project.id, embed_query=embedder.embed_query
-                )
-            except snapshot.SnapshotTooLarge as e:
-                raise HTTPException(status_code=409, detail=str(e)) from None
-            variants = await images.standalone_variants(s, build.id)
-            if not variants:
-                raise HTTPException(status_code=409, detail=REBUILD_MESSAGE)
-            files = {**files, **{p: c for p, c in variants.items() if p in files}}
-    folder = slugify(project.title, set())
-    headers = {"Content-Disposition": f'attachment; filename="{folder}.zip"'}
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for path in sorted(files):
-            if _shippable(path):
-                _add(z, f"{folder}/{path}", files[path])
-        if knowledge is not None:
-            for name in sorted(knowledge.files):
-                _add(z, f"{folder}/knowledge/{name}", knowledge.files[name])
-            if knowledge.large:
-                headers[LARGE_HEADER] = LARGE_SNAPSHOT
-    return Response(buf.getvalue(), media_type="application/zip", headers=headers)

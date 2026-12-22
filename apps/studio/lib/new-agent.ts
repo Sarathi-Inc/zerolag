@@ -19,7 +19,7 @@ export const KINDS: { icon: LucideIcon; title: string; body: string }[] = [
   {
     icon: ExternalLink,
     title: "A deployed agent",
-    body: "Runs on its own, without Zerolag, as an API, an MCP server or an A2A agent that other systems call.",
+    body: "Runs inside Zerolag, as an API, an MCP server and an A2A agent.",
   },
 ];
 

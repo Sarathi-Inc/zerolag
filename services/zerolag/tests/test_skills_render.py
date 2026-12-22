@@ -67,16 +67,6 @@ def test_static_checks_pass_with_skills() -> None:
     assert not last.passed and "skills/lead-follow-up/SKILL.md" in last.detail
 
 
-def test_standalone_files_keep_skills() -> None:
-    skills = [_doc()]
-    p = prd(tools=["knowledge_search"])
-    built = templates.render(p, {"prompt.md": PROMPT, "tests/cases.yaml": CASES}, skills=skills)
-    out = templates.standalone_files(p, built, skills=skills)
-    assert out["skills/lead-follow-up/SKILL.md"] == "Body of lead-follow-up v3."
-    assert yaml.safe_load(out["agent.yaml"])["skills"][0]["version"] == 3
-    assert out["Dockerfile"] != built["Dockerfile"]  # still re-rendered for standalone use
-
-
 def test_local_texts_match_the_employee_tools() -> None:
     assert skills_local.SKILL_RULE == employee_skills.SKILL_RULE
     assert skills_local.TOO_MANY == employee_skills.TOO_MANY

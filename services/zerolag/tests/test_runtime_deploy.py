@@ -4,9 +4,7 @@ reaches either (REST, MCP over streamable HTTP, A2A)."""
 
 import asyncio
 import copy
-import io
 import json
-import zipfile
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -491,7 +489,6 @@ async def test_another_user_gets_404(app, upstream_mock, fake_target, agents):
         ("POST", "deploy", {"rotateKey": True}),
         ("GET", "deployment", None),
         ("POST", "undeploy", {}),
-        ("GET", "package.zip", None),
     ]:
         r = await other.request(method, f"/api/projects/{pid}/{path}", json=body)
         assert r.status_code == 404, (method, path, r.status_code)
@@ -542,55 +539,6 @@ async def test_a_slug_taken_concurrently_is_retried(app, upstream_mock, agents, 
     r = await c.post(f"/api/projects/{two}/deploy", json={})
     assert r.status_code == 200, r.text
     assert r.json()["slug"] == "refund-helper-2" and calls == 2
-    await c.aclose()
-
-
-async def test_package_zip(app, upstream_mock, agents):
-    c, _, pid, out = await deployed(app, upstream_mock)
-    files, _ = package()
-    r = await c.get(f"/api/projects/{pid}/package.zip")
-    assert r.status_code == 200
-    assert r.headers["content-type"] == "application/zip"
-    assert r.headers["content-disposition"] == 'attachment; filename="refund-helper.zip"'
-    z = zipfile.ZipFile(io.BytesIO(r.content))
-    names = z.namelist()
-    assert sorted(names) == sorted(f"refund-helper/{p}" for p in files)
-    assert "refund-helper/.env.example" in names
-    assert not any(n.endswith("/.env") for n in names)
-    model_token = opened(app, (await runtime(app, pid)).agent_token_sealed)
-    blob = b"".join(z.read(n) for n in names)
-    for secret in (out["apiKey"], model_token, "test-upstream-key"):
-        assert secret.encode() not in blob
-    assert z.read("refund-helper/prompt.md").decode() == files["prompt.md"]
-    # unzipped, every file must be readable by the image's non-root user
-    for info in z.infolist():
-        assert (info.external_attr >> 16) & 0o044 == 0o044, info.filename
-    await c.aclose()
-
-
-async def test_package_zip_needs_a_ready_build(app):
-    c, owner = await login(app)
-    async with app.state.sessionmaker() as s:
-        p = Project(owner_id=owner, title="x", prompt="x")
-        s.add(p)
-        await s.commit()
-    r = await c.get(f"/api/projects/{p.id}/package.zip")
-    assert r.status_code == 409
-    await c.aclose()
-
-
-async def test_package_zip_never_ships_a_dotenv(app):
-    c, owner = await login(app)
-    pid, bid = await ready_project(app, owner)
-    async with app.state.sessionmaker() as s:
-        for path in (".env", ".env.local", "app/.env.production", "../escape", "/abs", "a//b"):
-            s.add(BuildFile(build_id=bid, path=path, content="AGENT_API_KEY=leak"))
-        await s.commit()
-    r = await c.get(f"/api/projects/{pid}/package.zip")
-    names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
-    files, _ = package()
-    assert sorted(names) == sorted(f"refund-helper/{p}" for p in files)  # only the package
-    assert "refund-helper/.env.example" in names and b"leak" not in r.content
     await c.aclose()
 
 

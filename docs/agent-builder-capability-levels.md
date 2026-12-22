@@ -434,7 +434,7 @@ progress separately. Budget and platform admin come in a later plan.
   employees, with one access check everywhere an owner check is today.
 - Knowledge and its graph filtered to the documents the reader may see.
 - Shared memory: never automatic; a person confirms sharing a fact.
-- Remove the package download; keep agents' end-user memory in Zerolag.
+- Remove the package download (done 2026-12-22); keep agents' end-user memory in Zerolag.
 - Encryption at rest for memory and knowledge (approach decided in the design: search needs
   readable text).
 
@@ -453,8 +453,8 @@ progress separately. Budget and platform admin come in a later plan.
 ## Needed at every level
 
 - Open source, plus a hosted version.
-- Built agents do not depend on the builder or its runtime. (Changes at Level 10: agents run on
-  hosted Zerolag or a self-hosted copy of it; the package download goes away.)
+- Agents run inside Zerolag, hosted or a self-hosted copy of it. The package download is gone
+  (2026-12-22); task agents still run as containers until a later plan.
 - Database and servers on demand, to keep cost low.
 - Builder uses skills so agents are built correctly.
 - Logs and traces of every step.

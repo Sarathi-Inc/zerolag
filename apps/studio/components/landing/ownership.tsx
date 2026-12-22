@@ -88,10 +88,10 @@ export function Ownership() {
 
         <div className="calls">
           <div>
-            <h3>Agents you build run on their own.</h3>
+            <h3>Agents you build run inside Zerolag.</h3>
             <p>
               Call one as an API, plug it into your AI tools as an MCP server, or let other agents work with it over
-              A2A. Or download the package and run it on your own servers.
+              A2A. They run on hosted Zerolag or on your own copy of Zerolag.
             </p>
           </div>
           <CodeTabs panels={{ api: API, mcp: MCP, a2a: A2A }} />
