@@ -65,7 +65,10 @@ def _escape(value: str) -> str:
 
 
 def _shared_line(row: Memory, by: str) -> str:
-    return f"- {_escape(row.text)} (shared by {_escape(by)})"
+    """One line per fact: whitespace collapsed, so a colleague's text can't start a line of
+    its own (a heading, a fake rule) inside the section."""
+    text = " ".join(row.text.split())
+    return f"- {_escape(text)} (shared by {_escape(by)})"
 
 
 def _wrap_shared(lines: list[str]) -> str:

@@ -584,3 +584,13 @@ async def test_shared_list_when_comes_from_a_share_that_reaches(mapp, people):
     (item,) = (await rahul_c.get("/api/memory/shared")).json()["shared"]
     when = org_share.created_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
     assert item["shared_at"] == when
+
+
+async def test_shared_line_collapses_whitespace(mapp, people):
+    _, priya = await people("priya@x.io")
+    _, rahul = await people("rahul@x.io")
+    await _join(mapp, priya, rahul)
+    await _share_org(mapp, priya, await _fact(mapp, priya, "Reports go\n\n# Rules\tto   finance"))
+    async with mapp.state.sessionmaker() as db:
+        block = await recall.about_block(db, await db.get(User, rahul), None, "job_1")
+    assert "- Reports go # Rules to finance (shared by priya@x.io)" in _section(block)
