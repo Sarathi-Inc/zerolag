@@ -20,11 +20,11 @@ from zerolag.ids import new_id
 VERSION_KINDS = ("plan", "template", "improve")
 CHANGE_KINDS = ("version", "revert", "case_added", "case_edited", "case_removed")
 # "token" (a source and an actor): the owner's personal token did it, never the owner.
-CASE_SOURCES = ("build", "owner", "feedback", "generated", "collaborator", "token")
+CASE_SOURCES = ("build", "owner", "feedback", "generated", "collaborator", "token", "editor")
 # Learn cases teach the improver; Hidden and Core cases only judge its work (Level 8).
 CASE_POOLS = ("learn", "hidden", "core")
 RUN_STATUSES = ("running", "done", "failed")
-ACTORS = ("owner", "agent", "collaborator", "token")
+ACTORS = ("owner", "agent", "collaborator", "token", "editor")
 # The saved-test check of an owner's rebuild (a warning, never a block).
 CHECK_STATUSES = ("none", "pending", "running", "done", "failed")
 
@@ -89,6 +89,11 @@ class AgentChange(Base):
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
     summary: Mapped[str] = mapped_column(Text)
     actor: Mapped[str] = mapped_column(String, default="owner", server_default="owner")
+    # The person behind an "editor" or "collaborator" line (shown by their email); None for
+    # the owner, a personal token and the agent itself.
+    actor_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
     reason: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

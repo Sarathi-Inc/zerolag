@@ -269,9 +269,11 @@ async def sort_item(app: Any, item_id: str) -> bool:
         plan = await saved.plan_data(db, project.id)
         try:
             content = store.content_of(item, settings)
-            if item.source == "user":
-                # Someone using a shared AI employee: labelled from their comment alone. Their
-                # run is theirs, so there is nothing to replay and no case is drafted.
+            private = store.private_run(item)
+            if private:
+                # Someone's own run (someone using a shared AI employee, or a co-editor's own
+                # AI employee run): labelled from their comment alone. Their run is theirs, so
+                # there is nothing to replay and no case is drafted.
                 content = {"correction": content.get("correction")}
             recent = [
                 (r.id, _summary(store.content_of(r, settings)))
@@ -281,7 +283,7 @@ async def sort_item(app: Any, item_id: str) -> bool:
             return False  # the key is gone: nothing can be read, so nothing is sorted
         message = _prompt(plan, content, item.rating, recent)
         snap = _snapshot(item)  # what the model is about to judge
-        owner_id, project_id, source = item.owner_id, project.id, item.source
+        owner_id, project_id = item.owner_id, project.id
     capped: str | None = None
     verdict: dict[str, Any] | None = None
     try:
@@ -293,7 +295,7 @@ async def sort_item(app: Any, item_id: str) -> bool:
     if capped is None:
         try:
             verdict = _parse(text, {i for i, _ in recent}, plan, content)
-            if source == "user":
+            if private:
                 verdict["draft"] = None
         except Unsorted:
             # Never silent: a reply that can't be read leaves the item unlabelled until the
@@ -348,7 +350,10 @@ async def _apply(
     elif verdict["label"] == "duplicate":
         item.status = "duplicate"
     elif verdict["label"] == "fix" and draft is not None:
-        if item.source in ("owner", "collaborator", "token") and item.origin in OWNER_ADDS:
+        if (
+            item.source in ("owner", "editor", "collaborator", "token")
+            and item.origin in OWNER_ADDS
+        ):
             await _add_for_owner(db, settings, project, item, draft)
         else:
             # Callers' items, and runs the owner (or a collaborator) rated from Activity
@@ -372,6 +377,7 @@ async def _add_for_owner(
                 draft,
                 ADDED_SUMMARY,
                 actor=item.source,  # the owner, the collaborator or the token that rated it
+                actor_id=item.rater_id,  # a co-editor's item: the one who rated it
             )
     except saved.CaseRefused as e:
         item.status_note = str(e)

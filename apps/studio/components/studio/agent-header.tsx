@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { removeCollaborator, setAgentStatus, type Agent, type ProjectAccess, type ProjectAgent } from "@/lib/data";
+import { leaveProject, setAgentStatus, type Agent, type ProjectAccess, type ProjectAgent } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -74,7 +74,8 @@ export function AgentTitle({ name, chip, description }: { name: string; chip: Re
   );
 }
 
-/** Sharing in an agent's header: Share for its owner; who shared it, and Leave, for a collaborator. */
+/** Sharing in an agent's header: Share for its owner; who shared it, and Leave, for a collaborator
+ *  or co-editor. */
 export function SharingActions({
   access,
   onShare,
@@ -84,7 +85,7 @@ export function SharingActions({
   onShare: () => void;
   onLeave: () => void;
 }) {
-  if (access?.role === "collaborator") {
+  if (access && access.role !== "owner") {
     return (
       <>
         <span className="max-w-[260px] truncate text-[13px] text-muted">{`Shared by ${access.ownerEmail}`}</span>
@@ -102,13 +103,13 @@ export function SharingActions({
 }
 
 /** Leaving an agent shared with you: the confirm state and the call, then back to the agents list. */
-export function useLeave(projectId: string, name: string) {
+export function useLeave(projectId: string, name: string, role: ProjectAccess["role"] = "collaborator") {
   const router = useRouter();
   const me = useSession();
   const [leaving, setLeaving] = useState(false);
   async function leave() {
     try {
-      await removeCollaborator(projectId, me.id);
+      await leaveProject(projectId, role, me.id);
     } catch (e) {
       toast(errorMessage(e, "Zerolag couldn't take you off this agent — try again."));
       return;
@@ -121,7 +122,7 @@ export function useLeave(projectId: string, name: string) {
 
 /** Who shared the agent, and Leave: shown to a collaborator only (the owner sees nothing). */
 export function ConversationSharing({ access, onLeave }: { access: ProjectAccess | undefined; onLeave: () => void }) {
-  if (access?.role !== "collaborator") return null;
+  if (!access || access.role === "owner") return null;
   return <SharingActions access={access} onShare={() => {}} onLeave={onLeave} />;
 }
 
@@ -135,8 +136,8 @@ export function ConversationLeave({
   name: string;
   access: ProjectAccess | undefined;
 }) {
-  const { leaving, setLeaving, leave } = useLeave(projectId, name);
-  if (access?.role !== "collaborator") return null;
+  const { leaving, setLeaving, leave } = useLeave(projectId, name, access?.role);
+  if (!access || access.role === "owner") return null;
   return (
     <div className="flex shrink-0 items-center gap-2">
       <ConversationSharing access={access} onLeave={() => setLeaving(true)} />
@@ -166,7 +167,7 @@ export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: 
 
   async function leave() {
     try {
-      await removeCollaborator(project.draft.id, me.id);
+      await leaveProject(project.draft.id, access?.role ?? "collaborator", me.id);
     } catch (e) {
       toast(errorMessage(e, "Zerolag couldn't take you off this agent — try again."));
       return;
@@ -193,7 +194,7 @@ export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: 
           </Link>
         </Button>
       </div>
-      {access?.role === "collaborator" ? (
+      {access && access.role !== "owner" ? (
         <ConfirmDialog
           open={leaving}
           onOpenChange={setLeaving}

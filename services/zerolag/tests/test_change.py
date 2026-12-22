@@ -384,7 +384,7 @@ async def test_the_draft_payload_says_if_it_has_a_ready_build(app):
         assert (await _draft(s, p, app.state.settings))["hasReadyBuild"] is True
 
 
-async def test_a_collaborator_sees_no_owner_spending_refusal_in_a_failed_change(app):
+async def test_a_collaborator_sees_no_owner_spending_refusal_in_a_failed_change(app, kdb):
     from zerolag.builder.routes import _draft
     from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE
 

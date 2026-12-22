@@ -299,6 +299,8 @@ export function triggerText(trigger: string | undefined, collaborator = false): 
       return "Started by itself: it was doing worse on real runs";
     case "tidy":
       return "Started by itself: a rule nobody needed for 90 days";
+    case "editor":
+      return "Started by a co-editor";
     case "collaborator":
       return "Started by a collaborator";
     case "token":
@@ -325,8 +327,10 @@ export interface ImprovePanelViewProps {
   employee?: boolean;
   /** the agent, for its builder chat ("Open the builder" on a builder request) */
   projectId?: string;
-  /** the reader is a collaborator: only the owner approves */
+  /** the reader isn't the owner (a co-editor or an outside collaborator) */
   collaborator?: boolean;
+  /** the reader is a co-editor: they approve, like the owner (an outside collaborator can't) */
+  editor?: boolean;
 }
 
 /** What started an improvement the agent started by itself, or a collaborator (nothing for the
@@ -339,6 +343,8 @@ function ByItself({ imp, collaborator = false }: { imp: Improvement; collaborato
 
 function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
   const warnings = imp.canApprove ? warningsOf(imp.scorecard) : [];
+  // only an outside collaborator can't approve: the owner and co-editors put it live
+  const outside = !!p.collaborator && !p.editor;
   return (
     <div aria-label="Proposal" role="region" className="flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -381,7 +387,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        {p.collaborator ? null : warnings.length > 0 ? (
+        {outside ? null : warnings.length > 0 ? (
           <Button disabled={p.busy} onClick={() => p.onApprove(true)}>
             Approve anyway
           </Button>
@@ -397,7 +403,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         ) : null}
         <DiscardBox disabled={p.busy} onDiscard={p.onDiscard} />
       </div>
-      {p.collaborator ? (
+      {outside ? (
         <p className="text-[13px] text-muted">{OWNER_APPROVES}</p>
       ) : !imp.canApprove && imp.approveBlocked ? (
         <p className="text-[13px] text-danger">{imp.approveBlocked}</p>
@@ -493,6 +499,7 @@ export function ImprovePanel({
   onChanges,
   employee = false,
   collaborator = false,
+  editor = false,
 }: {
   projectId: string;
   /** the agent's current version from the Changes list; undefined while it loads */
@@ -500,8 +507,10 @@ export function ImprovePanel({
   onChanges: (c: Changes) => void;
   /** an AI employee: approve never deploys, and the copy names it */
   employee?: boolean;
-  /** the reader is a collaborator: no Approve */
+  /** the reader isn't the owner */
   collaborator?: boolean;
+  /** the reader is a co-editor: Approve stays */
+  editor?: boolean;
 }) {
   const [latest, setLatest] = useState<LatestImprovement | null>(null);
   const [edit, setEdit] = useState<{ key: string; text: string } | null>(null);
@@ -566,6 +575,7 @@ export function ImprovePanel({
     <ImprovePanelView
       employee={employee}
       collaborator={collaborator}
+      editor={editor}
       projectId={projectId}
       latest={latest}
       sentence={sentence}

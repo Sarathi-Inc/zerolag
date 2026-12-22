@@ -17,6 +17,7 @@ from zerolag.outside import tokens
 from zerolag.outside.keys import OutsideRefused
 from zerolag.public_api import views
 from zerolag.public_api.core import Ctx, agent, call
+from zerolag.sharing.access import not_owner
 from zerolag.versions import cases as saved
 from zerolag.versions import routes as version_routes
 from zerolag.versions import runs
@@ -38,7 +39,12 @@ def _kind(template: Any) -> str:
 async def _agent_rows(ctx: Ctx, projects: list[Any]) -> list[dict[str, Any]]:
     """The agents' common fields, from the Agents list's rows (Studio's names mapped)."""
     db = ctx.db
-    rows = await builder_routes._rows(db, ctx.owner, projects)
+    by_id: dict[str, dict[str, Any]] = {}
+    for owner_id in dict.fromkeys(p.owner_id for p in projects):  # each owner's own numbers
+        theirs = [p for p in projects if p.owner_id == owner_id]
+        for row in await builder_routes._rows(db, ctx.owner, theirs, owner_id):
+            by_id[row["id"]] = row
+    rows = [by_id[p.id] for p in projects]
     ids = [p.id for p in projects]
     employees = set(
         await db.scalars(select(Employee.project_id).where(Employee.project_id.in_(ids)))
@@ -63,7 +69,7 @@ async def _agent_rows(ctx: Ctx, projects: list[Any]) -> list[dict[str, Any]]:
 
 @call("GET", "/v1/agents", "list_agents", "read")
 async def list_agents(ctx: Ctx) -> dict[str, Any]:
-    """The agents and AI employees this token reaches."""
+    """The agents and AI employees this token reaches: yours and those shared with you."""
     return await list_agents_view(ctx)
 
 
@@ -79,9 +85,11 @@ async def get_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def get_agent_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "use")
     (row,) = await _agent_rows(ctx, [access.project])
-    draft = await builder_routes._draft(ctx.db, access.project, ctx.request.app.state.settings)
+    settings = ctx.request.app.state.settings
+    # on a shared agent the owner's spending refusals read as the plain sentence
+    draft = await builder_routes._draft(ctx.db, access.project, settings, not_owner(access))
     build = draft["build"]
     # the team can name the owner's other agents: only those in the token's reach show
     reach = {p.id for p in await tokens.reachable_projects(ctx.db, ctx.token)}
@@ -104,9 +112,11 @@ async def get_plan(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def get_plan_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     versions = await builder_routes.list_versions(access)
-    draft = await builder_routes._draft(ctx.db, access.project, ctx.request.app.state.settings)
+    settings = ctx.request.app.state.settings
+    # on a shared agent the owner's spending refusals read as the plain sentence
+    draft = await builder_routes._draft(ctx.db, access.project, settings, not_owner(access))
     if not versions or draft["prd"] is None:
         raise OutsideRefused(404, NO_PLAN)
     return {
@@ -135,7 +145,7 @@ async def list_versions(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def list_versions_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     changes = await version_routes._changes(
         access.scope, access.project, ctx.request.app.state.settings
     )
@@ -170,7 +180,7 @@ async def list_tests(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def list_tests_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     listed = await version_routes.list_cases(access, ctx.request)
     cases = [
         {
@@ -215,7 +225,7 @@ async def list_feedback(ctx: Ctx, project_id: str) -> dict[str, Any]:
 async def list_feedback_view(
     ctx: Ctx, project_id: str, cursor: str | None = None
 ) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     if cursor is not None and len(cursor) > MAX_CURSOR:
         raise OutsideRefused(422, BAD_CURSOR)
     page = await feedback_routes.list_feedback(
@@ -243,7 +253,7 @@ async def get_improvement(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def get_improvement_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     latest = (await improve_routes.latest_improvement(access, ctx.request))["improvement"]
     if latest is None:
         return {"improvement": None}
@@ -264,7 +274,7 @@ async def get_autonomy(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def get_autonomy_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     project, plan = await autonomy_routes._project(access)
     view = await autonomy_routes._view(ctx.request, access.scope, project, plan)
     watch = view["watch"]

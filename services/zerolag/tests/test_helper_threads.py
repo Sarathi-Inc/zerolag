@@ -107,9 +107,9 @@ async def _client(app, email: str | None = None) -> tuple[httpx.AsyncClient, str
 
 
 async def _join(app, owner: httpx.AsyncClient, pid: str) -> tuple[httpx.AsyncClient, str]:
-    r = await owner.post(f"/api/projects/{pid}/invite-links", json={})
-    assert r.status_code == 201, r.text
-    token = r.json()["url"].rsplit("/", 1)[1]
+    from test_sharing_routes import old_link
+
+    _link_id, token = await old_link(app, pid)
     helper, hid = await _client(app)
     seen = (await helper.post("/api/invites/preview", json={"token": token})).json()
     assert seen["state"] == "ok", seen
@@ -172,7 +172,7 @@ def _ctx(app, thread: AssistantThread, job_id: str = "asj_none") -> jobs.JobCont
 # --- sharing an AI employee ------------------------------------------------------------------
 
 
-async def test_an_employee_can_be_shared(mapp):
+async def test_an_employee_can_be_shared(mapp, kdb):
     s = await _shared(mapp)
     r = await s["helper"].get(f"/api/projects/{s['pid']}")
     assert r.status_code == 200, r.text

@@ -1,14 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Copy, Link2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   audienceOptions,
-  cancelInviteLink,
-  createInviteLink,
+  addCoeditor,
   currentAudience,
+  COEDITOR_LEFT,
+  COEDITOR_LINE,
+  COEDITOR_PLACEHOLDER,
+  COEDITORS_TITLE,
+  getCoeditors,
   getShares,
   getSharing,
   knowledgeLine,
@@ -18,10 +21,13 @@ import {
   parseAllowance,
   removeCollaborator,
   setHelperAllowance,
-  SHARE_NOTE,
+  NO_COEDITORS,
+  OUTSIDE_TITLE,
+  outsideNote,
+  removeCoeditor,
   shareDescription,
   type AudienceValue,
-  type Collaborator,
+  type Coeditors,
   type Shares,
   type Sharing,
 } from "@/lib/data";
@@ -33,24 +39,21 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Skeleton } from "@/components/ui/skeleton";
 
-/** "Expires 22 Dec 2026". */
-export function expiresText(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `Expires ${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`;
-}
-
 export interface SharePanelProps {
   /** null while it loads */
+  coeditors: Coeditors | null;
+  /** the helper allowance's numbers; null while they load */
   sharing: Sharing | null;
-  /** the link just made: its address is shown only now */
-  newUrl: string | null;
+  /** the add field's text */
+  email: string;
   busy: boolean;
   error: string | null;
-  onCreate: () => void;
-  onCopy: (url: string) => void;
-  onRemove: (c: Collaborator) => void;
-  onCancelLink: (linkId: string) => void;
+  employee?: boolean;
+  onEmail: (text: string) => void;
+  onAdd: () => void;
+  onRemoveCoeditor: (c: Coeditors["coeditors"][number]) => void;
+  /** removes a collaborator from outside the organisation */
+  onRemove: (c: Coeditors["outside"][number]) => void;
   /** the allowance field's text: blank means the default */
   allowance: string;
   allowanceError: string | null;
@@ -98,42 +101,49 @@ function AllowanceField(p: SharePanelProps) {
   );
 }
 
-/** The Share dialog's body: make a link, the people helping, and the links nobody used yet. */
+/** The Share dialog's body: co-editors from the organisation, then any collaborators from
+ *  outside it (with the helper allowance that still applies to them). */
 export function SharePanel(p: SharePanelProps) {
+  const outside = p.coeditors?.outside ?? [];
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-2">
-        <p className="text-[13px] text-muted">{SHARE_NOTE}</p>
-        {p.newUrl ? (
-          <div className="flex items-center gap-2">
-            <Input readOnly aria-label="Invite link" value={p.newUrl} onFocus={(e) => e.currentTarget.select()} className="font-mono text-[13px]" />
-            <Button variant="secondary" onClick={() => p.onCopy(p.newUrl as string)}>
-              <Copy aria-hidden="true" /> Copy
-            </Button>
-          </div>
-        ) : null}
-        <div>
-          <Button disabled={p.busy} onClick={p.onCreate}>
-            <Link2 aria-hidden="true" /> Create invite link
-          </Button>
-        </div>
-        {p.error ? <FieldError id="share-error">{p.error}</FieldError> : null}
-      </div>
-
-      <section aria-labelledby="collab-h" className="flex flex-col gap-2">
-        <h3 id="collab-h" className="text-[15px] font-semibold text-text">
-          Collaborators
+      <section aria-labelledby="coed-h" className="flex flex-col gap-2">
+        <h3 id="coed-h" className="text-[15px] font-semibold text-text">
+          {COEDITORS_TITLE}
         </h3>
-        {!p.sharing ? (
+        <p className="text-[13px] text-muted">{COEDITOR_LINE}</p>
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            p.onAdd();
+          }}
+        >
+          <Input
+            type="email"
+            aria-label={COEDITOR_PLACEHOLDER}
+            placeholder={COEDITOR_PLACEHOLDER}
+            value={p.email}
+            onChange={(e) => p.onEmail(e.target.value)}
+            aria-describedby={p.error ? "share-error" : undefined}
+            aria-invalid={p.error ? true : undefined}
+          />
+          <Button type="submit" disabled={p.busy || p.email.trim() === ""}>
+            Add
+          </Button>
+        </form>
+        {p.error ? <FieldError id="share-error">{p.error}</FieldError> : null}
+        {!p.coeditors ? (
           <Skeleton className="h-12 rounded-card" />
-        ) : p.sharing.collaborators.length === 0 ? (
-          <p className="text-[13px] text-muted">No collaborators yet.</p>
+        ) : p.coeditors.coeditors.length === 0 ? (
+          <p className="text-[13px] text-muted">{NO_COEDITORS}</p>
         ) : (
-          <ul aria-label="Collaborators" className="divide-y divide-border rounded-card border border-border">
-            {p.sharing.collaborators.map((c) => (
-              <li key={c.userId} className="flex items-center gap-3 px-3 py-2">
+          <ul aria-label={COEDITORS_TITLE} className="divide-y divide-border rounded-card border border-border">
+            {p.coeditors.coeditors.map((c) => (
+              <li key={c.share_id} className="flex items-center gap-3 px-3 py-2">
                 <span className="min-w-0 flex-1 truncate text-[14px] text-text">{c.email}</span>
-                <Button variant="tertiary" size="sm" disabled={p.busy} aria-label={`Remove ${c.email}`} onClick={() => p.onRemove(c)}>
+                {c.live ? null : <span className="text-[12.5px] text-muted">{COEDITOR_LEFT}</span>}
+                <Button variant="tertiary" size="sm" disabled={p.busy} aria-label={`Remove ${c.email}`} onClick={() => p.onRemoveCoeditor(c)}>
                   Remove
                 </Button>
               </li>
@@ -142,25 +152,26 @@ export function SharePanel(p: SharePanelProps) {
         )}
       </section>
 
-      <AllowanceField {...p} />
-
-      {p.sharing && p.sharing.links.length > 0 ? (
-        <section aria-labelledby="links-h" className="flex flex-col gap-2">
-          <h3 id="links-h" className="text-[15px] font-semibold text-text">
-            Open invite links
+      {outside.length > 0 ? (
+        <section aria-labelledby="outside-h" className="flex flex-col gap-2">
+          <h3 id="outside-h" className="text-[15px] font-semibold text-text">
+            {OUTSIDE_TITLE}
           </h3>
-          <ul aria-label="Open invite links" className="divide-y divide-border rounded-card border border-border">
-            {p.sharing.links.map((l) => (
-              <li key={l.id} className="flex items-center gap-3 px-3 py-2">
-                <span className="min-w-0 flex-1 truncate text-[14px] text-muted">{expiresText(l.expiresAt)}</span>
-                <Button variant="tertiary" size="sm" disabled={p.busy} onClick={() => p.onCancelLink(l.id)}>
-                  Cancel
+          <p className="text-[13px] text-muted">{outsideNote(!!p.employee)}</p>
+          <ul aria-label={OUTSIDE_TITLE} className="divide-y divide-border rounded-card border border-border">
+            {outside.map((c) => (
+              <li key={c.user_id} className="flex items-center gap-3 px-3 py-2">
+                <span className="min-w-0 flex-1 truncate text-[14px] text-text">{c.email}</span>
+                <Button variant="tertiary" size="sm" disabled={p.busy} aria-label={`Remove ${c.email}`} onClick={() => p.onRemove(c)}>
+                  Remove
                 </Button>
               </li>
             ))}
           </ul>
         </section>
       ) : null}
+
+      {outside.length > 0 ? <AllowanceField {...p} /> : null}
     </div>
   );
 }
@@ -263,8 +274,12 @@ function Audience({ projectId, open }: { projectId: string; open: boolean }) {
   );
 }
 
-/** Share one agent: the owner invites collaborators by link, and removes them. An AI employee
- *  can also be shared with the owner's organisation or one department, for use. */
+type Outside = Coeditors["outside"][number];
+type Coeditor = Coeditors["coeditors"][number];
+
+/** Share one agent: the owner adds colleagues as co-editors and removes them; collaborators from
+ *  outside the organisation stay until removed. An AI employee can also be shared with the
+ *  owner's organisation or one department, for use. */
 export function ShareDialog({
   projectId,
   title,
@@ -276,14 +291,15 @@ export function ShareDialog({
   title: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** an AI employee: collaborators test it in helper mode */
+  /** an AI employee: outside collaborators test it in helper mode */
   employee?: boolean;
 }) {
+  const [coeditors, setCoeditors] = useState<Coeditors | null>(null);
   const [sharing, setSharing] = useState<Sharing | null>(null);
-  const [newUrl, setNewUrl] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [removing, setRemoving] = useState<Collaborator | null>(null);
+  const [removing, setRemoving] = useState<{ email: string; remove: () => Promise<unknown> } | null>(null);
   const [allowance, setAllowance] = useState("");
   const [allowanceError, setAllowanceError] = useState<string | null>(null);
 
@@ -293,35 +309,55 @@ export function ShareDialog({
     setAllowance(s.helperAllowanceIsDefault ? "" : s.helperAllowanceUsd);
   }, []);
 
+  const loadError = "Zerolag couldn't load who this agent is shared with — try again.";
   const load = useCallback(
     () =>
-      getSharing(projectId).then(show, (e) => setError(errorMessage(e, "Zerolag couldn't load who this agent is shared with — try again."))),
+      Promise.all([getCoeditors(projectId), getSharing(projectId)]).then(
+        ([c, s]) => {
+          setCoeditors(c);
+          show(s);
+        },
+        (e) => setError(errorMessage(e, loadError)),
+      ),
     [projectId, show],
   );
 
   useEffect(() => {
     if (!open) return;
     let live = true;
-    getSharing(projectId).then(
-      (s) => live && show(s),
-      (e) => live && setError(errorMessage(e, "Zerolag couldn't load who this agent is shared with — try again.")),
+    Promise.all([getCoeditors(projectId), getSharing(projectId)]).then(
+      ([c, s]) => {
+        if (!live) return;
+        setCoeditors(c);
+        show(s);
+      },
+      (e) => live && setError(errorMessage(e, loadError)),
     );
     return () => {
       live = false;
     };
   }, [open, projectId, show]);
 
-  async function run(call: () => Promise<unknown>, fallback: string) {
+  async function run(call: () => Promise<unknown>, fallback: string): Promise<boolean> {
     setBusy(true);
     setError(null);
+    let ok = true;
     try {
       await call();
     } catch (e) {
+      ok = false;
       setError(errorMessage(e, fallback));
     } finally {
       setBusy(false);
     }
     await load();
+    return ok;
+  }
+
+  async function add() {
+    const who = email.trim();
+    if (!who) return;
+    if (await run(() => addCoeditor(projectId, who), "Zerolag couldn't add them — try again.")) setEmail("");
   }
 
   async function saveAllowance() {
@@ -339,22 +375,12 @@ export function ShareDialog({
     }
   }
 
-  async function copy(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      toast("Link copied");
-    } catch {
-      toast("Couldn't copy the link. Select it and copy it yourself.");
-    }
-  }
-
   return (
     <>
       <Dialog
         open={open}
         onOpenChange={(o) => {
           if (!o) {
-            setNewUrl(null);
             setError(null);
             setAllowanceError(null);
           }
@@ -368,16 +394,19 @@ export function ShareDialog({
           </DialogHeader>
           {employee ? <Audience projectId={projectId} open={open} /> : null}
           <SharePanel
+            coeditors={coeditors}
             sharing={sharing}
-            newUrl={newUrl}
+            email={email}
             busy={busy}
             error={error}
-            onCreate={() =>
-              void run(async () => setNewUrl((await createInviteLink(projectId)).url), "Zerolag couldn't create the link — try again.")
-            }
-            onCopy={(url) => void copy(url)}
-            onRemove={setRemoving}
-            onCancelLink={(id) => void run(() => cancelInviteLink(projectId, id), "Zerolag couldn't cancel the link — try again.")}
+            employee={employee}
+            onEmail={(t) => {
+              setEmail(t);
+              setError(null);
+            }}
+            onAdd={() => void add()}
+            onRemoveCoeditor={(c: Coeditor) => setRemoving({ email: c.email, remove: () => removeCoeditor(projectId, c.share_id) })}
+            onRemove={(c: Outside) => setRemoving({ email: c.email, remove: () => removeCollaborator(projectId, c.user_id) })}
             allowance={allowance}
             allowanceError={allowanceError}
             onAllowance={(t) => {
@@ -392,13 +421,13 @@ export function ShareDialog({
         open={removing !== null}
         onOpenChange={(o) => !o && setRemoving(null)}
         title={removing ? `Remove ${removing.email}?` : ""}
-        description="They lose access to this agent. You can invite them again later."
+        description="They lose access to this agent. You can add them again later."
         confirmLabel="Remove"
         destructive
         onConfirm={async () => {
           if (!removing) return;
           const who = removing;
-          await run(() => removeCollaborator(projectId, who.userId), "Zerolag couldn't remove them — try again.");
+          await run(who.remove, "Zerolag couldn't remove them — try again.");
         }}
       />
     </>

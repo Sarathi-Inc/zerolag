@@ -218,7 +218,9 @@ async def test_a_build_failed_agent_with_a_waiting_change_can_approve_it(app, up
     await c.aclose()
 
 
-async def test_a_collaborator_approves_a_change_but_only_the_owner_deploys_it(app, upstream_mock):
+async def test_a_collaborator_approves_a_change_but_only_the_owner_deploys_it(
+    app, kdb, upstream_mock
+):
     from test_sharing_routes import _join
 
     from zerolag.versions.models import AgentChange

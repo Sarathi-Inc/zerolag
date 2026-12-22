@@ -30,7 +30,7 @@ from zerolag.generate.runner import (
     run_cases,
 )
 from zerolag.improve.gate import READY_CORE, READY_HIDDEN
-from zerolag.proxy.limits import is_limit_refusal
+from zerolag.proxy.limits import for_coeditor, is_limit_refusal
 from zerolag.proxy.tokens import issue_token
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
@@ -217,16 +217,18 @@ async def write_pool_cases(
     n: int,
     avoid: list[dict[str, Any]],
     ask: str | None = None,
+    *,
+    payer_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `n` valid cases for `pool` ("core" or "hidden"), each with a judge check; invalid
-    ones are dropped. `ask` replaces the pool's own ask (`_prompt`). Raises `PoolsFailed` when
-    the model can't be reached and `CapReached` when the daily cap refuses the call."""
+    ones are dropped. `ask` replaces the pool's own ask (`_prompt`). `payer_id`: the co-editor
+    whose work it follows (their token; None: the owner's). Raises `PoolsFailed` when the model
+    can't be reached and `CapReached` when the daily cap refuses the call."""
     model = app.state.settings.builder_model
+    payer = payer_id or owner_id
     team = await _team(app, project_id, owner_id, plan)
     async with app.state.sessionmaker() as s:
-        plaintext, token = await issue_token(
-            s, owner_id, "improver", TOKEN_NAME, agent_id=project_id
-        )
+        plaintext, token = await issue_token(s, payer, "improver", TOKEN_NAME, agent_id=project_id)
         await s.commit()
         token_id = token.id
     try:
@@ -246,7 +248,7 @@ async def write_pool_cases(
     except jobs.ModelError as e:
         if is_limit_refusal(e.sentence):
             raise CapReached(e.sentence) from None
-        if (message := await _cap_message(app, owner_id)) is not None:
+        if (message := await _cap_message(app, payer)) is not None:
             raise CapReached(message) from None
         raise PoolsFailed(WRITER_UNREACHED) from None
     finally:
@@ -262,7 +264,13 @@ async def write_pool_cases(
 
 
 async def _run_on(
-    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]], *, broken: bool
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    cases: list[dict[str, Any]],
+    *,
+    broken: bool,
+    payer_id: str | None = None,
 ) -> dict[int, tuple[bool, bool]]:
     """Run the cases on the agent's current version (`broken`: with its instructions replaced
     by `BROKEN_PROMPT` and, for an AI employee, no learned rules). Per case index: (passed,
@@ -300,29 +308,35 @@ async def _run_on(
             app, owner_id, project_id, employee_plan, rules, cases, lifetime
         )
         return {r.index: (r.passed, False) for r in replayed}
+    payer = payer_id or owner_id  # a co-editor's rebuild: their runs and judge
     results = await run_cases(
         app,
-        owner_id,
+        payer,
         {**files, "prompt.md": BROKEN_PROMPT} if broken else files,
         [Case.model_validate(c) for c in cases],
         lambda _result: None,
         project_id=project_id,
         tools=tools,
-        judge=partial(judge_check, app, owner_id, project_id=project_id),
+        judge=partial(judge_check, app, payer, project_id=project_id),
         token_lifetime=lifetime,
     )
     return {r.index: (r.passed, r.needs_documents) for r in results}
 
 
 async def teeth(
-    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    cases: list[dict[str, Any]],
+    *,
+    payer_id: str | None = None,
 ) -> list[bool]:
     """For each case, whether it fails on a broken variant of the agent (it has teeth): a built
     agent's current version with `prompt.md` replaced by `BROKEN_PROMPT`, or an AI employee's
     plan with that as its instructions and no learned rules."""
     if not cases:
         return []
-    verdicts = await _run_on(app, project_id, owner_id, cases, broken=True)
+    verdicts = await _run_on(app, project_id, owner_id, cases, broken=True, payer_id=payer_id)
     # a document check skipped (no documents yet) proves nothing
     return [
         (i in verdicts and not verdicts[i][0] and not verdicts[i][1]) for i in range(len(cases))
@@ -330,14 +344,19 @@ async def teeth(
 
 
 async def holds(
-    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    cases: list[dict[str, Any]],
+    *,
+    payer_id: str | None = None,
 ) -> list[bool]:
     """For each case, whether it passes on the agent's current version as it is (a built
     agent's files, or an AI employee's plan with its learned rules). A case the real agent
     fails describes something it doesn't do, so it can't be kept."""
     if not cases:
         return []
-    verdicts = await _run_on(app, project_id, owner_id, cases, broken=False)
+    verdicts = await _run_on(app, project_id, owner_id, cases, broken=False, payer_id=payer_id)
     return [(i in verdicts and verdicts[i][0] and not verdicts[i][1]) for i in range(len(cases))]
 
 
@@ -350,15 +369,20 @@ async def proven(
 
 
 async def _prove(
-    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    cases: list[dict[str, Any]],
+    payer_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """(`proven`'s cases, how many with teeth failed on the real agent)."""
     if not cases:
         return [], 0
-    bite = [c for c, ok in zip(cases, await teeth(app, project_id, owner_id, cases)) if ok]
+    paid = _payer_kw(payer_id)
+    bite = [c for c, ok in zip(cases, await teeth(app, project_id, owner_id, cases, **paid)) if ok]
     if not bite:
         return [], 0
-    kept = [c for c, ok in zip(bite, await holds(app, project_id, owner_id, bite)) if ok]
+    kept = [c for c, ok in zip(bite, await holds(app, project_id, owner_id, bite, **paid)) if ok]
     return kept, len(bite) - len(kept)
 
 
@@ -392,6 +416,11 @@ async def stop_all() -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _payer_kw(payer_id: str | None) -> dict[str, str]:
+    """`payer_id` as a keyword only when set: a co-editor's rebuild (the owner's passes none)."""
+    return {} if payer_id is None else {"payer_id": payer_id}
+
+
 def _spawn(coro: Any) -> None:
     task = asyncio.create_task(coro)
     _tasks.add(task)  # a strong reference while it runs
@@ -421,7 +450,9 @@ async def set_status(
         await s.commit()
 
 
-async def generate_pools(app: Any, project_id: str, owner_id: str) -> None:
+async def generate_pools(
+    app: Any, project_id: str, owner_id: str, payer_id: str | None = None
+) -> None:
     """Write the agent's missing Core and Hidden tests, keeping those with teeth that pass on
     the real agent. Holds the run slot. When another run holds it: a generation of this agent's tests (status `generating`)
     is left alone; a saved run or an improvement sets the status back to `none`, so the next
@@ -431,7 +462,7 @@ async def generate_pools(app: Any, project_id: str, owner_id: str) -> None:
         return
     try:
         await _quiet_status(app, project_id, owner_id, "generating")
-        await _generate_held(app, project_id, owner_id)
+        await _generate_held(app, project_id, owner_id, payer_id)
     finally:
         runs.release(project_id)
 
@@ -446,27 +477,34 @@ def start(app: Any, project_id: str, owner_id: str) -> None:
     task.add_done_callback(lambda _t: runs.release(project_id))
 
 
-def after_plan_version(app: Any, project_id: str, owner_id: str) -> None:
+def after_plan_version(
+    app: Any, project_id: str, owner_id: str, payer_id: str | None = None
+) -> None:
     """A new plan version was committed: write the agent's pools in the background when it has
-    no Core tests and its owner hasn't turned self-improvement off. Never raises."""
+    no Core tests and its owner hasn't turned self-improvement off (`payer_id`: the co-editor
+    whose build made it, who pays for the writing). Never raises."""
     if not app.state.settings.pools_on_plan:
         return
-    _spawn(_maybe_generate(app, project_id, owner_id))
+    _spawn(_maybe_generate(app, project_id, owner_id, payer_id))
 
 
-async def generate_if_due(app: Any, project_id: str, owner_id: str) -> None:
+async def generate_if_due(
+    app: Any, project_id: str, owner_id: str, payer_id: str | None = None
+) -> None:
     """What `after_plan_version` does, awaited by the caller (a rebuild check runs after it,
     on the same run slot). It runs as one of this module's tasks, so `stop_all` stops it at
     shutdown like any other generation; the caller then sees the cancel. Never raises
     otherwise."""
     if app.state.settings.pools_on_plan:
-        task = asyncio.create_task(_maybe_generate(app, project_id, owner_id))
+        task = asyncio.create_task(_maybe_generate(app, project_id, owner_id, payer_id))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
         await task
 
 
-async def _maybe_generate(app: Any, project_id: str, owner_id: str) -> None:
+async def _maybe_generate(
+    app: Any, project_id: str, owner_id: str, payer_id: str | None = None
+) -> None:
     from zerolag.autonomy.models import AgentAutonomy
 
     try:
@@ -482,7 +520,7 @@ async def _maybe_generate(app: Any, project_id: str, owner_id: str) -> None:
     except Exception:
         log.exception("could not check whether project %s needs tests written", project_id)
         return
-    await generate_pools(app, project_id, owner_id)
+    await generate_pools(app, project_id, owner_id, **_payer_kw(payer_id))
 
 
 # ---- a Can ask change: one hand-off case for the lead
@@ -572,12 +610,14 @@ async def _quiet_status(
         log.exception("could not record the test-writing status of project %s", project_id)
 
 
-async def _generate_held(app: Any, project_id: str, owner_id: str) -> None:
+async def _generate_held(
+    app: Any, project_id: str, owner_id: str, payer_id: str | None = None
+) -> None:
     _generating.add(project_id)
     try:
         status, error = "ready", None
         try:
-            have = await _generate(app, project_id, owner_id)
+            have = await _generate(app, project_id, owner_id, **_payer_kw(payer_id))
             if have["core"] + have["hidden"] == 0:
                 status, error = "failed", NONE_KEPT
             elif have["core"] < READY_CORE or have["hidden"] < READY_HIDDEN:
@@ -601,12 +641,16 @@ async def _generate_held(app: Any, project_id: str, owner_id: str) -> None:
         except Exception:
             log.exception("writing tests for project %s failed", project_id)
             status, error = "failed", GEN_FAILED
+        if payer_id is not None:  # the co-editor's own limit: no amount for the owner to read
+            error = for_coeditor(error)
         await _quiet_status(app, project_id, owner_id, status, error)
     finally:
         _generating.discard(project_id)
 
 
-async def _generate(app: Any, project_id: str, owner_id: str) -> dict[str, int]:
+async def _generate(
+    app: Any, project_id: str, owner_id: str, payer_id: str | None = None
+) -> dict[str, int]:
     """Write and store the missing pool cases (existing ones are kept); how many core and
     hidden cases the agent has after, and (`failed_real`) how many written cases with teeth
     failed on the real agent and were dropped. One Changes line notes what was stored."""
@@ -626,15 +670,16 @@ async def _generate(app: Any, project_id: str, owner_id: str) -> dict[str, int]:
         n = wanted[pool] - have[pool]
         if n <= 0 or total >= saved.MAX_SAVED_CASES:  # nothing missing, or no room left
             continue
-        written = await write_pool_cases(app, project_id, owner_id, plan, pool, n, existing)
-        kept, dropped = await _prove(app, project_id, owner_id, written)
+        paid = _payer_kw(payer_id)
+        written = await write_pool_cases(app, project_id, owner_id, plan, pool, n, existing, **paid)
+        kept, dropped = await _prove(app, project_id, owner_id, written, payer_id)
         failed_real += dropped
         # the toothless, failing-on-the-real-agent and dropped ones, written once more
         if (missing := n - len(kept)) > 0:
             again = await write_pool_cases(
-                app, project_id, owner_id, plan, pool, missing, existing + written
+                app, project_id, owner_id, plan, pool, missing, existing + written, **paid
             )
-            more, dropped = await _prove(app, project_id, owner_id, again)
+            more, dropped = await _prove(app, project_id, owner_id, again, payer_id)
             kept += more
             failed_real += dropped
         stored = await _store(app, project_id, owner_id, pool, kept[:n])

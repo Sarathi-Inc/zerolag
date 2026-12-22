@@ -16,7 +16,14 @@ from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
 from zerolag.builder import turns
 from zerolag.builder.change import change_view, has_ready_build, is_built_agent, waiting_change
-from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
+from zerolag.builder.loop import (
+    BusyError,
+    TurnError,
+    hide_names_in,
+    names_pattern,
+    run_turn,
+    turn_running,
+)
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.roster import helper_runs, own_runs, roster, week_start
@@ -25,6 +32,8 @@ from zerolag.builder.tools import (
     OWNER_MAKES_EMPLOYEES,
     collaborator_refusal,
     latest_version,
+    owner_named_agents,
+    unshared_names,
 )
 from zerolag.employees.identity import activate
 from zerolag.employees.models import Employee
@@ -42,11 +51,19 @@ from zerolag.http import require_json
 from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.orgs.access import visible_ids
-from zerolag.proxy.limits import for_collaborator, is_limit_refusal
+from zerolag.proxy.limits import for_collaborator, is_limit_refusal, json_for_collaborator
 from zerolag.proxy.tokens import token_kw
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
+from zerolag.sharing.access import (
+    Agent,
+    AgentAccess,
+    actor_id_of,
+    actor_of,
+    actor_user_id_of,
+    not_owner,
+    payer_id_of,
+)
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.teams.build import (
     PART_OF_TEAM,
@@ -132,17 +149,29 @@ def _hide_owner_limit(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+async def _messages_for(db: AsyncSession, project: Project) -> list[dict[str, Any]]:
+    """The builder chat as a co-editor or collaborator reads it: never the owner's spending
+    refusals, nor the names of the owner's other knowledge bases and apps (`unshared_names`,
+    as their builder turns hide them from the model)."""
+    pattern = names_pattern(await unshared_names(db, project))
+    return [hide_names_in(m, pattern) for m in _hide_owner_limit(project.messages)]
+
+
 async def _draft(
     db: AsyncSession, project: Project, settings: Any, collaborator: bool = False
 ) -> dict[str, Any]:
-    """The project in the Studio's `Draft` shape; `collaborator`: as one of the agent's
-    collaborators sees it (the owner's spending refusals hidden)."""
+    """The project in the Studio's `Draft` shape; `collaborator`: as a co-editor or one of the
+    agent's collaborators sees it (the owner's spending refusals hidden, and the owner's
+    knowledge bases and apps the plan doesn't use read "[not shared]" in the chat)."""
     latest = await latest_version(db, project.id)
     await db.refresh(project)  # onupdate columns are expired by a flush
     build = await build_summary(db, project.id)
     change = await change_view(db, project, settings)
     if collaborator and build is not None:
         build["error"] = for_collaborator(build["error"])
+        # each case's and check's text too (an owner's case refused for the owner's spending)
+        build["cases"] = json_for_collaborator(build["cases"])
+        build["checks"] = json_for_collaborator(build["checks"])
     if collaborator and change is not None:
         change["error"] = for_collaborator(change["error"])
     return {
@@ -150,7 +179,7 @@ async def _draft(
         "prompt": project.prompt,
         "title": project.title,
         "status": project.status,
-        "messages": _hide_owner_limit(project.messages) if collaborator else project.messages,
+        "messages": await _messages_for(db, project) if collaborator else project.messages,
         "prd": latest.data if latest else None,
         "knowledgeMissing": await _knowledge_missing(
             db, project.owner_id, latest.data if latest else None
@@ -188,9 +217,11 @@ async def _turn(
     text: str,
     author_email: str | None = None,
     actor_user_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
-    """`author_email`: a collaborator's turn (their email is kept on their message);
-    `actor_user_id`: that collaborator (their turn counts toward the helper allowance).
+    """`author_email`: a collaborator's or co-editor's turn (their email is kept on their
+    message); `actor_user_id`: that collaborator (their turn counts toward the helper
+    allowance); `payer_id`: that co-editor (their turn is spent on their own account).
     Refused while a personal token's turn of the project is queued or running."""
     if await turns.token_turn_open(scope.db, project.id):
         raise HTTPException(status_code=409, detail=turns.BUSY)
@@ -204,6 +235,7 @@ async def _turn(
             collaborator=author_email is not None,
             author_email=author_email,
             actor_user_id=actor_user_id,
+            payer_id=payer_id,
         )
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -233,10 +265,11 @@ async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]
 @router.get("/shared")
 async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
-    each with its owner's email, `isEmployee` and `access`: "collaborator" (an invite link)
-    or "use" (shared with their organisation or a department, `orgs.access`); a collaborator
-    row wins. A collaborator's row has `needs_you` always false and `runs_week` counting only
-    their own tests' runs; a "use" row holds only `id`, `title`, `status`, `ownerEmail`,
+    each with its owner's email, `isEmployee` and `access`: "edit" (a co-editor),
+    "collaborator" (an invite link) or "use" (shared with their organisation or a department,
+    `orgs.access`); an edit share wins, then a collaborator row. A co-editor's or a
+    collaborator's row has `needs_you` always false and `runs_week` counting only their own
+    runs (a collaborator's tests); a "use" row holds only `id`, `title`, `status`, `ownerEmail`,
     `isEmployee`, `access` and the person's own finished jobs this week (`runs_week`). An
     agent whose owner is disabled is left out (`sharing.access`)."""
     db = scope.db
@@ -247,13 +280,16 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
             )
         ).all()
     )
-    used = set(await visible_ids(db, user, "agent")) - collaborating
+    levels = await visible_ids(db, user, "agent")
+    editing = {i for i, level in levels.items() if level == "edit"}
+    collaborating -= editing
+    used = set(levels) - collaborating - editing
     found = (
         await db.execute(
             select(Project, User.email)
             .join(User, User.id == Project.owner_id)
             .where(
-                Project.id.in_(collaborating | used),
+                Project.id.in_(collaborating | used | editing),
                 Project.owner_id != user.id,
                 Project.kind == "agent",
                 User.disabled_at.is_(None),
@@ -279,11 +315,21 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     # person using it only their own jobs.
     since = week_start(user.timezone, datetime.now(UTC))
     helped = await helper_runs(db, user.id, [i for i in owners if i in collaborating], since)
-    own = await own_runs(db, user.id, [i for i in owners if i in used], since)
+    own = await own_runs(db, user.id, [i for i in owners if i in used | editing], since)
     out: list[dict[str, Any]] = []
     for r in rows:
         shared = {"ownerEmail": owners[r["id"]], "isEmployee": r["id"] in employees}
-        if r["id"] in collaborating:
+        if r["id"] in editing:
+            out.append(
+                {
+                    **r,
+                    "needs_you": False,
+                    "runs_week": own.get(r["id"], 0),
+                    **shared,
+                    "access": "edit",
+                }
+            )
+        elif r["id"] in collaborating:
             out.append(
                 {
                     **r,
@@ -346,9 +392,7 @@ async def agent_view(
     access: AgentAccess, settings: Any, project: Project | None = None
 ) -> dict[str, Any]:
     """The draft as the signed-in person sees it, with what they may do on it (`access`)."""
-    out = await _draft(
-        access.scope.db, project or access.project, settings, access.role == "collaborator"
-    )
+    out = await _draft(access.scope.db, project or access.project, settings, not_owner(access))
     out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
     return out
 
@@ -361,7 +405,10 @@ async def get_project(access: Agent, request: Request) -> dict[str, Any]:
 
 @router.get("/{project_id}/usage")
 async def project_usage(access: Agent, request: Request, days: Days = 30) -> dict[str, Any]:
-    # The owner's usage (a collaborator's turns are spent on the owner's account).
+    # The owner's usage (a collaborator's turns are spent on the owner's account). Never a
+    # co-editor's to read: it isn't there for them.
+    if access.role == "editor":
+        raise HTTPException(status_code=404, detail="Not found")
     out = await usage_summary(
         access.scope.db,
         access.owner,
@@ -425,14 +472,17 @@ async def send_message(
     _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
     project = access.project
-    helper = access.user if access.role == "collaborator" else None
+    # A co-editor's or a collaborator's turn: their email is kept on their message, and the
+    # builder never shows them the owner's other things (`collaborator` semantics).
+    author = access.user.email if not_owner(access) else None
     await _turn(
         request,
         access.scope,
         project,
         body.text,
-        helper.email if helper else None,
-        helper.id if helper else None,
+        author,
+        actor_user_id_of(access),
+        payer_id_of(access),
     )
     return await agent_view(access, request.app.state.settings, project)
 
@@ -493,6 +543,8 @@ async def approve_project(
                 latest.version,
                 actor=actor_of(access),
                 actor_user_id=actor_user_id_of(access),
+                actor_id=actor_id_of(access),
+                payer_id=payer_id_of(access),
                 keep_status=True,
                 **token_kw(access.personal_token_id),
             )
@@ -530,8 +582,15 @@ async def approve_project(
         # activates the lead, in the background.
         await _retitle(db, project)
         try:
+            editor = access.person if access.role == "editor" else None
             await approve_team(
-                request.app, db, project, latest, **token_kw(access.personal_token_id)
+                request.app,
+                db,
+                project,
+                latest,
+                **token_kw(access.personal_token_id),
+                editor=editor,
+                kept=await owner_named_agents(db, project.id) if editor else frozenset(),
             )
         except TeamRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -542,7 +601,9 @@ async def approve_project(
         await _retitle(db, project)
         before = await current_version(db, project.id)
         await end_dropped_team(db, project, latest)  # before activate moves the active plan
-        await activate(db, project, latest.version, actor=actor_of(access))
+        await activate(
+            db, project, latest.version, actor=actor_of(access), actor_id=actor_id_of(access)
+        )
         after = await current_version(db, project.id)
         project.status = "ready"
         await db.commit()
@@ -569,6 +630,8 @@ async def approve_project(
             latest.version,
             actor=actor_of(access),
             actor_user_id=actor_user_id_of(access),
+            actor_id=actor_id_of(access),
+            payer_id=payer_id_of(access),
             **token_kw(access.personal_token_id),
         )
     except BuildConflict as exc:

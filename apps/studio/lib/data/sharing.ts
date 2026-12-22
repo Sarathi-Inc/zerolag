@@ -8,7 +8,7 @@ export interface Collaborator {
   addedAt: string;
 }
 
-/** An invite link nobody has used yet (its address is shown only once, when it is made). */
+/** An invite link nobody has used yet (links can no longer be made; old ones may still be listed). */
 export interface OpenInviteLink {
   id: string;
   createdAt: string;
@@ -28,13 +28,6 @@ export interface Sharing {
   helpersSpentTodayUsd: string;
 }
 
-/** A new invite link: `url` is shown now and never again. */
-export interface NewInviteLink {
-  id: string;
-  url: string;
-  expiresAt: string;
-}
-
 export type InviteState = "ok" | "expired" | "used" | "cancelled" | "own" | "full";
 
 /** POST /api/invites/preview: what the link leads to. Title, owner and project are null for a
@@ -52,19 +45,21 @@ export interface InvitePreview {
  *  has the full list row; `use` (shared with the person's organisation or department) has only
  *  id, title, status and the person's own runs this week. */
 export type SharedProject = Omit<ProjectSummary, "updatedAt" | "messageCount"> &
-  Partial<Pick<ProjectSummary, "updatedAt" | "messageCount">> & { ownerEmail: string; isEmployee: boolean; access?: "use" | "collaborator" };
-
-/** Shown in the Share dialog. */
-export const SHARE_NOTE =
-  "Anyone who opens this link while signed in can help with this agent. It works once and expires in 7 days.";
+  Partial<Pick<ProjectSummary, "updatedAt" | "messageCount">> & { ownerEmail: string; isEmployee: boolean; access?: "use" | "edit" | "collaborator" };
 
 /** The Share dialog's line for an AI employee: collaborators test it in helper mode. */
 export const SHARE_NOTE_EMPLOYEE =
   "Collaborators test this AI employee in their own conversation. It doesn't remember you there, and anything in your apps waits for your approval. Their costs stay on your account, up to the daily helper allowance.";
 
+/** The note under "Outside your organisation": what collaborators from outside may still do. */
+export const outsideNote = (employee: boolean) =>
+  employee ? SHARE_NOTE_EMPLOYEE : "They can test, change and improve this agent with you. Its costs stay on your account.";
+
 /** Under the Share dialog's title. */
 export const shareDescription = (employee: boolean) =>
-  employee ? SHARE_NOTE_EMPLOYEE : "Collaborators can test, change and improve this agent with you. Its costs stay on your account.";
+  employee
+    ? "Share this AI employee with your organisation, and add colleagues who can change it with you."
+    : "Add colleagues from your organisation who can change this agent with you.";
 
 export const ALLOWANCE_ERROR = "The helper allowance must be between $0 and $1,000.";
 
@@ -85,12 +80,6 @@ export const getSharing = (projectId: string) => api<Sharing>(`${base(projectId)
 export const setHelperAllowance = (projectId: string, value: string | null) =>
   api<Sharing>(`${base(projectId)}/sharing/allowance`, { method: "PUT", body: { helperAllowanceUsd: value } });
 
-export const createInviteLink = (projectId: string) =>
-  api<NewInviteLink>(`${base(projectId)}/invite-links`, { method: "POST", body: {} });
-
-export const cancelInviteLink = (projectId: string, linkId: string) =>
-  api<void>(`${base(projectId)}/invite-links/${encodeURIComponent(linkId)}`, { method: "DELETE" });
-
 /** The owner removes a collaborator, or a collaborator leaves (their own user id). */
 export const removeCollaborator = (projectId: string, userId: string) =>
   api<void>(`${base(projectId)}/collaborators/${encodeURIComponent(userId)}`, { method: "DELETE" });
@@ -105,9 +94,49 @@ export const acceptInvite = (token: string) =>
 /** Agents other people shared with me, newest first. */
 export const listSharedProjects = () => api<SharedProject[]>("/api/projects/shared");
 
-/** Whether the signed-in person helps with this agent rather than owns it. */
-export const isCollaborator = (draft: { access?: ProjectAccess } | null | undefined) =>
-  draft?.access?.role === "collaborator";
+type WithAccess = { access?: ProjectAccess } | null | undefined;
+
+/** The signed-in person's role on the agent (owner when the project carries no access). */
+export const projectRole = (draft: WithAccess): ProjectAccess["role"] => draft?.access?.role ?? "owner";
+
+/** Whether the signed-in person is a co-editor of this agent (an organisation colleague). */
+export const isEditor = (draft: WithAccess) => projectRole(draft) === "editor";
+
+/** Whether the signed-in person helps with this agent rather than owns it: a collaborator from
+ *  outside or a co-editor. Owner-only controls hide for both; an editor can do more (see isEditor). */
+export const isCollaborator = (draft: WithAccess) => projectRole(draft) !== "owner";
+
+// --- Co-editors (Level 10): colleagues who change an agent with the owner ----------------------
+
+export const COEDITORS_TITLE = "Co-editors";
+export const COEDITOR_PLACEHOLDER = "Colleague's email";
+export const COEDITOR_LINE = "Co-editors change it through the builder and pay for their own building and tests.";
+export const OUTSIDE_TITLE = "Outside your organisation";
+export const CAN_EDIT_BADGE = "Can edit";
+export const NO_COEDITORS = "No co-editors yet.";
+export const COEDITOR_LEFT = "Left the organisation";
+/** Settings, personal access: what "All agents" reaches. */
+export const ALL_AGENTS_REACH = "Your agents and the ones shared with you, at your level.";
+
+/** GET /api/agents/{id}/coeditors (the owner only). `live` is false once the person left the
+ *  owner's organisation: they reach nothing, and the owner can remove them. */
+export interface Coeditors {
+  coeditors: { share_id: string; user_id: string; email: string; live: boolean }[];
+  /** collaborators from outside the organisation, until the owner removes them */
+  outside: { user_id: string; email: string }[];
+}
+
+const coeditorsPath = (id: string) => `/api/agents/${encodeURIComponent(id)}/coeditors`;
+export const getCoeditors = (projectId: string) => api<Coeditors>(coeditorsPath(projectId));
+export const addCoeditor = (projectId: string, email: string) =>
+  api<Coeditors>(coeditorsPath(projectId), { method: "POST", body: { email } });
+export const removeCoeditor = (projectId: string, shareId: string) =>
+  api<void>(`${coeditorsPath(projectId)}/${encodeURIComponent(shareId)}`, { method: "DELETE" });
+
+/** The person leaves an agent shared with them: a co-editor through coeditors/me, a collaborator
+ *  by their own user id. */
+export const leaveProject = (projectId: string, role: ProjectAccess["role"], userId: string) =>
+  role === "editor" ? api<void>(`${coeditorsPath(projectId)}/me`, { method: "DELETE" }) : removeCollaborator(projectId, userId);
 
 // --- Sharing an AI employee with your organisation or a department (Level 10) -----------------
 

@@ -43,7 +43,7 @@ from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.models import Employee
 from zerolag.feedback import store as feedback_store
-from zerolag.feedback.models import FeedbackItem
+from zerolag.feedback.models import TRUSTED, FeedbackItem
 from zerolag.generate.build import build_running
 from zerolag.generate.models import Build
 from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
@@ -325,12 +325,13 @@ async def consider(app: Any, project_id: str, now: datetime) -> str | None:
 
 
 async def _owner_corrections(db: Any, settings: Any, project_id: str) -> list[FeedbackItem]:
-    """The owner's own thumbs-down items with a correction and a drafted case, waiting."""
+    """The owner's own (and co-editors') thumbs-down items with a correction and a drafted
+    case, waiting."""
     items = await db.scalars(
         select(FeedbackItem)
         .where(
             FeedbackItem.project_id == project_id,
-            FeedbackItem.source == "owner",
+            FeedbackItem.source.in_(TRUSTED),
             FeedbackItem.rating == "down",
             FeedbackItem.status == "case_waiting",
             FeedbackItem.case_id.is_(None),
@@ -363,7 +364,7 @@ async def _bad_runs(
     )
     kept = select(FeedbackItem.run_id).where(
         FeedbackItem.project_id == project_id,
-        FeedbackItem.source.in_(("owner", "rollback", "drift", "token")),
+        FeedbackItem.source.in_(("owner", "editor", "rollback", "drift", "token")),
     )
     return list(
         await db.scalars(

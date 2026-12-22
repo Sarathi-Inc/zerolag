@@ -393,9 +393,10 @@ export interface Build {
   /** the fix round in progress (0 for the first try) */
   round?: number;
 }
-/** Who is looking at a project: its owner, or a collaborator it was shared with. */
+/** Who is looking at a project: its owner, a co-editor from the owner's organisation, or a
+ *  collaborator from outside it. */
 export interface ProjectAccess {
-  role: "owner" | "collaborator";
+  role: "owner" | "editor" | "collaborator";
   ownerEmail: string;
 }
 

@@ -51,7 +51,7 @@ export interface Scorecard {
 
 /** Who started an improvement: the owner, or the agent (fixes waiting, weekly check, results
  *  dropped, a rule nobody needed). */
-export type ImprovementTrigger = "owner" | "collaborator" | "token" | "fixes" | "weekly" | "drift" | "tidy";
+export type ImprovementTrigger = "owner" | "editor" | "collaborator" | "token" | "fixes" | "weekly" | "drift" | "tidy";
 
 export type ImprovementStatus = "running" | "review" | "failed" | "approved" | "discarded";
 
@@ -92,7 +92,7 @@ export interface Improvement {
   /** why a proposal the agent made waits for the owner (Zerolag's sentence); null otherwise */
   askReason?: string | null;
   /** who released it: "owner", or "agent" when it released itself; null until released */
-  releasedBy?: "owner" | "agent" | null;
+  releasedBy?: "owner" | "agent" | "editor" | null;
   createdAt: string | null;
   finishedAt: string | null;
 }

@@ -153,6 +153,13 @@ def limit_code(text: str | None) -> LimitCode | None:
 OWNER_LIMIT_MESSAGE = (
     "This agent's owner has reached their spending limit for today. Try again later."
 )
+# What a co-editor's own work (paid from their account) says when their limit refused it,
+# read by the co-editor and the owner alike: neither sees the other's amount or contact. Not
+# a refusal prefix, so the owner-limit redaction leaves it as it is.
+COEDITOR_LIMIT_MESSAGE = (
+    "The co-editor who started this has reached their own spending limit for today. "
+    "Try again later."
+)
 
 
 # A refusal sentence anywhere in a text ("The model call failed (429): You've reached ..."),
@@ -180,6 +187,14 @@ def for_collaborator(text: str | None) -> str | None:
     if not isinstance(text, str):
         return text
     return _REFUSAL_IN_TEXT.sub(OWNER_LIMIT_MESSAGE, text)
+
+
+def for_coeditor(text: str | None) -> str | None:
+    """`text` from a co-editor's own work (paid from their account): any spending refusal in
+    it becomes `COEDITOR_LIMIT_MESSAGE`, so neither they nor the owner read the amount."""
+    if not isinstance(text, str):
+        return text
+    return _REFUSAL_IN_TEXT.sub(COEDITOR_LIMIT_MESSAGE, text)
 
 
 def json_for_collaborator(value: Any) -> Any:

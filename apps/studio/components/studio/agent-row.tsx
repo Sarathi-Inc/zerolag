@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
-import type { DraftStatus, ProjectSummary, SharedProject } from "@/lib/data";
+import { CAN_EDIT_BADGE, type DraftStatus, type ProjectSummary, type SharedProject } from "@/lib/data";
 import { EMPLOYEE_BADGE } from "@/lib/employees";
 import {
   EMPLOYEE_STATE_LABEL,
@@ -343,6 +343,11 @@ export function SharedRosterRow({ project }: { project: SharedProject }) {
           <span className="block truncate text-[12.5px] text-ink-3">{`Shared by ${project.ownerEmail}`}</span>
         </span>
         {project.isEmployee ? <EmployeeBadge /> : null}
+        {project.access === "edit" ? (
+          <span className="inline-flex h-6 shrink-0 items-center rounded-full bg-surface-muted px-2.5 text-xs font-medium text-text">
+            {CAN_EDIT_BADGE}
+          </span>
+        ) : null}
         <ProjectStatusChip status={project.status} />
         <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
       </Link>

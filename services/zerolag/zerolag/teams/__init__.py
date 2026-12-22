@@ -16,6 +16,8 @@ TOO_MANY_DRAFTS = (
     f"This team already has {MAX_TEAM_MEMBERS} planned agents. Drop one from the team plan first."
 )
 MEMBER_NOT_FOUND = "One of the team's agents wasn't found."
+# A collaborator or co-editor can't put the owner's other agents in a team.
+OWNER_ADDS_MEMBERS = "Only the agent's owner can add their other agents to a team."
 TASK_MEMBER = "Long-running task agents can't join a team yet."
 NO_SUCH_DRAFT = "A new team member must be planned with submit_member_plan first."
 TEAM_NEEDS_EMPLOYEE = "Only an AI employee can lead a team."

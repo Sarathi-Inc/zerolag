@@ -55,7 +55,7 @@ from zerolag.generate.runner import (
 from zerolag.generate.task_runner import _shown as _task_shown
 from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
-from zerolag.proxy.limits import limit_message
+from zerolag.proxy.limits import for_coeditor, limit_message
 from zerolag.proxy.tokens import (
     BUILDER_TOKEN_TTL,
     TASK_BUILD_TOKEN_TTL,
@@ -297,6 +297,8 @@ async def start_build(
     actor_user_id: str | None = None,
     spawn: bool = True,
     personal_token_id: str | None = None,
+    actor_id: str | None = None,
+    payer_id: str | None = None,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
@@ -307,7 +309,10 @@ async def start_build(
     built agent) the project keeps its status, so the live version stays usable while the
     change builds. With `spawn` False the caller runs the build itself: it must await
     `run_build` for the returned build at once (a team build does, member by member).
-    `personal_token_id`: the personal token that started it (its model tokens carry it)."""
+    `personal_token_id`: the personal token that started it (its model tokens carry it).
+    `actor_id`: the co-editor or collaborator who started it (named on its Changes line).
+    `payer_id`: the co-editor who started it: its model calls and test cases are spent on
+    their own account and caps (None: the owner's)."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -337,6 +342,10 @@ async def start_build(
         return build
     args = (app, project.id, build.id) if slots is None else (app, project.id, build.id, slots)
     kw: dict[str, Any] = {"actor": actor, "actor_user_id": actor_user_id}
+    if actor_id is not None:  # passed only when set
+        kw["actor_id"] = actor_id
+    if payer_id is not None:  # passed only when set
+        kw["payer_id"] = payer_id
     if personal_token_id is not None:  # passed only when set
         kw["personal_token_id"] = personal_token_id
     # what the build starts after it (its Hidden and Core tests, the saved-test check) counts
@@ -465,6 +474,8 @@ class _State:
     actor_user_id: str | None = None
     # The personal token that started the build: its model tokens carry it.
     personal_token_id: str | None = None
+    # The co-editor who started the build: its model tokens are theirs (None: the owner's).
+    payer_id: str | None = None
 
     def set(self, index: int, status: str) -> None:
         self.stages = copy.deepcopy(self.stages)
@@ -493,10 +504,12 @@ async def run_build(
     actor: str = "owner",
     actor_user_id: str | None = None,
     personal_token_id: str | None = None,
+    actor_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """The background build. Never raises (except cancellation, after recording it). A
     candidate stores its files and outcome only: no version, no project status. `actor` is
-    recorded on the version it makes."""
+    recorded on the version it makes; `payer_id` as for `start_build`."""
     state: _State | None = None
     status, error = "build_failed", ERROR_MESSAGE
     deadline: asyncio.Timeout | None = None
@@ -504,6 +517,7 @@ async def run_build(
         state = await _load(app, project_id, build_id)
         state.actor_user_id = actor_user_id
         state.personal_token_id = personal_token_id
+        state.payer_id = payer_id
         async with asyncio.timeout(build_timeout(state.prd.template)) as deadline:
             if slots is None:
                 await _generate(app, state)
@@ -531,6 +545,8 @@ async def run_build(
                     INTERRUPTED_MESSAGE,
                     candidate=candidate,
                     actor=actor,
+                    actor_id=actor_id,
+                    payer_id=payer_id,
                 )
             )
         finally:
@@ -538,6 +554,8 @@ async def run_build(
         raise
     except Exception:
         log.exception("build %s failed for project %s", build_id, project_id)
+    if payer_id is not None:  # the co-editor's own limit: no amount for either to read
+        error = for_coeditor(error)
     try:
         await _finish(
             app,
@@ -549,6 +567,8 @@ async def run_build(
             slots is not None,
             candidate=candidate,
             actor=actor,
+            actor_id=actor_id,
+            payer_id=payer_id,
         )
     finally:
         _running.discard(project_id)
@@ -595,12 +615,15 @@ async def _finish(
     template_rebuild: bool = False,
     candidate: bool = False,
     actor: str = "owner",
+    actor_id: str | None = None,
+    payer_id: str | None = None,
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
     the agent's next version in the same transaction, then any improvement proposal made on
     the old version closes; a candidate records its own outcome only. A new plan version
     starts writing the agent's Hidden and Core tests when it has none, and is checked against
-    the saved tests (a warning) when it replaces a built version."""
+    the saved tests (a warning) when it replaces a built version. `payer_id`: the co-editor
+    whose build it is; that check and test writing are on their account too."""
     new_version = plan_version = False
     owner_id = ""
     checked: int | None = None  # the new version's number, when its check is pending
@@ -651,7 +674,7 @@ async def _finish(
                         summary = plan_summary(build.prd_version, rules_kept=True)
                     base = await current_version(s, project_id) if kind == "plan" else None
                     version = await add_version(
-                        s, build, kind, app.state.settings, summary, actor=actor
+                        s, build, kind, app.state.settings, summary, actor=actor, actor_id=actor_id
                     )
                     if base is not None and await _checkable(s, project_id, base):
                         from zerolag.versions import rebuild_check  # it runs the agent
@@ -675,20 +698,39 @@ async def _finish(
     if checked is not None and app.state.settings.rebuild_check_on_build:
         # one task: the agent's tests are written first (when due), then the check runs; both
         # need the agent's one run slot, so they never race for it
-        _start_check(app, project_id, owner_id, checked, pools_first=plan_version)
+        _start_check(
+            app, project_id, owner_id, checked, pools_first=plan_version, payer_id=payer_id
+        )
     elif plan_version:
-        _after_plan_version(app, project_id, owner_id)
+        _after_plan_version(app, project_id, owner_id, payer_id)
+
+
+def _payer_kw(payer_id: str | None) -> dict[str, str]:
+    """`payer_id` as a keyword only when set (a co-editor's work; the owner's passes none)."""
+    return {} if payer_id is None else {"payer_id": payer_id}
 
 
 def _start_check(
-    app: FastAPI, project_id: str, owner_id: str, number: int, *, pools_first: bool
+    app: FastAPI,
+    project_id: str,
+    owner_id: str,
+    number: int,
+    *,
+    pools_first: bool,
+    payer_id: str | None = None,
 ) -> None:
     """Check the rebuild against the saved tests in the background, after writing the agent's
     Hidden and Core tests when that is due. Never raises."""
     from zerolag.versions import rebuild_check  # it runs the agent, which imports the build
 
     try:
-        rebuild_check.start(app, project_id, number, owner_id=owner_id if pools_first else None)
+        rebuild_check.start(
+            app,
+            project_id,
+            number,
+            owner_id=owner_id if pools_first else None,
+            **_payer_kw(payer_id),
+        )
     except Exception:
         log.exception("could not start the rebuild check of project %s", project_id)
 
@@ -706,13 +748,15 @@ async def _checkable(s: Any, project_id: str, base: AgentVersion) -> bool:
     return bool(await saved_cases.list_rows(s, project_id))
 
 
-def _after_plan_version(app: FastAPI, project_id: str, owner_id: str) -> None:
+def _after_plan_version(
+    app: FastAPI, project_id: str, owner_id: str, payer_id: str | None = None
+) -> None:
     """A new plan version: write the agent's Hidden and Core tests in the background (Level 8)
     when it has none. Never raises."""
     from zerolag.autonomy import pools  # pools run the agent, which imports the build
 
     try:
-        pools.after_plan_version(app, project_id, owner_id)
+        pools.after_plan_version(app, project_id, owner_id, **_payer_kw(payer_id))
     except Exception:
         log.exception("could not start writing tests for project %s", project_id)
 
@@ -758,7 +802,7 @@ async def _generate(app: FastAPI, state: _State) -> None:
             builder_client(
                 app,
                 db,
-                state.owner_id,
+                state.payer_id or state.owner_id,
                 long_running=state.prd.template == "task",
                 agent_id=state.project_id if state.actor_user_id is not None else None,
                 actor_user_id=state.actor_user_id,
@@ -810,7 +854,9 @@ async def _generate(app: FastAPI, state: _State) -> None:
                 else:  # an empty reply: ask again without an empty assistant turn
                     messages[-1] = _with_nudge(messages[-1])
     except anthropic.RateLimitError as exc:
-        raise _Stop(helper_refusal(exc) or await _cap_or_error(app, state.owner_id)) from None
+        raise _Stop(
+            helper_refusal(exc) or await _cap_or_error(app, state.payer_id or state.owner_id)
+        ) from None
     except anthropic.APIError:
         log.warning("build model call failed for build %s", state.build_id, exc_info=True)
         raise _Stop(ERROR_MESSAGE) from None
@@ -968,8 +1014,16 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.set(RUN, "in_progress")
         await _save(app, state)
 
+    def shown(result: CaseResult) -> CaseResult:
+        """A co-editor's run: a spending refusal in a case reads only the plain co-editor
+        sentence, for them and for the owner (and the builder)."""
+        if state.payer_id is None:
+            return result
+        failures = [for_coeditor(f) or "" for f in result.failures]
+        return dataclasses.replace(result, failures=failures)
+
     async def on_case(result: CaseResult) -> None:
-        result = dataclasses.replace(result, index=positions[result.index])
+        result = dataclasses.replace(shown(result), index=positions[result.index])
         state.cases = sorted([*state.cases, result.to_dict()], key=lambda c: c["index"])
         await _save(app, state)
 
@@ -980,7 +1034,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     try:
         results = await run(
             app,
-            state.owner_id,
+            state.payer_id or state.owner_id,
             files,
             [cases[i] for i in positions],
             on_case,
@@ -995,7 +1049,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.checks = [str(e)]  # already a plain sentence
         return await _failed(app, state, CHECKS_FAIL_MESSAGE, "The agent didn't start:", [f"- {e}"])
     state.set(START, "completed")
-    failing = [r for r in results if not r.passed]
+    failing = [shown(r) for r in results if not r.passed]
     if failing:
         state.set(RUN, "failed")
         lines = [

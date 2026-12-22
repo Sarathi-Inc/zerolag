@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
 from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
 from zerolag.builder.change import is_built_agent, latest_approved
 from zerolag.builder.models import PrdVersion, Project
@@ -31,7 +32,13 @@ from zerolag.handoffs.members import Member
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder, name_key
 from zerolag.skills import library
-from zerolag.teams import MAX_TEAM_MEMBERS, NESTED_TEAM, TASK_MEMBER, TOO_MANY_DRAFTS
+from zerolag.teams import (
+    MAX_TEAM_MEMBERS,
+    NESTED_TEAM,
+    OWNER_ADDS_MEMBERS,
+    TASK_MEMBER,
+    TOO_MANY_DRAFTS,
+)
 from zerolag.teams.drafts import check_team, drafts_of, drop_unnamed_drafts, usable_agents
 
 PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
@@ -52,8 +59,6 @@ OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge or apps."
 # on the owner's apps), nor turn a plain agent into an employee.
 EMPLOYEE_OWNER_ADDS_ONLY = "Only the agent's owner can add knowledge, apps or routines."
 OWNER_MAKES_EMPLOYEES = "Only the agent's owner can turn it into an AI employee."
-# Teams (Level 9): a collaborator can't put the owner's other agents in a team.
-OWNER_ADDS_MEMBERS = "Only the agent's owner can add their other agents to a team."
 DRAFT_KEY = r"^[a-z0-9-]{1,40}$"
 
 Text = Annotated[str, Field(min_length=1)]
@@ -491,6 +496,23 @@ def _team_agents(data: dict[str, Any] | None) -> set[str]:
     }
 
 
+async def owner_named_agents(db: AsyncSession, project_id: str) -> set[str]:
+    """The reused team members the owner's latest plan for this lead names (the newest one
+    the owner submitted, not one a co-editor or collaborator did): a co-editor approving the
+    team may keep those; any other, a member the owner dropped since included, must be an
+    agent they can edit."""
+    data = await db.scalar(
+        select(PrdVersion.data)
+        .where(
+            PrdVersion.project_id == project_id,
+            (PrdVersion.submitted_by.is_(None)) | (PrdVersion.submitted_by == "owner"),
+        )
+        .order_by(PrdVersion.version.desc())
+        .limit(1)
+    )
+    return _team_agents(data)
+
+
 async def _skill_refusal(
     db: AsyncSession, project: Project, prd: Prd, previous: dict[str, Any] | None = None
 ) -> Outcome | None:
@@ -523,8 +545,11 @@ async def _store_plan(
     previous: PrdVersion | None,
     app: Any,
     collaborator: bool,
+    editor: User | None = None,
 ) -> int:
-    """Adds the plan as the project's next version; returns its number. The caller commits."""
+    """Adds the plan as the project's next version; returns its number. The caller commits.
+    Who made it is kept: a co-editor's (`editor`) plan is theirs to put live, an outside
+    collaborator's waits for the owner."""
     version = (previous.version if previous else 0) + 1
     changed = diff_fields(PrdView.model_validate(previous.data), prd) if previous else []
     tier = tier_for(prd, app.state.catalog, app.state.provider_keys)
@@ -537,10 +562,16 @@ async def _store_plan(
             owner_id=project.owner_id,
             version=version,
             data=view.model_dump(by_alias=True, mode="json"),
-            submitted_by="collaborator" if collaborator else "owner",
+            submitted_by=_submitter(collaborator, editor),
         )
     )
     return version
+
+
+def _submitter(collaborator: bool, editor: User | None) -> str:
+    if editor is not None:
+        return "editor"
+    return "collaborator" if collaborator else "owner"
 
 
 async def submit_prd(
@@ -551,7 +582,10 @@ async def submit_prd(
     app: Any,
     collaborator: bool = False,
     reach: set[str] | None = None,
+    editor: User | None = None,
 ) -> Outcome:
+    """`editor`: a co-editor's turn (with `collaborator`): a team may keep its members and add
+    only agents the co-editor can edit themselves, never the owner's other agents."""
     employee = await is_employee(db, project.id)
     built = await is_built_agent(db, project)
     if not _can_submit(project, employee, built):
@@ -567,12 +601,17 @@ async def submit_prd(
         return refused
 
     previous = await latest_version(db, project.id)
+    had = _team_agents(previous.data if previous else None)
     if collaborator:
         refusal = None
-        if prd.team is not None:
-            had = _team_agents(previous.data if previous else None)
-            if any(m.agent_id is not None and m.agent_id not in had for m in prd.team.members):
-                refusal = OWNER_ADDS_MEMBERS
+        # an outside collaborator adds none of the owner's other agents; a co-editor only
+        # agents they can edit themselves (`check_team`, below)
+        if (
+            prd.team is not None
+            and editor is None
+            and any(m.agent_id is not None and m.agent_id not in had for m in prd.team.members)
+        ):
+            refusal = OWNER_ADDS_MEMBERS
         refusal = refusal or collaborator_refusal(
             previous.data if previous else None, prd, employee
         )
@@ -583,10 +622,12 @@ async def submit_prd(
     ) is not None:
         return refused
     if prd.team is not None:
-        problem = await check_team(db, project.owner_id, project.id, prd.team, reach)
+        problem = await check_team(
+            db, project.owner_id, project.id, prd.team, reach, editor=editor, kept=had
+        )
         if problem is not None:
             return Outcome(problem, is_error=True, invalid=True)
-    version = await _store_plan(db, project, prd, previous, app, collaborator)
+    version = await _store_plan(db, project, prd, previous, app, collaborator, editor)
     if not built:
         project.status = "prd"
     await drop_unnamed_drafts(db, project.id, prd.team)
@@ -609,7 +650,13 @@ def _member_refusal(prd: Prd) -> Outcome | None:
 
 
 async def submit_member_plan(
-    data: Any, *, db: AsyncSession, project: Project, app: Any, collaborator: bool = False
+    data: Any,
+    *,
+    db: AsyncSession,
+    project: Project,
+    app: Any,
+    collaborator: bool = False,
+    editor: User | None = None,
 ) -> Outcome:
     """Drafts (or redrafts) one new member of this lead's team in its own child project, under
     `key`. The plan is shown with the lead's plan; the turn goes on."""
@@ -665,7 +712,7 @@ async def submit_member_plan(
         )
         db.add(child)
         await db.flush()
-    version = await _store_plan(db, child, prd, previous, app, collaborator)
+    version = await _store_plan(db, child, prd, previous, app, collaborator, editor)
     if not child_built and not child_employee:
         child.status = "prd"
         child.title = prd.name
@@ -810,17 +857,26 @@ async def dispatch(
     app: Any,
     collaborator: bool = False,
     reach: set[str] | None = None,
+    editor: User | None = None,
 ) -> Outcome:
-    """`collaborator`: the turn is a collaborator's (an agent shared with them), who can't
-    see or add the owner's other knowledge bases or apps. `reach`: the agents a personal
-    token's turn may see and put in a team (None: every agent, as in the Studio)."""
+    """`collaborator`: the turn is a collaborator's or a co-editor's (an agent shared with
+    them), who can't see or add the owner's other knowledge bases or apps. `reach`: the agents
+    a personal token's turn may see and put in a team (None: every agent, as in the Studio).
+    `editor`: the co-editor whose turn it is (their plans are theirs to put live; a team adds
+    only agents they can edit)."""
     if name == "ask_question":
         return ask_question(data)
     if name == "show_summary":
         return show_summary(data)
     if name == "submit_prd":
         return await submit_prd(
-            data, db=db, project=project, app=app, collaborator=collaborator, reach=reach
+            data,
+            db=db,
+            project=project,
+            app=app,
+            collaborator=collaborator,
+            reach=reach,
+            editor=editor,
         )
     if name == "decline_out_of_scope":
         return decline_out_of_scope(data, app=app)
@@ -836,6 +892,6 @@ async def dispatch(
         )
     if name == "submit_member_plan":
         return await submit_member_plan(
-            data, db=db, project=project, app=app, collaborator=collaborator
+            data, db=db, project=project, app=app, collaborator=collaborator, editor=editor
         )
     return Outcome(f"There is no tool named '{name}'.", is_error=True)

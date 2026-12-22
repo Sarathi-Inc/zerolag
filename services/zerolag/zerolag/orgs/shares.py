@@ -1,15 +1,21 @@
-"""Sharing a thing you own with your organisation or one of its departments. Who a share
+"""Sharing a thing you own with your organisation, one of its departments, or one colleague
+by name (a co-editor: an agent shared at edit level with a `person` audience). Who a share
 reaches is decided in `orgs.access`; this module only creates, lists and withdraws them."""
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.orgs import service
+from zerolag.orgs.access import same_organisation
 from zerolag.orgs.models import Department, DepartmentMember, OrgMember, Share
 from zerolag.orgs.service import NOT_FOUND, OrgError
 from zerolag.skills.models import Skill
+
+MAX_COEDITORS = 10
+NOT_IN_ORG = "Only people in your organisation can be co-editors."
+TOO_MANY_COEDITORS = "An agent can have up to 10 co-editors."
 
 
 async def _owns(db: AsyncSession, by: User, kind: str, thing_id: str) -> bool:
@@ -34,6 +40,8 @@ async def share(
     if level not in ("use", "edit") or not await _owns(db, by, kind, thing_id):
         raise OrgError(404, NOT_FOUND)
     m = await service.membership(db, by.id)
+    if audience_kind == "person":
+        return await _share_with_person(db, by, kind, thing_id, audience_id, level)
     if audience_kind == "organisation":
         ok = audience_id == m.org_id
     elif audience_kind == "department":
@@ -70,9 +78,81 @@ async def share(
     return row
 
 
+async def _share_with_person(
+    db: AsyncSession, by: User, kind: str, thing_id: str, person_id: str, level: str
+) -> Share:
+    """Make a colleague a co-editor of an agent the caller owns (checked by `share`): they
+    must be in the owner's organisation now, and an agent has at most ten (counting only
+    co-editors still in it: a share to someone who left reaches nobody). A repeat call
+    returns the existing share."""
+    if kind != "agent" or level != "edit":
+        raise OrgError(404, NOT_FOUND)
+    if person_id == by.id or not await same_organisation(db, by.id, person_id):
+        raise OrgError(422, NOT_IN_ORG)
+    # One writer at a time per agent, so two adds can't both pass the cap.
+    await db.execute(select(Project.id).where(Project.id == thing_id).with_for_update())
+    found = await db.scalar(
+        select(Share).where(
+            Share.kind == "agent",
+            Share.thing_id == thing_id,
+            Share.audience_kind == "person",
+            Share.audience_id == person_id,
+        )
+    )
+    if found is not None:
+        return found
+    await _end_collaboration(db, by.id, thing_id, person_id)
+    org_id = (await service.membership(db, by.id)).org_id
+    count = await db.scalar(
+        select(func.count())
+        .select_from(Share)
+        .join(OrgMember, OrgMember.user_id == Share.audience_id)
+        .where(
+            Share.kind == "agent",
+            Share.thing_id == thing_id,
+            Share.audience_kind == "person",
+            OrgMember.org_id == org_id,
+        )
+    )
+    if (count or 0) >= MAX_COEDITORS:
+        raise OrgError(409, TOO_MANY_COEDITORS)
+    row = Share(
+        kind="agent",
+        thing_id=thing_id,
+        owner_id=by.id,
+        audience_kind="person",
+        audience_id=person_id,
+        level="edit",
+        created_by=by.id,
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def _end_collaboration(
+    db: AsyncSession, owner_id: str, project_id: str, person_id: str
+) -> None:
+    """A collaborator made a co-editor stops being one (as migration 0069 did): their row
+    goes, so removing the co-editor later leaves them nothing, and their helper jobs on the
+    agent stop (the threads stay the owner's history)."""
+    from zerolag.assistant.runtime import stop_helper_jobs  # it imports the agent's tools
+    from zerolag.sharing.models import ProjectCollaborator
+
+    row = await db.get(ProjectCollaborator, (project_id, person_id))
+    if row is None:
+        return
+    await db.delete(row)
+    await stop_helper_jobs(db, owner_id, project_id, person_id)
+
+
 async def _audience_org(db: AsyncSession, s: Share) -> str | None:
+    """The organisation an admin of may withdraw the share: the audience's (for a co-editor,
+    the organisation they are in now)."""
     if s.audience_kind == "organisation":
         return s.audience_id
+    if s.audience_kind == "person":
+        return await db.scalar(select(OrgMember.org_id).where(OrgMember.user_id == s.audience_id))
     return await db.scalar(select(Department.org_id).where(Department.id == s.audience_id))
 
 
@@ -100,8 +180,30 @@ async def withdraw(db: AsyncSession, by: User, share_id: str) -> None:
         await jobs.stop_jobs_out_of_reach(db, audience)
 
 
+async def leave(db: AsyncSession, by: User, project_id: str) -> None:
+    """A co-editor gives up their own edit share of an agent (Leave); OrgError 404 when
+    they have none. Their jobs on it stop, as when the owner removes them."""
+    s = await db.scalar(
+        select(Share).where(
+            Share.kind == "agent",
+            Share.thing_id == project_id,
+            Share.audience_kind == "person",
+            Share.audience_id == by.id,
+        )
+    )
+    if s is None:
+        raise OrgError(404, NOT_FOUND)
+    await db.delete(s)
+    await db.flush()
+    from zerolag.assistant import runtime as jobs
+
+    await jobs.stop_jobs_out_of_reach(db, [by.id])
+
+
 async def _audience(db: AsyncSession, s: Share) -> list[str]:
     """Everyone the share reaches today (besides its owner)."""
+    if s.audience_kind == "person":
+        return [s.audience_id] if s.audience_id != s.owner_id else []
     if s.audience_kind == "organisation":
         stmt = select(OrgMember.user_id).where(OrgMember.org_id == s.audience_id)
     else:
@@ -111,10 +213,12 @@ async def _audience(db: AsyncSession, s: Share) -> list[str]:
     return [u for u in await db.scalars(stmt) if u != s.owner_id]
 
 
-async def shares_of(db: AsyncSession, kind: str, thing_id: str) -> list[Share]:
-    rows = await db.scalars(
-        select(Share)
-        .where(Share.kind == kind, Share.thing_id == thing_id)
-        .order_by(Share.created_at, Share.id)
-    )
+async def shares_of(
+    db: AsyncSession, kind: str, thing_id: str, audience_kinds: tuple[str, ...] | None = None
+) -> list[Share]:
+    """The thing's shares, oldest first; `audience_kinds` keeps only those audiences."""
+    stmt = select(Share).where(Share.kind == kind, Share.thing_id == thing_id)
+    if audience_kinds is not None:
+        stmt = stmt.where(Share.audience_kind.in_(audience_kinds))
+    rows = await db.scalars(stmt.order_by(Share.created_at, Share.id))
     return list(rows)

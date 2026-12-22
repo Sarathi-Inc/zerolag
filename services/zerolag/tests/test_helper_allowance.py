@@ -348,7 +348,7 @@ async def _spend_by_token(app, oid):
     return {tuple(r) for r in rows}
 
 
-async def test_collaborator_build_counts_toward_the_allowance(app, upstream_mock):
+async def test_collaborator_build_counts_toward_the_allowance(app, kdb, upstream_mock):
     from zerolag.generate.models import Build
 
     owner, oid, hid, pid = await _approved_build(app, upstream_mock, by_helper=True)
@@ -377,7 +377,7 @@ async def test_owner_build_counts_nothing(app, upstream_mock):
     assert body["helperAllowanceDefaultUsd"] == "5.00"
 
 
-async def test_collaborator_build_stops_on_the_allowance(app, upstream_mock):
+async def test_collaborator_build_stops_on_the_allowance(app, kdb, upstream_mock):
     from zerolag.generate.models import Build
 
     _owner_c, _oid, _hid, pid = await _approved_build(

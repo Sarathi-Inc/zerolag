@@ -2,7 +2,8 @@
 `TokenRequest` the signed-in owner answers in Zerolag (never a token: no `/v1` or `/mcp` path
 decides one).
 
-Each kind of request (`call`) registers an executor, which does the change as the owner, an
+Each kind of request (`call`) registers an executor, which does the change as the person
+answering it (the owner, or a co-editor for the kinds they may make), an
 `is_stale` check (the agent moved on since the request was made), and optionally `changes`
 (the field names the owner's list shows). All three get the request's pin (`pin_json`: what
 it acts on, `{"plan": n}`, `{"version": n}` or `{"improvement": id}`) and its payload (the
@@ -43,6 +44,7 @@ log = logging.getLogger(__name__)
 
 OUT_OF_DATE = "This agent has changed since the request was made. Decline it and ask again."
 NOT_FOUND = "That request wasn't found."
+NOT_SHARED = "This agent isn't shared with you for editing any more, so this can't go ahead."
 FAILED = "Something went wrong. Try again in a minute."
 INTERRUPTED = "This request was interrupted. Ask again."
 EXPIRES_AFTER = timedelta(days=7)
@@ -62,20 +64,36 @@ Changes = Callable[[AsyncSession, Project, dict, dict], Awaitable[list[str] | No
 EXECUTORS: dict[str, Executor] = {}
 _STALE: dict[str, StaleCheck] = {}
 _CHANGES: dict[str, Changes] = {}
+_EDIT: set[str] = set()  # kinds a co-editor's token may ask for on an agent shared with them
 
 
 def register(
-    call: str, executor: Executor, is_stale: StaleCheck, changes: Changes | None = None
+    call: str,
+    executor: Executor,
+    is_stale: StaleCheck,
+    changes: Changes | None = None,
+    *,
+    edit: bool = False,
 ) -> None:
     """The kind of request `call`: how it runs once approved, when it is out of date, and
-    (optionally) which fields it changes, for the owner's list.
+    (optionally) which fields it changes, for the answering person's list.
 
-    Each gets the request's pin and payload separately. The executor runs as `owner` with its
-    own sessions; it must return quickly (start long work, such as a deploy, in the
+    Each gets the request's pin and payload separately. The executor runs as the person who
+    answers it (the token's person: the agent's owner, or for an `edit` kind a co-editor,
+    whose access it decides again) with its own sessions; it must return quickly (start long work, such as a deploy, in the
     background) and must never read or write `token_requests` rows: `decide` owns them. It
     raises `OutsideRefused` (or an `HTTPException` with a sentence) to fail with that
-    sentence; any other error fails with a generic one."""
+    sentence; any other error fails with a generic one.
+
+    `edit`: a change a co-editor may make (keeping an improvement, approving a plan): its
+    request may be about an agent shared with the person at edit level, and its executor
+    decides their access again (`core.person_access`). Every other kind is on the person's
+    own agents only."""
     EXECUTORS[call] = executor
+    if edit:
+        _EDIT.add(call)
+    else:
+        _EDIT.discard(call)
     _STALE[call] = is_stale
     if changes is not None:
         _CHANGES[call] = changes
@@ -259,8 +277,10 @@ async def decide(
     the executor gets it in the payload as `OWNER_ANSWER`, always the owner's, never the
     token's.
 
-    A request no longer pending (`approving` included) is returned as is. Otherwise, under
-    the row's lock: past 7 days it ends `expired`; a no ends `declined`; a yes on an agent
+    The answering person is the token's (the agent's owner, or a co-editor for an `edit`
+    kind). A request no longer pending (`approving` included) is returned as is. Otherwise,
+    under the row's lock: past 7 days it ends `expired`; a no ends `declined`; a yes from a
+    co-editor whose share went below edit since ends `stale` (`NOT_SHARED`); a yes on an agent
     that moved on ends `stale`; else it is marked `approving` and committed, and the
     executor then runs outside the lock, ending it `approved` or `failed`."""
     async with app.state.sessionmaker() as db:
@@ -277,7 +297,7 @@ async def decide(
             await db.commit()
             return r
         project = await db.get(Project, r.project_id)
-        if project is None or project.owner_id != owner.id:
+        if project is None or (project.owner_id != owner.id and r.call not in _EDIT):
             await db.commit()
             raise OutsideRefused(404, NOT_FOUND)
         now = datetime.now(UTC)
@@ -286,6 +306,8 @@ async def decide(
             r.status = "expired"
         elif not approve:
             r.status = "declined"
+        elif not await _answerable(db, owner, project, r.call):
+            r.status, r.error = "stale", NOT_SHARED  # the share went below edit since
         elif await is_stale(db, r, project):
             r.status, r.error = "stale", OUT_OF_DATE
         else:
@@ -308,6 +330,18 @@ async def decide(
         done = await db.get(TokenRequest, r.id)
         assert done is not None  # the project's cascade is the only delete
         return done
+
+
+async def _answerable(db: AsyncSession, person: User, project: Project, call: str) -> bool:
+    """The request's agent is the person's own, or (a co-editor's kind) shared with them at
+    edit level now."""
+    if project.owner_id == person.id:
+        return True
+    if call not in _EDIT:
+        return False
+    from zerolag.orgs.access import share_level  # lazy: orgs imports more of the app
+
+    return await share_level(db, person, "agent", project.owner_id, project.id) == "edit"
 
 
 async def _execute(
