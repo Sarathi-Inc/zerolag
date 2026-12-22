@@ -152,7 +152,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
             <AgentHeader agent={agent} />
           )}
           <div className="mt-6">
-            <AgentTabs agentId={id} active={active} tabs={tabsFor(!!employee)} />
+            <AgentTabs agentId={id} active={active} tabs={tabsFor(!!employee, project?.draft.access?.role === "editor")} />
           </div>
           <div className="pt-6">{children}</div>
         </AgentProvider>

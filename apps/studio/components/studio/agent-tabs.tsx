@@ -39,9 +39,14 @@ export function isTabSlug(s: string | undefined): s is AgentTabSlug {
   return ALL_TABS.some((t) => t.slug === s);
 }
 
-/** The tabs an agent shows: an AI employee's own set, or the agent tabs. */
-export function tabsFor(employee: boolean): readonly AgentTab[] {
-  return employee ? EMPLOYEE_TABS : AGENT_TABS;
+/** Tabs only the owner has: an editor never sees the owner's real runs or the deployment. */
+const OWNER_ONLY_TABS: readonly AgentTabSlug[] = ["runs", "deploy"];
+
+/** The tabs an agent shows: an AI employee's own set, or the agent tabs (without the owner-only
+ *  ones for a co-editor). */
+export function tabsFor(employee: boolean, editor = false): readonly AgentTab[] {
+  const all = employee ? EMPLOYEE_TABS : AGENT_TABS;
+  return editor ? all.filter((t) => !OWNER_ONLY_TABS.includes(t.slug)) : all;
 }
 
 /** The path of a tab for this kind of agent, or null when it has no such tab. */

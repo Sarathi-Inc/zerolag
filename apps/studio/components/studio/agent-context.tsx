@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import { isCollaborator, type Agent, type ProjectAgent } from "@/lib/data";
+import { isCollaborator, projectRole, type Agent, type ProjectAgent } from "@/lib/data";
 import type { EmployeeSummary } from "@/lib/employees";
 
 interface AgentContextValue {
@@ -33,7 +33,15 @@ export const useRefreshAgent = (): (() => Promise<void>) => useValue().refresh;
 /** The real project behind this agent page, or null for a sample agent. */
 export const useProject = (): ProjectAgent | null => useValue().project;
 
-/** Whether the reader is a collaborator on this agent (owner-only controls are hidden). */
+/** The reader's role on this agent: owner, editor (a co-editor), collaborator (from outside the
+ *  organisation), or use (shared for use only: that person sees the shared page, not this). */
+export const useRole = (): "owner" | "editor" | "collaborator" | "use" => {
+  const v = useValue();
+  // a person with use-only access never reaches this layout's workspace (it shows the shared page)
+  return v.project ? projectRole(v.project.draft) : "owner";
+};
+
+/** Whether the reader isn't the owner (a collaborator or co-editor): owner-only controls hide. */
 export const useIsCollaborator = (): boolean => isCollaborator(useValue().project?.draft);
 
 /** The AI employee behind this agent page, or null for any other agent. */

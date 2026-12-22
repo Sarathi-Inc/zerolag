@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { whenWords } from "@/lib/employees";
 import { listProjects } from "@/lib/data/agents";
+import { ALL_AGENTS_REACH } from "@/lib/data/sharing";
 import { getUsageToday } from "@/lib/data/usage";
 import type { ProjectSummary } from "@/lib/data/types";
 import {
@@ -241,6 +242,7 @@ export function CreateTokenForm({ agents, busy, onCreate, ownerCap = null }: Cre
         <label className="flex items-center gap-2 text-[15px]">
           <input type="radio" name="reach" checked={all} onChange={() => setAll(true)} /> All agents
         </label>
+        {all ? <p className="ml-6 text-[13px] text-muted">{ALL_AGENTS_REACH}</p> : null}
         <label className="flex items-center gap-2 text-[15px]">
           <input type="radio" name="reach" checked={!all} onChange={() => setAll(false)} /> Choose agents
         </label>

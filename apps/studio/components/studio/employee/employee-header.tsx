@@ -129,7 +129,7 @@ export function EmployeeHeader({
   const access = project.draft.access;
   const collaborator = isCollaborator(project.draft);
   const name = employee.name || agent.name;
-  const { leaving, setLeaving, leave } = useLeave(id, name);
+  const { leaving, setLeaving, leave } = useLeave(id, name, project.draft.access?.role);
   // re-read when the layout refreshes the project (an approval or a revert changes the numbers);
   // a collaborator finds it among the agents shared with them
   useEffect(() => {
