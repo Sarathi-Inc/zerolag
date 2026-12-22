@@ -266,7 +266,7 @@ async def accept(db: AsyncSession, user: User, invite_id: str) -> OrgMember:
     await db.flush()
     await db.execute(delete(Organisation).where(Organisation.id == current.org_id))
     if await _member_count(db, inv.org_id) == 1:
-        # A one-person organisation's totals were its member's own caps (migration 0082):
+        # A one-person organisation's totals were its member's own caps (migration 0083):
         # shared by two they'd hold the joiner to the first person's spend. No organisation
         # limit until the platform admin sets one.
         org = await db.get(Organisation, inv.org_id)

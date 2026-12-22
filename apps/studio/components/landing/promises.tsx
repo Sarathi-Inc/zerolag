@@ -25,10 +25,10 @@ const PROMISES: { title: string; text: string; icon: ReactNode; mark: string; re
   },
   {
     title: "Yours",
-    text: "Zerolag is open source, so you can run it on your own servers. The agents you build are real code you can take anywhere.",
+    text: "Zerolag is open source, so you can run it on your own servers. The agents you build run on hosted Zerolag or on your own copy of it.",
     icon: <KeyIcon />,
     mark: "↗",
-    receipt: "API · MCP · A2A · download the package",
+    receipt: "API · MCP · A2A · your own copy",
   },
 ];
 

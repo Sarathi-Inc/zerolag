@@ -46,9 +46,6 @@ def context(files: dict[str, str]) -> bytes:
     return buf.getvalue()
 
 
-STANDALONE_PREFIX = ".standalone/"  # the download's variants of a few files, kept with a build
-
-
 async def _stored(session: AsyncSession, build_id: str) -> dict[str, str]:
     rows = await session.execute(
         select(BuildFile.path, BuildFile.content).where(BuildFile.build_id == build_id)
@@ -57,19 +54,5 @@ async def _stored(session: AsyncSession, build_id: str) -> dict[str, str]:
 
 
 async def package_files(session: AsyncSession, build_id: str) -> dict[str, str]:
-    """The stored package of a build, keyed by path (not the `.standalone/` variants)."""
-    return {
-        p: c
-        for p, c in (await _stored(session, build_id)).items()
-        if not p.startswith(STANDALONE_PREFIX)
-    }
-
-
-async def standalone_variants(session: AsyncSession, build_id: str) -> dict[str, str]:
-    """The files of the build's download that differ from the hosted package, by their
-    package path; empty for a build that stored none."""
-    return {
-        p[len(STANDALONE_PREFIX) :]: c
-        for p, c in (await _stored(session, build_id)).items()
-        if p.startswith(STANDALONE_PREFIX)
-    }
+    """The stored package of a build, keyed by path."""
+    return await _stored(session, build_id)

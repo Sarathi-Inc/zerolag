@@ -2,14 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Bot, Copy, Download, Hourglass, KeyRound, Webhook, LoaderCircle, Network, RefreshCw, Rocket, Square, Workflow } from "lucide-react";
+import { Bot, Copy, Hourglass, KeyRound, Webhook, LoaderCircle, Network, RefreshCw, Rocket, Square, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   deployProject,
   getProjectDeployment,
   rotateWebhookSecret,
-  packageUrl,
   undeployProject,
   type Endpoints,
   type ProjectAgent,
@@ -239,7 +238,6 @@ function Deployment({ projectId, isTask, hasMemory }: { projectId: string; isTas
         d={d}
         endpoints={d.endpoints}
         slug={d.slug}
-        projectId={projectId}
         busy={busy ?? (restarting ? pending : null)}
         stalled={restarting && stalled}
         error={errorLine}
@@ -268,7 +266,6 @@ function Deployment({ projectId, isTask, hasMemory }: { projectId: string; isTas
           <Button onClick={() => void deploy("deploy")}>
             <Rocket aria-hidden="true" /> Deploy again
           </Button>
-          <DownloadButton projectId={projectId} />
         </div>
       </Panel>
     );
@@ -387,16 +384,6 @@ function Deploying({ stalled }: { stalled: boolean }) {
   );
 }
 
-function DownloadButton({ projectId }: { projectId: string }) {
-  return (
-    <Button asChild variant="secondary">
-      <a href={packageUrl(projectId)} download>
-        <Download aria-hidden="true" /> Download package
-      </a>
-    </Button>
-  );
-}
-
 const ENDPOINTS: { key: keyof Endpoints; name: string; help: string }[] = [
   { key: "rest", name: "REST", help: "POST an input" },
   { key: "mcp", name: "MCP", help: "Streamable HTTP" },
@@ -408,7 +395,6 @@ function Running({
   d,
   endpoints,
   slug,
-  projectId,
   busy,
   stalled,
   error,
@@ -420,7 +406,6 @@ function Running({
   d: ProjectDeployment;
   endpoints: Endpoints;
   slug: string;
-  projectId: string;
   busy: Busy;
   stalled: boolean;
   error: ReactNode;
@@ -457,8 +442,7 @@ function Running({
               )}{" "}
               Redeploy
             </Button>
-            <DownloadButton projectId={projectId} />
-            <Button variant="secondary" disabled={working} onClick={() => onConfirm("stop")}>
+              <Button variant="secondary" disabled={working} onClick={() => onConfirm("stop")}>
               <Square aria-hidden="true" /> Stop
             </Button>
           </div>

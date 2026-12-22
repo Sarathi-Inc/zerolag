@@ -13,6 +13,8 @@ from fastapi.exceptions import RequestValidationError
 from zerolag.accounts.admin_routes import router as admin_router
 from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
+from zerolag.agents import router as native_router
+from zerolag.agents.target import NativeAwareTarget
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
 from zerolag.autonomy import pools
@@ -199,7 +201,8 @@ async def _start_jobs(app: FastAPI) -> None:
     """DBOS for the Assistant's jobs (its own system database). Not with
     ZEROLAG_RUNTIME=inprocess: DBOS is one per process and in-process task agents hold it.
     Not without ZEROLAG_SECRET_KEY: jobs keep the person's data encrypted."""
-    if isinstance(app.state.target, inprocess.InProcessTarget):
+    target = getattr(app.state.target, "inner", app.state.target)  # through NativeAwareTarget
+    if isinstance(target, inprocess.InProcessTarget):
         log.warning("ZEROLAG_RUNTIME=inprocess: the Assistant is off in this process")
         return
     if not jobs.enabled(app):
@@ -268,12 +271,25 @@ def create_app(
     # ZEROLAG_RUNTIME=inprocess (e2e/dev only) serves agents inside this process instead.
     if target is None and (target := inprocess.from_env(os.environ)) is not None:
         app.state.owned.append(target.aclose)
-    app.state.target = target if target is not None else default_target(settings.docker_network)
+    target = target if target is not None else default_target(settings.docker_network)
+    # Native agents (chat and io inside Zerolag) answer through the wrapper; containers
+    # go to `target` as before.
+    app.state.target = NativeAwareTarget(target, app)
     # Zerolag's own calls to agent containers (tests pass FakeTarget's transport).
     if agent_http is None:
         agent_http = _agent_client(app.state.target)
         app.state.owned.insert(0, agent_http.aclose)
     app.state.agent_http = agent_http
+    # The native router: every chat and io agent served inside this process, in-process only.
+    native_router.init_state(app)
+    app.state.native_http = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=native_router.build_router(app)),
+        base_url=native_router.NATIVE_BASE,
+        cookies=agent_proxy.no_cookies(),
+        trust_env=False,
+        timeout=AGENT_TIMEOUT_S,
+    )
+    app.state.owned.insert(0, lambda: native_router.close(app))  # first: before the gateway
     app.state.agent_images = set()  # image tags built by this process
     preview.init_state(app)
     deploy.init_state(app)

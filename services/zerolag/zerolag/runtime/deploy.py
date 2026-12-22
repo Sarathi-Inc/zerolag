@@ -1,5 +1,15 @@
-"""Deploying an agent: a long-running `zl-deployed-<slug>` container, reached publicly
-through `/agents/<slug>/…` (see `proxy.py`), plus the package as a zip.
+"""Deploying an agent, reached publicly through `/agents/<slug>/…` (see `proxy.py`), plus the
+package as a zip.
+
+A chat or io agent runs inside Zerolag (`zerolag.agents`): a deploy builds no image and starts
+no container. The record points at the agent's deployed scope (`AgentScope(project,
+"deployed").name()`), with its key and its `agent` model token sealed (so Zerolag needs
+ZEROLAG_SECRET_KEY: without it the deploy is refused before anything changes), and the router
+serves it at once. An agent deployed as a container before moves on its next deploy: its
+history is copied from the container (`agents/legacy.py`), then the container goes (its volume
+stays); a history that can't be read fails the deploy and the container keeps serving.
+
+A long-running (`task`) agent is a `zl-deployed-<slug>` container, as before.
 
 Secrets: the agent's `AGENT_API_KEY` is shown to the person once, when it is made (first
 deploy, or `rotateKey`), and only its hash is stored. Its `agent` model token is stored
@@ -24,31 +34,29 @@ Assumes a single API process, like previews: the per-project lock lives in memor
 import asyncio
 import base64
 import contextlib
-import io
 import logging
 import secrets
-import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import docker.errors
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from zerolag.agents import config as agent_config
+from zerolag.agents import legacy
+from zerolag.agents.scope import AgentScope, is_native
 from zerolag.assistant.runtime import seal
 from zerolag.autonomy import history
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
-from zerolag.generate import templates
 from zerolag.generate.models import Build
-from zerolag.knowledge import jobs, snapshot
 from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
-from zerolag.runtime import agents, images, proxy
+from zerolag.runtime import agents, proxy
 from zerolag.runtime.models import AgentRuntime, slugify
 from zerolag.runtime.target import (
     AGENT_DATA,
@@ -77,14 +85,10 @@ BUSY_MESSAGE = "Zerolag is already deploying this agent."
 DID_NOT_START_MESSAGE = "Your agent didn't start — deploy again."
 IMAGE_FAILED_MESSAGE = "Zerolag couldn't build your agent's image — try again."
 STOPPED_MESSAGE = "The agent stopped — deploy again."
-NO_PACKAGE_MESSAGE = "Build the agent before downloading it."
-LARGE_HEADER = "X-Zerolag-Warning"
-LARGE_SNAPSHOT = (
-    "This agent's documents are large (over 200 MB), so the download and its image are too."
-)
 STOP_FAILED_MESSAGE = "Zerolag couldn't stop your agent — try again."
 NOT_DEPLOYED_MESSAGE = "Deploy the agent before rotating its webhook secret."
 NOT_TASK_MESSAGE = "Only long-running agents have a webhook secret."
+NO_SECRET_KEY_MESSAGE = "Agents need ZEROLAG_SECRET_KEY set."
 
 
 class _NotReady(Exception):
@@ -93,6 +97,20 @@ class _NotReady(Exception):
 
 class _Refused(Exception):
     """A webhook-secret rotation that can't happen; the message is the person's."""
+
+
+class SecretKeyMissing(RuntimeUnavailable):
+    """A chat or io agent keeps its key and token sealed: no key, no deploy (a 503)."""
+
+    def __init__(self) -> None:
+        super().__init__(NO_SECRET_KEY_MESSAGE)
+
+
+def check_secret_key(settings: Any) -> None:
+    try:
+        seal("", settings)
+    except ConnectionsError:
+        raise SecretKeyMissing from None
 
 
 def new_webhook_secret() -> str:
@@ -260,6 +278,15 @@ class _Plan:
     new_secret: bool = False
     actor: str = "owner"  # who moved the agent to this build (its deploy history)
     rollback: bool = False  # the agent's own rollback (never watched)
+    native: bool = False  # a chat or io agent: served inside Zerolag, no container
+    # A native deploy replacing a container: its name (removed once the deploy is live) and,
+    # when it was a chat or io agent, the build it served (its history is copied first).
+    old_container: str | None = None
+    legacy_build_id: str | None = None
+    # Its history is fully inside Zerolag once this deploy is live (copied from the volume
+    # already, or there was none to move): `legacy_copied_at` is set with the switch.
+    # False while a container copy is still owed (`_retire` sets it).
+    moved: bool = True
 
 
 def _sealed(key: str, settings: Any) -> str | None:
@@ -325,9 +352,11 @@ async def _prepare(
     rollback: bool = False,
 ) -> _Plan:
     """The quick part, answered to the request: check the build, fix the slug, choose the
-    key (kept from the running container unless it is new or rotated) and, for a `task`
+    key (kept from the running agent unless it is new or rotated) and, for a `task`
     agent, the webhook secret (the same), and record `deploying` with that key's hash.
-    Nothing slow (image build, start) happens here."""
+    Nothing slow (image build, start, history copy) happens here. A chat or io agent
+    needs the secret key, and one replacing a container needs that container's keys:
+    either missing is refused here, before anything changes."""
     target = app.state.target
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id)
@@ -337,10 +366,38 @@ async def _prepare(
         model = await agents.model_of(s, build)
         tools = await agents.tools_of(s, build)
         task = await agents.task_of(s, build)
+        native = await _native(s, build)
+        current = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
+        previous = current.deployed_container if current else None
+        previous_build = (
+            await s.get(Build, current.deployed_build_id)
+            if current and current.deployed_build_id
+            else None
+        )
+        moves_history = previous_build is not None and await _native(s, previous_build)
+        copied = current is not None and current.legacy_copied_at is not None
+        known_slug = current.slug if current else None
         s.expunge(project)
-    slug = await _assign_slug(app, project)
-    name = container_name("deployed", slug)
-    old = await target.env(name) or {}  # no Docker: refused here, before anything changes
+    old_container = legacy_build_id = None
+    if native:
+        check_secret_key(app.state.settings)
+        name = AgentScope(project_id, "deployed").name()
+        if previous and not is_native(previous):
+            old_container = previous
+        # The keys are read back from the agent running now (sealed, or a container's env).
+        found = await target.env(old_container or name)  # no Docker: refused here
+        if moves_history and not copied and known_slug and previous_build is not None:
+            if old_container and found is not None:
+                legacy_build_id = previous_build.id  # copied from the container, live
+            else:
+                await _move_from_volume(app, project_id, known_slug, previous_build.id, previous)
+        old = found or {}
+        slug = await _assign_slug(app, project)
+    else:
+        slug = await _assign_slug(app, project)
+        name = container_name("deployed", slug)
+        source = previous if previous and is_native(previous) else name
+        old = await target.env(source) or {}  # no Docker: refused here, before anything changes
 
     async with app.state.sessionmaker() as s:
         runtime = await agents.runtime_for(s, project)
@@ -378,6 +435,10 @@ async def _prepare(
             new_secret=new_secret,
             actor=actor,
             rollback=rollback,
+            native=native,
+            old_container=old_container,
+            legacy_build_id=legacy_build_id,
+            moved=legacy_build_id is None,
         )
         runtime.deployed_status = "deploying"
         # Stored now: the key is shown in this answer, before the agent has started. Sealed
@@ -389,35 +450,65 @@ async def _prepare(
     return plan
 
 
+async def _move_from_volume(
+    app: FastAPI, project_id: str, slug: str, build_id: str, previous: str | None
+) -> None:
+    """The agent's container is gone (undeployed, or lost) but its history may still be on
+    its volume: copy it now, before anything changes (a failure refuses the deploy). Before
+    the agent was ever served inside Zerolag the volume is the source of truth; after (its
+    native rows exist), only what is missing is added."""
+    before_switch = not is_native(previous) and not await legacy.has_deployed_rows(app, project_id)
+    await legacy.copy_from_volume(app, project_id, slug, build_id, update=before_switch)
+
+
+async def _native(s: Any, build: Build) -> bool:
+    """Whether the build is a chat or io agent's (served inside Zerolag)."""
+    plan = await agents.plan_of(s, build)
+    return agent_config.is_native_template(str(plan.get("template") or ""))
+
+
+async def _agent_token(s: Any, plan: _Plan) -> tuple[str, ModelToken, bool]:
+    """The agent's model token: the running agent's (read back from it) while it still fits
+    the build, else a new one. (plaintext, row, whether it is new); not committed."""
+    token = await s.get(ModelToken, plan.token_id) if plan.token_id else None
+    plaintext = plan.old_env.get("MODEL_API_KEY", "")
+    if (
+        token is not None
+        and token.revoked_at is None
+        and plaintext
+        and hash_token(plaintext) == token.token_hash
+        and (token.tools or []) == plan.tools  # a token holds its own build's tools
+        and token.long_running == plan.task  # and its own plan's limits
+        and token.max_tool_calls == plan.max_tool_calls
+    ):
+        return plaintext, token, False
+    plaintext, token = await issue_token(
+        s,
+        plan.owner_id,
+        "agent",
+        TOKEN_NAME,
+        agent_id=plan.runtime_id,
+        tools=plan.tools,
+        max_tool_calls=plan.max_tool_calls,
+        long_running=plan.task,
+    )
+    return plaintext, token, True
+
+
 async def _finish(app: FastAPI, plan: _Plan) -> None:
     """The slow part, in the background: build the image, start the container with the
-    plan's key, wait for /health, then record `running` (or `failed` with the cause)."""
+    plan's key, wait for /health, then record `running` (or `failed` with the cause). A chat
+    or io agent has none of that: `_finish_native`."""
+    if plan.native:
+        await _finish_native(app, plan)
+        return
     name = plan.name
     issued_token: str | None = None  # a token this deploy made, revoked if it fails
     try:
         tag = await agents.ensure_image(app, plan.slug, plan.build_id)
         async with app.state.sessionmaker() as s:
-            token = await s.get(ModelToken, plan.token_id) if plan.token_id else None
-            plaintext = plan.old_env.get("MODEL_API_KEY", "")
-            if (
-                token is None
-                or token.revoked_at is not None
-                or not plaintext
-                or hash_token(plaintext) != token.token_hash
-                or (token.tools or []) != plan.tools  # a token holds its own build's tools
-                or token.long_running != plan.task  # and its own plan's limits
-                or token.max_tool_calls != plan.max_tool_calls
-            ):
-                plaintext, token = await issue_token(
-                    s,
-                    plan.owner_id,
-                    "agent",
-                    TOKEN_NAME,
-                    agent_id=plan.runtime_id,
-                    tools=plan.tools,
-                    max_tool_calls=plan.max_tool_calls,
-                    long_running=plan.task,
-                )
+            plaintext, token, issued = await _agent_token(s, plan)
+            if issued:
                 issued_token = token.id
             await s.commit()
             new_token_id = token.id
@@ -458,6 +549,98 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
         runtime.deployed_at = _now()
         runtime.last_error = None
         await _record_live(s, plan)
+        await s.commit()
+
+
+async def _finish_native(app: FastAPI, plan: _Plan) -> None:
+    """A chat or io agent goes live in one commit: a container's history copied first (when
+    it replaces one), the token kept or issued, key and token sealed, the record pointed at
+    the deployed scope. Then the container it replaced goes."""
+    settings = app.state.settings
+    try:
+        if plan.old_container and plan.legacy_build_id:
+            await legacy.copy_from_container(
+                app, plan.project_id, plan.old_container, plan.legacy_build_id
+            )
+        retired_token: str | None = None
+        async with app.state.sessionmaker() as s:
+            plaintext, token, _issued = await _agent_token(s, plan)
+            runtime = await s.get(AgentRuntime, plan.runtime_id)
+            assert runtime is not None
+            if plan.token_id and plan.token_id != token.id:  # replaced: the old one is dead
+                if plan.old_container:
+                    retired_token = plan.token_id  # once its container has stopped
+                else:
+                    await _revoke(s, plan.token_id)
+            if plan.moved and runtime.legacy_copied_at is None:
+                runtime.legacy_copied_at = _now()
+            runtime.deployed_build_id = plan.build_id
+            runtime.deployed_container = plan.name
+            runtime.deployed_status = "running"
+            runtime.agent_key_hash = hash_token(plan.key)
+            runtime.agent_key_sealed = seal(plan.key, settings)
+            runtime.agent_token_sealed = seal(plaintext, settings)
+            runtime.agent_token_id = token.id
+            runtime.deployed_at = _now()
+            runtime.last_error = None
+            await _record_live(s, plan)
+            await s.commit()  # a token issued here exists only once this commits
+    except BaseException as e:
+        log.warning("deploy of %s failed: %r", plan.project_id, e)
+        await _shielded(_failed(app, plan, None, e))
+        raise
+    if plan.old_container:
+        await _retire(app, plan, retired_token)
+
+
+async def _revoke(s: Any, token_id: str) -> None:
+    token = await s.get(ModelToken, token_id)
+    if token is not None and token.revoked_at is None:
+        token.revoked_at = _now()
+
+
+async def _retire(app: FastAPI, plan: _Plan, retired_token: str | None) -> None:
+    """Stop the container a native deploy replaced, then revoke the token it alone used (its
+    requests in flight keep their model access until it stops), copy once more (the runs it
+    served between the first copy and the switch; only what is missing), mark the history
+    moved and remove the container; its volume stays. If the stop or the copy fails, the
+    container is left and `legacy_copied_at` stays empty: the next startup copies again
+    before any orphan sweep."""
+    old = plan.old_container
+    assert old is not None
+    stopped = True
+    try:
+        await app.state.target.stop(old)
+    except Exception as e:  # noqa: BLE001 - the deploy is live; only the clean-up waits
+        stopped = False
+        log.warning("could not stop %s after moving it inside Zerolag: %r", old, e)
+    if retired_token is not None:
+        with contextlib.suppress(Exception):
+            async with app.state.sessionmaker() as s:
+                await _revoke(s, retired_token)
+                await s.commit()
+    if not stopped:
+        return
+    if plan.legacy_build_id:
+        try:
+            await legacy.copy_from_container(
+                app, plan.project_id, old, plan.legacy_build_id, update=False
+            )
+            await _mark_moved(app, plan.project_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not copy %s's last runs; startup tries again: %r", old, e)
+            return
+    try:
+        await app.state.target.remove(old)
+    except Exception as e:  # noqa: BLE001
+        log.warning("could not remove %s after moving it inside Zerolag: %r", old, e)
+
+
+async def _mark_moved(app: FastAPI, project_id: str) -> None:
+    async with app.state.sessionmaker() as s:
+        runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
+        if runtime is not None and runtime.legacy_copied_at is None:
+            runtime.legacy_copied_at = _now()
         await s.commit()
 
 
@@ -517,6 +700,9 @@ async def _failed(
     """Record why the deploy failed. When the previous container still serves (the deploy
     failed before replacing it) the record stays `running`, with the old key's hash back
     and the cause in `error`; otherwise it is `failed` with the cause."""
+    if plan.native:
+        await _failed_native(app, plan, error)
+        return
     name = plan.name
     started = await _status(app, name)
     message = _failure_message(error)
@@ -548,6 +734,24 @@ async def _failed(
         await s.commit()
 
 
+async def _failed_native(app: FastAPI, plan: _Plan, error: BaseException) -> None:
+    """A native deploy changes the record only in its last commit, so the agent that served
+    before still does: it stays `running` (with its own key) when it was, and a container it
+    would have replaced still runs. Otherwise the record is `failed`. The cause is kept."""
+    serving = plan.before == "running" and (
+        plan.old_container is None or await _status(app, plan.old_container) == "running"
+    )
+    async with app.state.sessionmaker() as s:
+        runtime = await s.get(AgentRuntime, plan.runtime_id)
+        if runtime is not None:
+            runtime.deployed_status = "running" if serving else "failed"
+            if serving:
+                runtime.agent_key_hash = plan.key_hash_before
+                runtime.agent_key_sealed = plan.key_sealed_before
+            runtime.last_error = _failure_message(error)
+        await s.commit()
+
+
 async def _status(app: FastAPI, name: str) -> str:
     try:
         return await app.state.target.status(name)
@@ -566,7 +770,7 @@ async def _undeploy(app: FastAPI, project_id: str) -> AgentRuntime | None:
         runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
         if runtime is None:
             return None
-        if runtime.slug:
+        if runtime.slug and not is_native(runtime.deployed_container):
             await app.state.target.remove(container_name("deployed", runtime.slug))
         if runtime.agent_token_id:
             token = await s.get(ModelToken, runtime.agent_token_id)
@@ -578,6 +782,7 @@ async def _undeploy(app: FastAPI, project_id: str) -> AgentRuntime | None:
         runtime.agent_token_id = None
         runtime.agent_key_hash = None  # the key went with the container
         runtime.agent_key_sealed = None
+        runtime.agent_token_sealed = None
         runtime.last_error = None
         await s.commit()
         await s.refresh(runtime)
@@ -644,16 +849,48 @@ async def settle(app: FastAPI, project_id: str) -> None:
             await asyncio.shield(task)
 
 
+async def _resume_move(app: FastAPI, project_id: str, slug: str) -> bool:
+    """Copy what a native agent's old container (or, once it is gone, its volume) still holds
+    that isn't inside Zerolag yet; only missing rows are added (the switch is behind us).
+    Whether the history is now fully moved."""
+    old = container_name("deployed", slug)
+    try:
+        if await app.state.target.status(old) != "missing":
+            await app.state.target.stop(old)
+            await legacy.copy_from_container(
+                app, project_id, old, legacy.UNKNOWN_BUILD, update=False
+            )
+        else:
+            await legacy.copy_from_volume(app, project_id, slug, legacy.UNKNOWN_BUILD, update=False)
+    except Exception as e:  # noqa: BLE001 - retried at the next startup
+        log.warning("could not finish moving %s inside Zerolag: %r", project_id, e)
+        return False
+    return True
+
+
 async def startup(app: FastAPI) -> None:
     """Deployed containers keep running across restarts (`unless-stopped`). A record that
     says running whose container is gone or exited becomes failed; a deploy cut short by the
-    restart is settled by what its container is doing now. Then, and only once the records
-    were read, deployed containers no record knows of (left by a wiped database) go."""
+    restart is settled by what its container is doing now. A native agent has no container:
+    its record is never failed for that, and a redeploy cut short leaves it running as it
+    was. A native agent whose container days' history isn't fully copied yet (the deploy's
+    last copy failed) is copied again, and its old container is kept until that works. Then,
+    and only once the records were read, deployed containers no record knows of (left by a
+    wiped database, or replaced by a native deploy) go."""
     try:
         keep: set[str] = set()
         async with app.state.sessionmaker() as s:
             rows = list(await s.scalars(select(AgentRuntime)))
             for runtime in rows:
+                if (
+                    is_native(runtime.deployed_container)
+                    and runtime.slug
+                    and runtime.legacy_copied_at is None
+                ):
+                    if await _resume_move(app, runtime.project_id, runtime.slug):
+                        runtime.legacy_copied_at = _now()
+                    else:
+                        keep.add(container_name("deployed", runtime.slug))
                 name = runtime.deployed_container or (
                     container_name("deployed", runtime.slug) if runtime.slug else None
                 )
@@ -661,6 +898,9 @@ async def startup(app: FastAPI) -> None:
                     continue
                 keep.add(name)
                 if runtime.deployed_status not in ("running", "deploying"):
+                    continue
+                if is_native(name):
+                    runtime.deployed_status = "running"  # it changes only when a deploy ends
                     continue
                 status = await app.state.target.status(name)
                 if status != "running":
@@ -751,62 +991,3 @@ async def undeploy_route(request: Request, _json: Json, project: Owned) -> dict[
         log.warning("undeploy of %s failed: %s", project.id, e)
         raise HTTPException(status_code=503, detail=STOP_FAILED_MESSAGE) from None
     return await _view_of(app, runtime)
-
-
-REBUILD_MESSAGE = "Build the agent again to download it."
-
-
-def _shippable(path: str) -> bool:
-    """Defence in depth: a package never holds secrets, but no `.env*` file (other than
-    `.env.example`) and no path outside the package ever leaves anyway."""
-    try:
-        images._safe(path)
-    except ValueError:
-        return False
-    return not any(p.startswith(".env") and p != ".env.example" for p in path.split("/"))
-
-
-def _add(z: zipfile.ZipFile, name: str, data: bytes | str) -> None:
-    """One file in the package, readable by others: `writestr` with a plain name stores 0600,
-    and the non-root user in the image could not read the unzipped files."""
-    info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-    info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = (0o755 if name.endswith(".sh") else 0o644) << 16
-    z.writestr(info, data)
-
-
-@router.get("/{project_id}/package.zip")
-async def package_zip(request: Request, project: Owned) -> Response:
-    async with request.app.state.sessionmaker() as s:
-        build = await agents.current_build(s, project.id)
-        if build is None:
-            raise HTTPException(status_code=409, detail=NO_PACKAGE_MESSAGE)
-        files = await images.package_files(s, build.id)
-        knowledge = None
-        if templates.uses_knowledge(await agents.tools_of(s, build)):
-            # Downloaded, the agent searches its documents itself: the snapshot as they are
-            # now, and the package files that install and explain that search.
-            embedder, _ = await jobs.models(request.app)
-            try:
-                knowledge = await snapshot.export_snapshot(
-                    s, project.id, embed_query=embedder.embed_query
-                )
-            except snapshot.SnapshotTooLarge as e:
-                raise HTTPException(status_code=409, detail=str(e)) from None
-            variants = await images.standalone_variants(s, build.id)
-            if not variants:
-                raise HTTPException(status_code=409, detail=REBUILD_MESSAGE)
-            files = {**files, **{p: c for p, c in variants.items() if p in files}}
-    folder = slugify(project.title, set())
-    headers = {"Content-Disposition": f'attachment; filename="{folder}.zip"'}
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for path in sorted(files):
-            if _shippable(path):
-                _add(z, f"{folder}/{path}", files[path])
-        if knowledge is not None:
-            for name in sorted(knowledge.files):
-                _add(z, f"{folder}/knowledge/{name}", knowledge.files[name])
-            if knowledge.large:
-                headers[LARGE_HEADER] = LARGE_SNAPSHOT
-    return Response(buf.getvalue(), media_type="application/zip", headers=headers)

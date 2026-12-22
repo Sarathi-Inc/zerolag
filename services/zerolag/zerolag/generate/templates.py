@@ -45,11 +45,6 @@ def tool_specs(names: list[str]) -> list[dict[str, Any]]:
     ]
 
 
-def uses_knowledge(tools: Any) -> bool:
-    """Whether a plan's tools include knowledge_search."""
-    return isinstance(tools, list | tuple) and "knowledge_search" in tools
-
-
 def template_version(name: str) -> str:
     """The template's version as stamped into agent.yaml, e.g. "1.0"."""
     return str(manifest(name)["version"])
@@ -83,11 +78,9 @@ def context(
     *,
     build_id: str = "local",
     catalog: Catalog | None = None,
-    standalone: bool = False,
     skills: Sequence[SkillDoc] = (),
 ) -> dict[str, Any]:
-    """What the skeleton's templates are rendered with. `standalone`: the package as
-    downloaded (see `standalone_files`), not as Zerolag builds and hosts it."""
+    """What the skeleton's templates are rendered with."""
     return {
         "build": build_id,
         "model_prices": model_prices(prd.model_tier.model_id, catalog),
@@ -101,10 +94,8 @@ def context(
         "skills": [
             {"name": s.name, "description": s.description, "version": s.version} for s in skills
         ],
-        # A downloaded knowledge agent searches its knowledge/ snapshot itself, so its package
-        # also gets numpy and fastembed, the embedding model in its image, and a README
-        # section. Hosted on Zerolag it searches through the gateway: none of that.
-        "knowledge": standalone and uses_knowledge(prd.tools),
+        # Knowledge search runs through Zerolag's gateway: the skeletons' offline-search blocks stay off.
+        "knowledge": False,
     }
 
 
@@ -114,7 +105,6 @@ def render(
     *,
     build_id: str = "local",
     catalog: Catalog | None = None,
-    standalone: bool = False,
     skills: Sequence[SkillDoc] = (),
 ) -> dict[str, str]:
     """Every file of the agent package, keyed by path. Slots are inserted verbatim. `skills`
@@ -127,9 +117,7 @@ def render(
         keep_trailing_newline=True,
         autoescape=False,
     )
-    context_ = context(
-        prd, build_id=build_id, catalog=catalog, standalone=standalone, skills=skills
-    )
+    context_ = context(prd, build_id=build_id, catalog=catalog, skills=skills)
     files: dict[str, str] = {}
     for shared, into in SHARED_DIRS.items():
         root = TEMPLATES_DIR / "_shared" / shared
@@ -154,25 +142,3 @@ def render(
         for rel, text in doc.files.items():
             files[f"skills/{doc.name}/{rel}"] = text
     return files
-
-
-# The files a standalone render can change (knowledge agents only).
-STANDALONE_PATHS = ("Dockerfile", "pyproject.toml", "README.md")
-
-
-def standalone_files(
-    prd: PrdView,
-    files: dict[str, str],
-    *,
-    build_id: str = "local",
-    catalog: Catalog | None = None,
-    skills: Sequence[SkillDoc] = (),
-) -> dict[str, str]:
-    """A built package as downloaded: for a knowledge agent, its Dockerfile, pyproject.toml
-    and README.md rendered for standalone use (the search dependencies, the model baked into
-    the image, how knowledge works offline). Every other file, and every other agent's
-    package, is returned as built."""
-    if not uses_knowledge(prd.tools):
-        return files
-    rendered = render(prd, {}, build_id=build_id, catalog=catalog, standalone=True, skills=skills)
-    return {**files, **{p: rendered[p] for p in STANDALONE_PATHS if p in files}}

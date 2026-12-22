@@ -5,6 +5,8 @@ import asyncio
 import json
 
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import select
 from test_builder_employees import employee_prd
 from test_builder_loop import QUESTION, Script, _msg, tool
@@ -13,7 +15,12 @@ from test_generate_build import Upstream as BuildUpstream
 from test_generate_build import _project as _plan_project
 from test_prd import prd_data
 from test_runtime_preview import Upstream as PreviewUpstream
-from test_runtime_preview import _ready_project, _tokens, agents  # noqa: F401  (fixture)
+from test_runtime_preview import (  # noqa: F401  (fixtures)
+    _close_native,
+    _ready_project,
+    _tokens,
+    agents,
+)
 from test_sharing_routes import _join
 
 from zerolag.accounts.models import User
@@ -139,13 +146,16 @@ async def test_collaborator_test_session_runs_as_the_owner(
     agents,  # noqa: F811
 ):
     PreviewUpstream(upstream_mock)
+    key = SecretStr(Fernet.generate_key().decode())  # chat agents need Zerolag's secret key
+    app.state.settings = app.state.settings.model_copy(update={"zerolag_secret_key": key})
     owner, oid = await _login(app)
     pid, _bid = await _ready_project(app, oid)
     helper, _hid = await _join(app, owner, pid)
     r = await helper.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 200, r.text
-    container = fake_target.containers[f"zl-preview-{pid}"]
-    assert container.labels["zerolag.owner"] == oid
+    assert fake_target.containers == {}  # a chat agent's session runs inside Zerolag
+    session = app.state.previews[(pid, oid)]  # the owner's own session
+    assert session.owner_id == oid and session.person_id == oid  # run as the owner
     [token] = await _tokens(app, oid)
     assert token.owner_id == oid
     r = await helper.post(f"/api/projects/{pid}/preview/runs", json={"input": "refund"})
@@ -453,7 +463,6 @@ OWNER_ONLY = [
     ("POST", "/api/projects/{pid}/deployment/webhook-secret", {}),
     ("GET", "/api/projects/{pid}/deployment", None),
     ("POST", "/api/projects/{pid}/undeploy", {}),
-    ("GET", "/api/projects/{pid}/package.zip", None),
     # autonomy
     ("GET", "/api/projects/{pid}/autonomy", None),
     ("PUT", "/api/projects/{pid}/autonomy", {"mode": "off"}),

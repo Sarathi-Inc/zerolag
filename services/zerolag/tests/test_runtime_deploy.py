@@ -1,11 +1,10 @@
-"""Deploying agents: FakeTarget runs the real rendered agent in-process, and the public
-proxy at /agents/<slug>/… reaches it (REST, MCP over streamable HTTP, A2A)."""
+"""Deploying agents: a chat or io agent is served inside Zerolag (the native router) and a
+long-running (`task`) agent is a FakeTarget container; the public proxy at /agents/<slug>/…
+reaches either (REST, MCP over streamable HTTP, A2A)."""
 
 import asyncio
 import copy
-import io
 import json
-import zipfile
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -14,14 +13,20 @@ from uuid import uuid4
 import httpx
 import httpx2
 import pytest
+from cryptography.fernet import Fernet
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from pydantic import SecretStr
 from sqlalchemy import select
 from test_generate_runner import PRD, Upstream, package
 
+from zerolag.agents import router as native_router
+from zerolag.agents.scope import AgentScope
+from zerolag.assistant.runtime import seal, unseal
 from zerolag.builder.client import BASE_URL
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
+from zerolag.config import Settings
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.runner import InProcessAgent
 from zerolag.proxy.tokens import ModelToken, hash_token
@@ -37,12 +42,36 @@ from zerolag.runtime.target import (
 
 PW = "correct-horse-battery"
 PUBLIC = "http://localhost:8000/agents"
+NAME = "zl-deployed-refund-helper"  # a task agent's container
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """Chat and io agents keep their key and model token sealed: Zerolag needs its key."""
+    return settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+
+
+@pytest.fixture(autouse=True)
+async def _close_native(app):
+    yield
+    await native_router.shutdown(app)
+
+
+def native_name(pid: str) -> str:
+    return AgentScope(pid, "deployed").name()
+
+
+def opened(app, sealed: str | None) -> str:
+    return unseal(sealed, app.state.settings)
 
 
 @pytest.fixture
 async def agents(app, fake_target: FakeTarget):
-    """Each container is the rendered refund agent, in-process; its model calls go through
-    this Zerolag app's gateway (answered by the upstream mock)."""
+    """A container (only a task agent has one now) is the rendered refund agent, in-process;
+    its model calls go through this Zerolag app's gateway (answered by the upstream mock).
+    Chat and io agents are served by the native router through the same gateway."""
     gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
     files, _ = package()
     made: list[InProcessAgent] = []
@@ -157,25 +186,22 @@ async def test_deploy_shows_the_key_once(app, upstream_mock, fake_target, agents
     }
     assert datetime.fromisoformat(out["deployedAt"]) <= datetime.now(UTC)
 
-    container = fake_target.containers["zl-deployed-refund-helper"]
-    assert container.role == "deployed"
-    assert container.labels["zerolag.owner"] == owner
-    assert container.labels["zerolag.project"] == pid
-    assert container.image.startswith("zerolag-agent/refund-helper:")
-    assert container.env["AGENT_API_KEY"] == key
-    assert container.env["PUBLIC_URL"] == base
-    assert container.env["MODEL"] == PRD["modelTier"]["modelId"]
-    assert container.env["MODEL_BASE_URL"] == app.state.settings.agent_gateway_url
-    assert "DATABASE_URL" not in container.env
-
+    # Served inside Zerolag: no image, no container.
+    assert fake_target.containers == {} and fake_target.images == {}
     rt = await runtime(app, pid)
     assert rt is not None
+    assert rt.owner_id == owner and rt.deployed_container == native_name(pid)
     [token] = await agent_tokens(app, owner)
     assert token.agent_id == rt.id and token.revoked_at is None
-    assert token.token_hash == hash_token(container.env["MODEL_API_KEY"])
-    # Only the key's hash is stored.
+    assert token.token_hash == hash_token(opened(app, rt.agent_token_sealed))
+    # The key is stored as its hash and sealed, never in the clear.
     assert rt.agent_key_hash == hash_token(key)
+    assert opened(app, rt.agent_key_sealed) == key
     assert key not in json.dumps({k: str(v) for k, v in vars(rt).items()})
+    # The agent runs the plan's model and knows its public address.
+    async with public_client(app) as pub:
+        card = (await pub.get("/agents/refund-helper/.well-known/agent-card.json")).json()
+    assert card["url"] == f"{base}/a2a"
 
     again = await c.get(f"/api/projects/{pid}/deployment")
     assert again.status_code == 200
@@ -276,22 +302,19 @@ async def test_a2a_1_0_through_the_public_proxy(app, upstream_mock, agents):
     await c.aclose()
 
 
-async def test_redeploy_replaces_the_container_and_keeps_the_key(
-    app, upstream_mock, fake_target, agents
-):
+async def test_redeploy_keeps_the_key_and_token(app, upstream_mock, fake_target, agents):
     c, owner, pid, out = await deployed(app, upstream_mock)
-    name = "zl-deployed-refund-helper"
-    first = fake_target.containers[name]
+    first = await runtime(app, pid)
     [token] = await agent_tokens(app, owner)
 
     r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200, r.text
     assert "apiKey" not in r.json() and shown["status"] == "running"
-    second = fake_target.containers[name]
-    assert second.id != first.id
-    assert [n for n, x in fake_target.containers.items() if x.role == "deployed"] == [name]
-    assert second.env["AGENT_API_KEY"] == out["apiKey"]
-    assert second.env["MODEL_API_KEY"] == first.env["MODEL_API_KEY"]
+    second = await runtime(app, pid)
+    assert second.deployed_container == native_name(pid) and fake_target.containers == {}
+    assert second.deployed_at > first.deployed_at
+    assert opened(app, second.agent_key_sealed) == out["apiKey"]
+    assert opened(app, second.agent_token_sealed) == opened(app, first.agent_token_sealed)
     assert [t.id for t in await agent_tokens(app, owner)] == [token.id]
     async with public_client(app) as pub:
         ok = await pub.post(
@@ -301,11 +324,14 @@ async def test_redeploy_replaces_the_container_and_keeps_the_key(
     await c.aclose()
 
 
-async def test_redeploy_after_the_container_vanished_makes_new_secrets(
+async def test_redeploy_when_the_sealed_keys_cant_be_read_makes_new_secrets(
     app, upstream_mock, fake_target, agents
 ):
     c, owner, pid, out = await deployed(app, upstream_mock)
-    del fake_target.containers["zl-deployed-refund-helper"]  # its env (the keys) went with it
+    # ZEROLAG_SECRET_KEY changed: the sealed key and token can't be opened any more.
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
     r, _ = await deploy_now(app, c, pid)
     assert r.status_code == 200
     new_key = r.json()["apiKey"]
@@ -315,6 +341,13 @@ async def test_redeploy_after_the_container_vanished_makes_new_secrets(
     rt = await runtime(app, pid)
     assert rt is not None and rt.agent_token_id == new.id
     assert rt.agent_key_hash == hash_token(new_key)
+    assert opened(app, rt.agent_key_sealed) == new_key
+    assert hash_token(opened(app, rt.agent_token_sealed)) == new.token_hash
+    async with public_client(app) as pub:
+        ok = await pub.post(
+            "/agents/refund-helper/v1/runs", json={"input": "hi"}, headers=bearer(new_key)
+        )
+    assert ok.status_code == 200, ok.text
     await c.aclose()
 
 
@@ -339,9 +372,12 @@ async def test_undeploy_stops_the_agent(app, upstream_mock, fake_target, agents)
     r = await c.post(f"/api/projects/{pid}/undeploy", json={})
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "stopped" and r.json()["slug"] == "refund-helper"
-    assert "zl-deployed-refund-helper" not in fake_target.containers
+    assert NAME not in fake_target.containers
     [token] = await agent_tokens(app, owner)
     assert token.revoked_at is not None
+    rt = await runtime(app, pid)
+    assert rt.deployed_container is None
+    assert (rt.agent_key_hash, rt.agent_key_sealed, rt.agent_token_sealed) == (None, None, None)
     async with public_client(app) as pub:
         gone = await pub.post(
             "/agents/refund-helper/v1/runs", json={"input": "hi"}, headers=bearer(out["apiKey"])
@@ -363,15 +399,15 @@ async def test_double_deploy_is_409(app, upstream_mock, fake_target, agents, mon
     pid, _ = await ready_project(app, owner)
     release = asyncio.Event()
     entered = asyncio.Event()
-    real_build = fake_target.build
+    real_token = deploy._agent_token
 
-    async def slow_build(tag: str, files: dict[str, str]) -> str:
+    async def slow_token(s, plan):
         entered.set()
         await release.wait()
-        return await real_build(tag, files)
+        return await real_token(s, plan)
 
-    monkeypatch.setattr(fake_target, "build", slow_build)
-    # The first answers while its image is still building: with the key, `deploying`.
+    monkeypatch.setattr(deploy, "_agent_token", slow_token)
+    # The first answers while it is still going live: with the key, `deploying`.
     first = await asyncio.wait_for(c.post(f"/api/projects/{pid}/deploy", json={}), 5)
     assert first.status_code == 200
     assert first.json()["status"] == "deploying" and first.json()["apiKey"].startswith("zla_")
@@ -407,24 +443,33 @@ async def test_not_ready_is_409(app, agents):
     await c.aclose()
 
 
-async def test_no_docker_is_503(app, agents):
-    app.state.target = Unavailable()
+async def test_no_docker_is_503_for_a_task_agent(app, upstream_mock, agents):
+    """Without Docker a task agent can't deploy; a chat agent needs no Docker."""
+    from test_runtime_preview import _ready_task_project
+
+    Upstream(upstream_mock)
+    app.state.target.inner = Unavailable()  # under the native wrapper
     c, owner = await login(app)
-    pid, _ = await ready_project(app, owner)
+    pid, _ = await _ready_task_project(app, owner)
     r = await c.post(f"/api/projects/{pid}/deploy", json={})
     assert r.status_code == 503 and r.json() == {"detail": UNAVAILABLE_MESSAGE}
     assert await agent_tokens(app, owner) == []
+    chat, _ = await ready_project(app, owner)
+    r, shown = await deploy_now(app, c, chat)
+    assert r.status_code == 200 and shown["status"] == "running", shown
     await c.aclose()
 
 
 async def test_agent_that_never_gets_healthy_fails(app, fake_target, monkeypatch):
+    from test_runtime_preview import _ready_task_project
+
     fake_target.app_factory = lambda env: None
     monkeypatch.setattr(deploy, "HEALTH_TIMEOUT_S", 0.2)
     c, owner = await login(app)
-    pid, _ = await ready_project(app, owner)
+    pid, _ = await _ready_task_project(app, owner)
     r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200
-    assert "zl-deployed-refund-helper" not in fake_target.containers
+    assert NAME not in fake_target.containers
     assert all(t.revoked_at is not None for t in await agent_tokens(app, owner))
     assert shown["status"] == "failed"
     assert shown["error"] == "Your agent didn't start — deploy again."
@@ -437,19 +482,19 @@ async def test_agent_that_never_gets_healthy_fails(app, fake_target, monkeypatch
 
 async def test_another_user_gets_404(app, upstream_mock, fake_target, agents):
     c, _, pid, _ = await deployed(app, upstream_mock)
-    before = fake_target.containers["zl-deployed-refund-helper"].id
+    before = (await runtime(app, pid)).deployed_at
     other, _ = await login(app)
     for method, path, body in [
         ("POST", "deploy", {}),
         ("POST", "deploy", {"rotateKey": True}),
         ("GET", "deployment", None),
         ("POST", "undeploy", {}),
-        ("GET", "package.zip", None),
     ]:
         r = await other.request(method, f"/api/projects/{pid}/{path}", json=body)
         assert r.status_code == 404, (method, path, r.status_code)
-    assert fake_target.containers["zl-deployed-refund-helper"].id == before
-    assert (await runtime(app, pid)).deployed_status == "running"
+    rt = await runtime(app, pid)
+    assert rt.deployed_at == before and rt.deployed_container == native_name(pid)
+    assert rt.deployed_status == "running"
     await c.aclose()
     await other.aclose()
 
@@ -497,69 +542,37 @@ async def test_a_slug_taken_concurrently_is_retried(app, upstream_mock, agents, 
     await c.aclose()
 
 
-async def test_package_zip(app, upstream_mock, agents):
-    c, _, pid, out = await deployed(app, upstream_mock)
-    files, _ = package()
-    r = await c.get(f"/api/projects/{pid}/package.zip")
-    assert r.status_code == 200
-    assert r.headers["content-type"] == "application/zip"
-    assert r.headers["content-disposition"] == 'attachment; filename="refund-helper.zip"'
-    z = zipfile.ZipFile(io.BytesIO(r.content))
-    names = z.namelist()
-    assert sorted(names) == sorted(f"refund-helper/{p}" for p in files)
-    assert "refund-helper/.env.example" in names
-    assert not any(n.endswith("/.env") for n in names)
-    container = app.state.target.containers["zl-deployed-refund-helper"]
-    blob = b"".join(z.read(n) for n in names)
-    for secret in (out["apiKey"], container.env["MODEL_API_KEY"], "test-upstream-key"):
-        assert secret.encode() not in blob
-    assert z.read("refund-helper/prompt.md").decode() == files["prompt.md"]
-    # unzipped, every file must be readable by the image's non-root user
-    for info in z.infolist():
-        assert (info.external_attr >> 16) & 0o044 == 0o044, info.filename
-    await c.aclose()
-
-
-async def test_package_zip_needs_a_ready_build(app):
-    c, owner = await login(app)
-    async with app.state.sessionmaker() as s:
-        p = Project(owner_id=owner, title="x", prompt="x")
-        s.add(p)
-        await s.commit()
-    r = await c.get(f"/api/projects/{p.id}/package.zip")
-    assert r.status_code == 409
-    await c.aclose()
-
-
-async def test_package_zip_never_ships_a_dotenv(app):
-    c, owner = await login(app)
-    pid, bid = await ready_project(app, owner)
-    async with app.state.sessionmaker() as s:
-        for path in (".env", ".env.local", "app/.env.production", "../escape", "/abs", "a//b"):
-            s.add(BuildFile(build_id=bid, path=path, content="AGENT_API_KEY=leak"))
-        await s.commit()
-    r = await c.get(f"/api/projects/{pid}/package.zip")
-    names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
-    files, _ = package()
-    assert sorted(names) == sorted(f"refund-helper/{p}" for p in files)  # only the package
-    assert "refund-helper/.env.example" in names and b"leak" not in r.content
-    await c.aclose()
-
-
 # --- startup --------------------------------------------------------------------------------
 
 
-async def test_startup_marks_vanished_agents_failed(app, upstream_mock, fake_target, agents):
-    c, _, pid, _ = await deployed(app, upstream_mock)
-    _, _, other_pid, _ = await deployed(app, upstream_mock)  # "refund-helper-2"
-    kept = fake_target.containers["zl-deployed-refund-helper"].id
+async def test_startup_marks_vanished_agents_failed(app, upstream_mock, fake_target, task_stub):
+    """A task agent whose container is gone is failed; a native agent has no container and
+    stays running."""
+    c, _, pid, _ = await task_deployed(app)  # "refund-helper"
+    _, _, other_pid, _ = await task_deployed(app)  # "refund-helper-2"
+    _, _, native_pid, _ = await deployed(app, upstream_mock)  # "refund-helper-3", no container
+    kept = fake_target.containers[NAME].id
     del fake_target.containers["zl-deployed-refund-helper-2"]
     async with app.router.lifespan_context(app):
-        assert fake_target.containers["zl-deployed-refund-helper"].id == kept  # left alone
+        assert fake_target.containers[NAME].id == kept  # left alone
         assert (await runtime(app, pid)).deployed_status == "running"
         gone = await runtime(app, other_pid)
         assert gone.deployed_status == "failed"
         assert gone.last_error == "The agent stopped — deploy again."
+        native = await runtime(app, native_pid)
+        assert native.deployed_status == "running" and native.last_error is None
+    await c.aclose()
+
+
+async def test_startup_settles_a_native_deploy_cut_short(app, upstream_mock, agents):
+    c, _, pid, _ = await deployed(app, upstream_mock)
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        rt.deployed_status = "deploying"  # the API stopped before the redeploy's last commit
+        await s.commit()
+    await deploy.startup(app)
+    rt = await runtime(app, pid)
+    assert rt.deployed_status == "running" and rt.deployed_container == native_name(pid)
     await c.aclose()
 
 
@@ -589,11 +602,11 @@ async def test_local_docker_reads_env_of_managed_containers_only():
         await Unavailable().env("x")
 
 
-async def test_a_failed_redeploy_keeps_its_cause(app, upstream_mock, fake_target, agents):
+async def test_a_failed_redeploy_keeps_its_cause(app, fake_target, task_stub):
     from zerolag.runtime.target import BuildFailed
 
-    c, _, pid, _ = await deployed(app, upstream_mock)
-    del fake_target.containers["zl-deployed-refund-helper"]
+    c, _, pid, _ = await task_deployed(app)
+    del fake_target.containers[NAME]
     app.state.agent_images.clear()
 
     async def broken(tag: str, files: dict[str, str]) -> str:
@@ -607,22 +620,21 @@ async def test_a_failed_redeploy_keeps_its_cause(app, upstream_mock, fake_target
     await c.aclose()
 
 
-async def test_redeploy_of_a_new_build_keeps_the_previous_image(
-    app, upstream_mock, fake_target, agents
-):
-    c, owner, pid, _ = await deployed(app, upstream_mock)
-    old_image = fake_target.containers["zl-deployed-refund-helper"].image
-    files, _ = package()
+async def test_redeploy_of_a_new_build_keeps_the_previous_image(app, fake_target, task_stub):
+    c, owner, pid, _ = await task_deployed(app)
+    old_image = fake_target.containers[NAME].image
+    deployed_build = (await runtime(app, pid)).deployed_build_id
     async with app.state.sessionmaker() as s:
         b = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
         s.add(b)
         await s.flush()
-        s.add_all(BuildFile(build_id=b.id, path=k, content=v) for k, v in files.items())
+        files = await s.scalars(select(BuildFile).where(BuildFile.build_id == deployed_build))
+        s.add_all(BuildFile(build_id=b.id, path=f.path, content=f.content) for f in files)
         await s.commit()
         new_id = b.id
     r, _ = await deploy_now(app, c, pid)
     assert r.status_code == 200
-    new_image = fake_target.containers["zl-deployed-refund-helper"].image
+    new_image = fake_target.containers[NAME].image
     assert new_image == f"zerolag-agent/refund-helper:{new_id}" != old_image
     assert {old_image, new_image} <= set(fake_target.images)  # kept for a manual rollback
     assert (await runtime(app, pid)).deployed_build_id == new_id
@@ -647,16 +659,22 @@ async def test_a_key_without_the_prefix_is_kept_on_redeploy(
 ):
     """Deployments made before keys had the `zla_` prefix keep their key."""
     c, _, pid, _ = await deployed(app, upstream_mock)
-    container = fake_target.containers["zl-deployed-refund-helper"]
-    container.env["AGENT_API_KEY"] = "legacy-key-without-prefix"
     async with app.state.sessionmaker() as s:
         rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
         rt.agent_key_hash = hash_token("legacy-key-without-prefix")
+        rt.agent_key_sealed = seal("legacy-key-without-prefix", app.state.settings)
         await s.commit()
     r, _ = await deploy_now(app, c, pid)
     assert r.status_code == 200 and "apiKey" not in r.json()
-    new = fake_target.containers["zl-deployed-refund-helper"]
-    assert new.env["AGENT_API_KEY"] == "legacy-key-without-prefix"
+    rt = await runtime(app, pid)
+    assert opened(app, rt.agent_key_sealed) == "legacy-key-without-prefix"
+    async with public_client(app) as pub:
+        ok = await pub.post(
+            "/agents/refund-helper/v1/runs",
+            json={"input": "hi"},
+            headers=bearer("legacy-key-without-prefix"),
+        )
+    assert ok.status_code == 200, ok.text
     await c.aclose()
 
 
@@ -682,7 +700,9 @@ async def test_builds_stop_on_shutdown_even_if_deploy_shutdown_fails(app, monkey
 # --- the background part of a deploy -------------------------------------------------------
 
 
-async def test_a_first_deploy_that_fails_says_why(app, upstream_mock, fake_target, agents):
+async def test_a_first_deploy_that_fails_says_why(app, upstream_mock, fake_target, task_stub):
+    from test_runtime_preview import _ready_task_project
+
     from zerolag.runtime.target import BuildFailed
 
     async def broken(tag: str, files: dict[str, str]) -> str:
@@ -691,7 +711,7 @@ async def test_a_first_deploy_that_fails_says_why(app, upstream_mock, fake_targe
     fake_target.build = broken
     Upstream(upstream_mock)
     c, owner = await login(app)
-    pid, _ = await ready_project(app, owner)
+    pid, _ = await _ready_task_project(app, owner)
     r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200 and r.json()["apiKey"]
     assert shown["status"] == "failed"
@@ -703,14 +723,14 @@ async def test_a_first_deploy_that_fails_says_why(app, upstream_mock, fake_targe
     await c.aclose()
 
 
-async def test_a_redeploy_that_fails_early_keeps_the_agent_and_its_key(
-    app, upstream_mock, fake_target, agents
-):
+async def test_a_redeploy_that_fails_early_keeps_the_agent_and_its_key(app, fake_target, task_stub):
     """A rotation whose image build fails never replaced the container: the agent keeps
     serving with its old key, and the record says so (and why the redeploy failed)."""
     from zerolag.runtime.target import BuildFailed
 
-    c, _, pid, out = await deployed(app, upstream_mock)
+    c, _, pid, _ = await task_deployed(app)
+    key = fake_target.containers[NAME].env["AGENT_API_KEY"]
+    first = fake_target.containers[NAME].id
     app.state.agent_images.clear()
 
     async def broken(tag: str, files: dict[str, str]) -> str:
@@ -718,21 +738,47 @@ async def test_a_redeploy_that_fails_early_keeps_the_agent_and_its_key(
 
     fake_target.build = broken
     r, shown = await deploy_now(app, c, pid, {"rotateKey": True})
-    assert r.status_code == 200 and r.json()["apiKey"] != out["apiKey"]
+    assert r.status_code == 200 and r.json()["apiKey"] != key
     assert shown["status"] == "running"
     assert shown["error"] == "Zerolag couldn't build your agent's image — try again."
-    assert (await runtime(app, pid)).agent_key_hash == hash_token(out["apiKey"])
+    rt = await runtime(app, pid)
+    assert rt.agent_key_hash == hash_token(key)
+    assert opened(app, rt.agent_key_sealed) == key
+    assert fake_target.containers[NAME].id == first
+    await c.aclose()
+
+
+async def test_a_native_redeploy_that_fails_keeps_the_agent_and_its_key(
+    app, upstream_mock, agents, monkeypatch
+):
+    """A native redeploy changes the record only in its last commit: when it fails, the
+    agent keeps serving with its old key, and the record says why."""
+    c, owner, pid, out = await deployed(app, upstream_mock)
+    before = await runtime(app, pid)
+
+    async def broken(s, plan):
+        raise RuntimeError("database hiccup")
+
+    monkeypatch.setattr(deploy, "_agent_token", broken)
+    r, shown = await deploy_now(app, c, pid, {"rotateKey": True})
+    assert r.status_code == 200 and r.json()["apiKey"] != out["apiKey"]
+    assert shown["status"] == "running"
+    assert shown["error"] == "The agent stopped — deploy again."
+    rt = await runtime(app, pid)
+    for column in ("agent_key_hash", "agent_key_sealed", "agent_token_sealed", "agent_token_id"):
+        assert getattr(rt, column) == getattr(before, column), column
+    assert len(await agent_tokens(app, owner)) == 1
     async with public_client(app) as pub:
         ok = await pub.post(
             "/agents/refund-helper/v1/runs", json={"input": "hi"}, headers=bearer(out["apiKey"])
         )
-    assert ok.status_code == 200
+    assert ok.status_code == 200, ok.text
     await c.aclose()
 
 
-async def test_a_vanished_image_is_built_again(app, upstream_mock, fake_target, agents):
-    c, _, pid, _ = await deployed(app, upstream_mock)
-    tag = fake_target.containers["zl-deployed-refund-helper"].image
+async def test_a_vanished_image_is_built_again(app, fake_target, task_stub):
+    c, _, pid, _ = await task_deployed(app)
+    tag = fake_target.containers[NAME].image
     assert tag in app.state.agent_images
     real_run = fake_target.run
 
@@ -758,10 +804,10 @@ async def test_a_vanished_image_is_built_again(app, upstream_mock, fake_target, 
     await c.aclose()
 
 
-async def test_undeploy_when_docker_errors_is_a_plain_503(app, upstream_mock, fake_target, agents):
+async def test_undeploy_when_docker_errors_is_a_plain_503(app, fake_target, task_stub):
     import docker.errors
 
-    c, _, pid, _ = await deployed(app, upstream_mock)
+    c, _, pid, _ = await task_deployed(app)
 
     async def broken(name: str) -> None:
         raise docker.errors.APIError("500 Server Error: driver failed")
@@ -774,23 +820,23 @@ async def test_undeploy_when_docker_errors_is_a_plain_503(app, upstream_mock, fa
 
 
 async def test_startup_removes_deployed_containers_no_record_knows(
-    app, upstream_mock, fake_target, agents
+    app, upstream_mock, fake_target, task_stub
 ):
-    c, _, pid, _ = await deployed(app, upstream_mock)
+    c, _, pid, _ = await task_deployed(app)
+    _, _, native_pid, _ = await deployed(app, upstream_mock)
     labels = {"zerolag.owner": "usr_x", "zerolag.project": "prj_x"}
     await fake_target.run("zl-deployed-orphan", "img", {}, labels, "deployed")
     await fake_target.run("zl-preview-other", "img", {}, labels, "preview")
     async with app.router.lifespan_context(app):
         assert "zl-deployed-orphan" not in fake_target.containers
-        assert "zl-deployed-refund-helper" in fake_target.containers  # its record keeps it
+        assert NAME in fake_target.containers  # its record keeps it
         assert (await runtime(app, pid)).deployed_status == "running"
+        assert (await runtime(app, native_pid)).deployed_status == "running"
     await c.aclose()
 
 
-async def test_startup_removes_nothing_when_the_records_cant_be_read(
-    app, upstream_mock, fake_target, agents, monkeypatch
-):
-    c, _, _, _ = await deployed(app, upstream_mock)
+async def test_startup_removes_nothing_when_the_records_cant_be_read(app, fake_target, task_stub):
+    c, _, _, _ = await task_deployed(app)
     real = app.state.sessionmaker
 
     def broken():
@@ -801,13 +847,13 @@ async def test_startup_removes_nothing_when_the_records_cant_be_read(
         await deploy.startup(app)
     finally:
         app.state.sessionmaker = real
-    assert "zl-deployed-refund-helper" in fake_target.containers
+    assert NAME in fake_target.containers
     await c.aclose()
 
 
-async def test_startup_marks_an_exited_agent_failed(app, upstream_mock, fake_target, agents):
-    c, _, pid, _ = await deployed(app, upstream_mock)
-    fake_target.containers["zl-deployed-refund-helper"].status = "exited"
+async def test_startup_marks_an_exited_agent_failed(app, fake_target, task_stub):
+    c, _, pid, _ = await task_deployed(app)
+    fake_target.containers[NAME].status = "exited"
     await deploy.startup(app)
     rt = await runtime(app, pid)
     assert rt.deployed_status == "failed"
@@ -817,7 +863,7 @@ async def test_startup_marks_an_exited_agent_failed(app, upstream_mock, fake_tar
 
 # --- long-running (`task`) agents: webhook secret, token flags, stop timeout ----------------
 
-TASK_NAME = "zl-deployed-refund-helper"
+TASK_NAME = NAME
 
 
 @pytest.fixture
@@ -921,7 +967,7 @@ async def test_rotate_needs_a_running_task_agent(app, upstream_mock, agents, fak
     r = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
     assert r.status_code == 409
     assert r.json()["detail"] == "Only long-running agents have a webhook secret."
-    assert "WEBHOOK_SECRET" not in fake_target.containers["zl-deployed-refund-helper"].env
+    assert fake_target.containers == {}  # a chat agent has no container, so no secret
     assert "webhookSecret" not in out
     other, _ = await login(app)
     assert (
@@ -984,8 +1030,9 @@ async def test_revert_redeploys_the_chosen_build_end_to_end(
     r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
     assert r.status_code == 200, r.text
     await settle_all(app)
-    assert (await runtime(app, pid)).deployed_build_id == v1_build
-    assert fake_target.containers["zl-deployed-refund-helper"].image.endswith(v1_build)
+    rt = await runtime(app, pid)
+    assert rt.deployed_build_id == v1_build and rt.deployed_container == native_name(pid)
+    assert rt.deployed_status == "running" and fake_target.containers == {}
     body = (await c.get(f"/api/projects/{pid}/changes")).json()
     assert (body["current"], body["live"]) == (1, 1)
     assert (await c.get(f"/api/projects/{pid}/deployment")).json()["version"] == 1

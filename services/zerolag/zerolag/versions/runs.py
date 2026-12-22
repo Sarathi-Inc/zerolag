@@ -13,6 +13,8 @@ from typing import Any
 
 from sqlalchemy import select
 
+from zerolag.agents import config as agent_config
+from zerolag.agents.version import RUNTIME_VERSION
 from zerolag.assistant.runtime import seal, unseal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import replay
@@ -45,6 +47,20 @@ INTERRUPTED = "The test run was interrupted."
 # (a failure is rerun once), up to this cap.
 RUN_BASE = timedelta(minutes=15)
 RUN_MAX = timedelta(hours=6)
+
+
+async def runtime_of(db: Any, build_id: str | None) -> str | None:
+    """The runtime a version's saved cases run on: a chat or io build runs inside Zerolag
+    (`RUNTIME_VERSION`); a task build (a subprocess or container still) and an AI employee's
+    version (no build) record none."""
+    if build_id is None:
+        return None
+    build = await db.get(Build, build_id)
+    if build is None:
+        return None
+    plan = await agents.plan_of(db, build)
+    native = agent_config.is_native_template(str(plan.get("template") or ""))
+    return RUNTIME_VERSION if native else None
 
 
 def run_lifetime(n_cases: int) -> timedelta:
@@ -429,15 +445,22 @@ async def last_passed(
 async def store_run(
     app: Any, project_id: str, owner_id: str, version_number: int, results: list[dict[str, Any]]
 ) -> str:
-    """Store a finished run of the version's saved cases (the agent's weekly re-run) as the
-    owner's own runs are stored; returns its id."""
+    """Store a finished run of the version's saved cases (the agent's weekly re-run, the
+    release check) as the owner's own runs are stored; returns its id. A built version's run
+    (a chat or io agent: it ran inside Zerolag) records the runtime it ran on."""
     now = datetime.now(UTC)
     async with app.state.sessionmaker() as s:
+        build_id = await s.scalar(
+            select(AgentVersion.build_id).where(
+                AgentVersion.project_id == project_id, AgentVersion.number == version_number
+            )
+        )
         run = CaseRun(
             project_id=project_id,
             owner_id=owner_id,
             version_number=version_number,
             status="done",
+            runtime_version=await runtime_of(s, build_id),
             results_json=seal(results, app.state.settings),
             total=len(results),
             passed=sum(1 for r in results if r.get("passed")),

@@ -1,14 +1,19 @@
 """Run a rendered agent package in-process and check it against its test cases.
 
-The package is template code only (the model writes no code). It is written to a temp dir
-and imported under a unique module name, so builds never share cached modules. Its model
-calls go through Zerolag's own metered gateway, in-process, with a short-lived `preview`
-token, so case runs are recorded and capped under the owner like any other call.
+A chat or io package runs inside Zerolag: its version is read into an `AgentConfig` and
+served by Zerolag's own agent app (`agents.app.create_agent_app`) in a `check` scope of its
+project, a session of its own, registered in the native router for the run
+(`app.state.native_checks`); the scope's rows are removed when the run ends. Any other
+package is template code only (the model writes no code): it is written to a temp dir and
+imported under a unique module name, so builds never share cached modules. Either way its
+model calls go through Zerolag's own metered gateway, in-process, with a short-lived
+`preview` token, so case runs are recorded and capped under the owner like any other call.
 """
 
 import asyncio
 import contextlib
 import dataclasses
+import hmac
 import importlib
 import importlib.util
 import inspect
@@ -18,7 +23,7 @@ import shutil
 import sys
 import tempfile
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,6 +37,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from zerolag.accounts.models import User
+from zerolag.agents import config as agent_config
+from zerolag.agents import store as agent_store
+from zerolag.agents.app import create_agent_app
+from zerolag.agents.scope import AgentScope
 from zerolag.builder.client import BASE_URL
 from zerolag.builder.models import Project
 from zerolag.employees.plan import never_employee
@@ -56,6 +65,7 @@ ATTEMPT_TIMEOUT_S = 150
 TIMEOUT_MESSAGE = "The agent didn't answer in time."
 # Reading a finished run's record (for its usage): short, and a slow read only loses the usage.
 RECORD_TIMEOUT_S = 10
+NO_PROJECT_MESSAGE = "The agent didn't start: its project is missing."
 SEARCH_UNAVAILABLE_MESSAGE = "Web search wasn't available, so the tests couldn't run — try again."
 _MAX_RESULT_URLS = 50  # per tool call (the template sends at most 20)
 # The templates' model adapter words a gateway refusal as
@@ -271,7 +281,25 @@ async def run_cases(
     tool gateway. Raises `StartFailed` when the agent doesn't start, `CapReached` when the
     daily cap refuses a model call and `SearchUnavailable` when web search is down. The run's
     token lives `token_lifetime` (default: the preview token's 15 minutes). Each result carries
-    its cost and time, and its quality score when a `scorer` is given (one call per case)."""
+    its cost and time, and its quality score when a `scorer` is given (one call per case).
+    A chat or io package runs inside Zerolag, in a check scope of `project_id` (which must be
+    a project's: the scope's rows belong to it)."""
+    if agent_config.is_native_template(_template(files)):
+        return await _run_native(
+            app,
+            owner_id,
+            files,
+            cases,
+            on_case,
+            on_started,
+            project_id,
+            tools,
+            judge,
+            token_lifetime,
+            scorer,
+            actor_user_id,
+            personal_token_id,
+        )
     tmp = Path(tempfile.mkdtemp(prefix="zerolag-preview-"))
     module_name = f"zl_agent_{uuid.uuid4().hex}"
     token_id: str | None = None
@@ -329,6 +357,114 @@ async def run_cases(
                 await _revoke_shielded(app, token_id)
 
 
+async def _run_native(
+    app: FastAPI,
+    owner_id: str,
+    files: dict[str, str],
+    cases: list[Case],
+    on_case: OnCase,
+    on_started: OnStarted | None,
+    project_id: str | None,
+    tools: Sequence[str],
+    judge: JudgeFn | None,
+    token_lifetime: timedelta | None,
+    scorer: ScoreFn | None,
+    actor_user_id: str | None,
+    personal_token_id: str | None,
+) -> list[CaseResult]:
+    """`run_cases` for a chat or io package: its own agent app inside Zerolag, in a fresh
+    check scope, served for the run's cases exactly as an imported package is."""
+    try:
+        config = agent_config.from_files(files)
+    except ValueError as e:
+        raise StartFailed(f"The agent didn't start: {e}") from e
+    if project_id is None or not await _project_exists(app, project_id):
+        raise StartFailed(NO_PROJECT_MESSAGE)
+    scope = AgentScope(project_id, "check", uuid.uuid4().hex)
+    name = scope.name()
+    token_id: str | None = None
+    try:
+        plaintext, token_id = await issue_preview_token(
+            app,
+            owner_id,
+            project_id,
+            tools,
+            expires_at=None if token_lifetime is None else datetime.now(UTC) + token_lifetime,
+            actor_user_id=actor_user_id,
+            personal_token_id=personal_token_id,
+        )
+        tap = KnowledgeTap()
+        hooks = {"response": [tap.on_response]}
+        transport = httpx2.ASGITransport(app=app)
+        async with (
+            httpx2.AsyncClient(transport=transport, base_url=BASE_URL) as model_http,
+            httpx2.AsyncClient(
+                transport=transport, base_url=TOOLS_URL, event_hooks=hooks
+            ) as tools_http,
+        ):
+            agent_key = secrets.token_urlsafe(32)
+            try:
+                agent = create_agent_app(
+                    config,
+                    scope,
+                    sessionmaker=app.state.sessionmaker,
+                    model_http=model_http,
+                    tools_http=tools_http,
+                    model_token=plaintext,
+                    agent_key_check=_key_check(agent_key),
+                    build_id=None,
+                )
+                lifespan = agent.router.lifespan_context(agent)
+                await lifespan.__aenter__()
+            except Exception as e:
+                raise StartFailed(f"The agent didn't start: {e}") from e
+            app.state.native_checks[name] = agent
+            try:
+                return await _serve(
+                    app,
+                    owner_id,
+                    agent,
+                    agent_key,
+                    config.template,
+                    cases,
+                    on_case,
+                    on_started,
+                    tap,
+                    judge,
+                    scorer,
+                )
+            finally:
+                app.state.native_checks.pop(name, None)
+                try:
+                    await lifespan.__aexit__(None, None, None)
+                except Exception:
+                    # Never let shutdown replace the real outcome (CapReached, StartFailed).
+                    log.warning("the check agent didn't shut down cleanly", exc_info=True)
+    finally:
+        try:
+            await _shielded(
+                agent_store.delete_scope(app.state.sessionmaker, scope),
+                "could not remove a build check's rows",
+            )
+        finally:
+            if token_id is not None:
+                await _revoke_shielded(app, token_id)
+
+
+def _key_check(agent_key: str) -> Callable[[str], bool]:
+    """Whether a caller's bearer key is the check agent's own."""
+
+    def check(given: str) -> bool:
+        return hmac.compare_digest(given.encode(), agent_key.encode())
+
+    return check
+
+
+async def _project_exists(app: FastAPI, project_id: str) -> bool:
+    async with app.state.sessionmaker() as s:
+        return await s.get(Project, project_id) is not None
+
+
 async def _serve(
     app: FastAPI,
     owner_id: str,
@@ -371,17 +507,24 @@ async def _revoke_shielded(app: FastAPI, token_id: str) -> None:
     """Shielded so a cancelled build still revokes its token; a failure is logged, never
     raised, so it can't replace the original outcome. On cancellation the revoke keeps
     running in its own task while the CancelledError propagates."""
-    task = asyncio.ensure_future(_revoke(app, token_id))
+    await _shielded(_revoke(app, token_id), "could not revoke preview token")
+
+
+async def _shielded(work: Coroutine[Any, Any, None], failure: str) -> None:
+    """Run `work` so a cancelled caller can't cut it short (it keeps running in its own
+    task while the CancelledError propagates); a failure is logged as `failure`, never
+    raised."""
+    task = asyncio.ensure_future(work)
     _REVOKING.add(task)  # a strong reference while it runs on after a cancellation
     task.add_done_callback(_REVOKING.discard)
-    task.add_done_callback(_log_revoke_failure)
+    task.add_done_callback(lambda t: _log_failure(t, failure))
     with contextlib.suppress(Exception):  # logged by the callback
         await asyncio.shield(task)
 
 
-def _log_revoke_failure(task: "asyncio.Future[None]") -> None:
+def _log_failure(task: "asyncio.Future[None]", failure: str) -> None:
     if not task.cancelled() and task.exception() is not None:
-        log.error("could not revoke preview token", exc_info=task.exception())
+        log.error(failure, exc_info=task.exception())
 
 
 def _forget(module_name: str) -> None:

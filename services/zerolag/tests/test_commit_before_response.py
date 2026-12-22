@@ -666,3 +666,33 @@ async def test_created_skill_is_listed_immediately(app):
         assert probed.result == ["my-skill"]
     finally:
         await c.aclose()
+
+
+async def test_native_agent_run_is_visible_immediately(app, upstream_mock):
+    """A chat agent running inside Zerolag, reached through the public proxy: its run is
+    listed the moment the answer goes out."""
+    from agents.native_helpers import _close_native, deploy_native  # noqa: F401
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from test_generate_runner import Upstream
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    Upstream(upstream_mock)
+    agent = await deploy_native(app)
+    probed = ProbeOnResponse(app)
+    c = _client(probed)
+
+    async def listed_runs(body: bytes) -> object:
+        async with _client(app) as raw:
+            r = await raw.get(agent.runs, headers=agent.auth)
+            return [run["id"] for run in r.json()["runs"]], json.loads(body)["run_id"]
+
+    try:
+        probed.arm("POST", agent.runs, listed_runs)
+        r = await c.post(agent.runs, json={"input": "I want my money back"}, headers=agent.auth)
+        assert r.status_code == 200, r.text
+        assert probed.result == ([r.json()["run_id"]], r.json()["run_id"])
+    finally:
+        await c.aclose()

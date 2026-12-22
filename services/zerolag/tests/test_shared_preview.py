@@ -1,8 +1,9 @@
 """Level 10 plan 2c, Task 3: the Try page for shared chat and io agents. Everyone who may use
-a built chat or io agent gets their own test session (container, key, token, memory), keyed
-(project, person), paid by them; the owner's and co-editors' sessions never stop each other's.
+a built chat or io agent gets their own test session (key, token, memory; inside Zerolag, at a
+native scope of its own), keyed (project, person), paid by them; the owner's and co-editors' sessions never stop each other's.
 Task agents stay the owner's and co-editors'; a withdrawn share ends the person's session."""
 
+from agents.native_helpers import _close_native, settings  # noqa: F401  (fixtures)
 from sqlalchemy import select
 from test_coeditor_access import _coedit, _use
 from test_coeditor_spend import _spent_by, _tokens_of
@@ -15,6 +16,8 @@ from test_runtime_preview import (
     stub,  # noqa: F401  (fixture)
 )
 
+from zerolag.agents import router as native_router
+from zerolag.agents.scope import AgentScope, parse
 from zerolag.knowledge.tool import project_id_for
 from zerolag.orgs.models import Share
 from zerolag.runtime import preview
@@ -23,8 +26,19 @@ from zerolag.runtime.models import AgentRuntime
 NOT_FOUND = {"detail": "Not found"}
 
 
+async def _sessions(app, pid: str) -> dict[str, dict[str, str]]:
+    """Every running chat or io test session of this project (served inside Zerolag, no
+    container): its native name -> the env the target reports for it."""
+    out: dict[str, dict[str, str]] = {}
+    for (project_id, _who), session in list(app.state.previews.items()):
+        name = session.container
+        if project_id == pid and await app.state.target.status(name) == "running":
+            out[name] = await app.state.target.env(name) or {}
+    return out
+
+
 def _containers(fake_target, pid: str) -> dict[str, dict[str, str]]:
-    """Every running preview container of this project: name -> env."""
+    """Every running preview container of this project (a task agent's): name -> env."""
     return {
         name: c.env
         for name, c in fake_target.containers.items()
@@ -40,6 +54,21 @@ async def _records(app, pid: str) -> set[str]:
             select(PreviewRecord.person_id).where(PreviewRecord.project_id == pid)
         )
         return set(rows)
+
+
+async def _runs_in(app, pid: str, session: str) -> int:
+    """The runs kept at one test session's native scope."""
+    from sqlalchemy import func
+
+    from zerolag.agents.models import NativeRun
+
+    async with app.state.sessionmaker() as s:
+        return await s.scalar(
+            select(func.count())
+            .select_from(NativeRun)
+            .where(NativeRun.project_id == pid, NativeRun.env == "preview")
+            .where(NativeRun.session == session)
+        )
 
 
 async def _share_id(app, pid: str) -> str:
@@ -72,9 +101,11 @@ async def test_use_share_person_gets_own_preview_paid_by_them(
     # the person's own token: their account and caps; the project, never the owner's runtime
     assert (token.owner_id, token.agent_id, token.actor_user_id) == (uid, pid, None)
     assert await _tokens_of(app, oid, "preview") == []
-    [(name, env)] = _containers(fake_target, pid).items()
+    [(name, env)] = (await _sessions(app, pid)).items()
+    assert name == AgentScope(pid, "preview", session=token.id).name()  # their session's scope
     assert env["AGENT_API_KEY"] == app.state.preview_keys[(pid, uid)]
-    assert fake_target.containers[name].labels["zerolag.owner"] == oid  # the owner's agent
+    assert app.state.previews[(pid, uid)].owner_id == oid  # the owner's agent
+    assert fake_target.containers == {}  # inside Zerolag: no container
     r = await person.post(f"/api/projects/{pid}/preview/runs", json={"input": "Refund please"})
     assert r.status_code == 200 and r.json()["status"] == "succeeded", r.text
     assert ("preview", pid, None) in await _spent_by(app, uid)
@@ -90,7 +121,7 @@ async def test_use_share_person_gets_own_preview_paid_by_them(
         r = await person.get(f"/api/projects/{pid}{path}")
         assert (r.status_code, r.json()) == (404, NOT_FOUND), path
     assert (await person.delete(f"/api/projects/{pid}/preview")).status_code == 200
-    assert _containers(fake_target, pid) == {}
+    assert await _sessions(app, pid) == {}
     [token] = await _tokens_of(app, uid, "preview")
     assert token.revoked_at is not None
     for c in (owner, person):
@@ -111,30 +142,39 @@ async def test_owner_and_editor_sessions_dont_stop_each_other(
     people = {oid: owner, eid: editor, uid: person}
     for c in people.values():
         assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    running = _containers(fake_target, pid)
-    assert len(running) == 3  # one container per person
+    running = await _sessions(app, pid)
+    assert len(running) == 3  # one session per person
     keys = {app.state.preview_keys[(pid, who)] for who in people}
     assert len(keys) == 3 and keys == {env["AGENT_API_KEY"] for env in running.values()}
     assert len({env["MODEL_API_KEY"] for env in running.values()}) == 3
     assert await _records(app, pid) == set(people)
+    for who in people:  # each name resolves to that person's session; runs count against them
+        session = app.state.previews[(pid, who)]
+        resolved = await native_router.resolve(app, parse(session.container))
+        assert resolved is not None and resolved.payer_id == who
+        assert resolved.model_token == session.model_token
     for who, c in people.items():
         r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "Refund please"})
         assert r.status_code == 200, (who, r.text)
         [token] = await _tokens_of(app, who, "preview")
         assert token.revoked_at is None
-    # the owner ends theirs: the co-editor's and the person's go on
+    # the owner ends theirs: the co-editor's and the person's go on, with their runs
+    sessions = {who: app.state.previews[(pid, who)].token_id for who in people}
+    assert all([await _runs_in(app, pid, sessions[who]) for who in people])
     assert (await owner.delete(f"/api/projects/{pid}/preview")).status_code == 200
-    assert len(_containers(fake_target, pid)) == 2
+    assert await _runs_in(app, pid, sessions[oid]) == 0
+    assert await _runs_in(app, pid, sessions[eid]) == await _runs_in(app, pid, sessions[uid]) == 1
+    assert len(await _sessions(app, pid)) == 2
     for who, c in ((eid, editor), (uid, person)):
         assert (await c.get(f"/api/projects/{pid}/preview")).json()["status"] == "running"
         r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "Refund please"})
         assert r.status_code == 200, (who, r.text)
     # the owner starting again doesn't bump anyone either
     assert (await owner.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    assert len(_containers(fake_target, pid)) == 3
+    assert len(await _sessions(app, pid)) == 3
     # a new version (revert, release) stops every session: the next message starts on it
     await preview.stop_preview(app, pid)
-    assert _containers(fake_target, pid) == {} and await _records(app, pid) == set()
+    assert await _sessions(app, pid) == {} and await _records(app, pid) == set()
     for c in people.values():
         await c.aclose()
 
@@ -217,7 +257,7 @@ async def test_withdraw_stops_person_session(
     [token] = await _tokens_of(app, uid, "preview")
     assert token.revoked_at is not None
     assert await _records(app, pid) == {oid}
-    assert len(_containers(fake_target, pid)) == 1  # the owner's goes on
+    assert len(await _sessions(app, pid)) == 1  # the owner's goes on
     r = await owner.post(f"/api/projects/{pid}/preview/runs", json={"input": "Refund please"})
     assert r.status_code == 200, r.text
 
@@ -226,7 +266,7 @@ async def test_withdraw_stops_person_session(
 
     await _share(app, pid, uid, "use")
     assert (await person.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
-    assert len(_containers(fake_target, pid)) == 2
+    assert len(await _sessions(app, pid)) == 2
     r = await owner.delete(f"/api/shares/{await _share_id(app, pid)}")
     assert r.status_code == 204
     await preview.reap(app)

@@ -43,8 +43,6 @@ from zerolag.generate.cases import (
 )
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.rules import join_rules, rules_block, split_rules
-
-STANDALONE_PREFIX = ".standalone/"  # see runtime/images.py
 from zerolag.generate.runner import (
     CapReached,
     CaseResult,
@@ -647,24 +645,9 @@ async def _finish(
                 build.finished_at = datetime.now(UTC)
                 if state is not None and state.files:
                     await s.execute(delete(BuildFile).where(BuildFile.build_id == build_id))
-                    stored = dict(state.files)
-                    if status == "ready" and templates.uses_knowledge(state.prd.tools):
-                        # The download's own Dockerfile, pyproject.toml and README, as this
-                        # build's template and prices render them: a later template change
-                        # must not alter what an earlier build downloads.
-                        variants = templates.standalone_files(
-                            state.prd,
-                            state.files,
-                            build_id=build_id,
-                            catalog=app.state.catalog,
-                            skills=state.skills,
-                        )
-                        for p in templates.STANDALONE_PATHS:
-                            if p in variants:
-                                stored[f"{STANDALONE_PREFIX}{p}"] = variants[p]
                     s.add_all(
                         BuildFile(build_id=build_id, path=p, content=c)
-                        for p, c in sorted(stored.items())
+                        for p, c in sorted(state.files.items())
                     )
                     await s.flush()
                 if status == "ready" and not candidate:

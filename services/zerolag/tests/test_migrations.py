@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0083"]
+    assert script.get_heads() == ["0084"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 84)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 85)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1967,9 +1967,8 @@ def test_0081_approval_approver() -> None:
     command.upgrade(cfg, "head")
 
 
-def test_0082_org_totals_from_one_person_caps() -> None:
-    """0082: a one-person organisation takes its member's caps as its totals; a larger one
-    gets none; the time zone is the first admin's. The downgrade drops the columns."""
+def test_0082_standalone_build_files_removed() -> None:
+    """0082 deletes the download's `.standalone/` build files and keeps the rest."""
     base = make_url(TEST_DB_URL)
     admin_url = base.set(database="postgres").render_as_string(hide_password=False)
     migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
@@ -1987,6 +1986,58 @@ def test_0082_org_totals_from_one_person_caps() -> None:
         return rows
 
     command.upgrade(cfg, "0081")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, kind, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 'agent', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO builds (id, project_id, owner_id, prd_version, status, round, "
+            "stages, cases, checks, candidate, created_at) VALUES ('b1', 'p1', 'u1', 1, "
+            "'ready', 0, '[]', '[]', '[]', false, now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO build_files (build_id, path, content) VALUES "
+            "('b1', '.standalone/x', 'a'), ('b1', 'app/main.py', 'b')"
+        )
+    )
+    command.upgrade(cfg, "0082")
+    assert asyncio.run(run("SELECT path FROM build_files")) == [("app/main.py",)]
+    command.downgrade(cfg, "0081")
+    command.upgrade(cfg, "head")
+
+
+def test_0083_org_totals_from_one_person_caps() -> None:
+    """0083: a one-person organisation takes its member's caps as its totals; a larger one
+    gets none; the time zone is the first admin's. The downgrade drops the columns."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0082")
     for uid, daily, monthly, tz in (
         ("u1", "12", "100", "'Asia/Kolkata'"),
         ("u2", "30", "200", "'Europe/London'"),
@@ -2016,7 +2067,7 @@ def test_0082_org_totals_from_one_person_caps() -> None:
                 f"VALUES ('{oid}', '{uid}', '{role}', {joined})"
             )
         )
-    command.upgrade(cfg, "0082")
+    command.upgrade(cfg, "0083")
     rows = asyncio.run(
         run("SELECT id, daily_cap_usd, monthly_cap_usd, timezone FROM organisations ORDER BY id")
     )
@@ -2025,7 +2076,7 @@ def test_0082_org_totals_from_one_person_caps() -> None:
         ("o2", None, None, "Europe/London"),  # the first admin's, not the first member's
         ("o4", None, None, None),
     ]
-    command.downgrade(cfg, "0081")
+    command.downgrade(cfg, "0082")
     cols = asyncio.run(
         run(
             "SELECT column_name FROM information_schema.columns WHERE table_name = "

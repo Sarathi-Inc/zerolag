@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     # Agent runtime: containers join this network only (no host ports). It is the agents'
     # own network, not the one Postgres is on; the API joins it to serve the gateway.
     docker_network: str = "zerolag_agents"
+    # A local image a container agent's data volume can be read through when the agent's own
+    # images are gone (never run, never pulled). Empty: the image the API's container runs.
+    api_image: str = ""
     # The model gateway as seen from inside an agent container.
     agent_gateway_url: str = "http://api:8000/gateway"
     # The tool gateway as seen from inside an agent container (ZEROLAG_TOOLS_URL).
@@ -139,6 +142,10 @@ class Settings(BaseSettings):
     memory_upkeep_max_pairs: int = 20
     memory_upkeep_owners_per_run: int = 200
     approval_reason_chars: int = 300
+    # Native agents (chat and io inside Zerolag): requests that may run the model (runs,
+    # conversation messages, MCP and A2A calls) going at once, per owner and in all.
+    agent_runs_per_owner_max: int = Field(default=10, ge=0)
+    agent_runs_max: int = Field(default=50, ge=0)
 
     @property
     def dbos_url(self) -> str:

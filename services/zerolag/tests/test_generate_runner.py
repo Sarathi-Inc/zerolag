@@ -12,10 +12,11 @@ import pytest
 from sqlalchemy import select
 
 from zerolag.accounts.models import User
+from zerolag.builder.client import BASE_URL
 from zerolag.builder.prd import PrdView
 from zerolag.generate import runner as runner_mod
 from zerolag.generate.cases import parse_cases
-from zerolag.generate.runner import CapReached, CaseResult, StartFailed, run_cases
+from zerolag.generate.runner import CapReached, CaseResult, StartFailed
 from zerolag.generate.templates import render
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken
@@ -103,6 +104,24 @@ async def _owner(app, cap: Decimal | None = None) -> str:
         s.add(user)
         await s.commit()
         return user.id
+
+
+async def _project(app, owner_id: str) -> str:
+    """A project of the owner's: a chat or io check runs in a scope of its project."""
+    from zerolag.builder.models import Project
+
+    async with app.state.sessionmaker() as s:
+        p = Project(owner_id=owner_id, title="Bot", prompt="x")
+        s.add(p)
+        await s.commit()
+        return p.id
+
+
+async def run_cases(app, owner_id, files, cases, on_case, *args, **kw):
+    """`runner.run_cases` in a fresh project of the owner's unless the test names one."""
+    if "project_id" not in kw:
+        kw["project_id"] = await _project(app, owner_id)
+    return await runner_mod.run_cases(app, owner_id, files, cases, on_case, *args, **kw)
 
 
 async def _run(app, owner_id, files, cases) -> tuple[list[CaseResult], list[CaseResult]]:
@@ -292,18 +311,33 @@ async def test_temp_dir_is_removed(app, upstream_mock, monkeypatch):
     Upstream(upstream_mock)
     files, cases = package()
     await _run(app, owner, files, cases)
-    assert made
-    assert not any(Path(d).exists() for d in made)
+    assert made == []  # a chat or io check runs inside Zerolag: nothing is written to disk
 
 
-async def test_agent_that_does_not_start_is_start_failed(app, upstream_mock):
+def _broken_agent(monkeypatch, change) -> None:
+    """The check's agent app, changed by `change(app)` before it is served."""
+    real = runner_mod.create_agent_app
+
+    def made(*a, **kw):
+        agent = real(*a, **kw)
+        change(agent)
+        return agent
+
+    monkeypatch.setattr(runner_mod, "create_agent_app", made)
+
+
+async def test_agent_that_does_not_start_is_start_failed(app, upstream_mock, monkeypatch):
     owner = await _owner(app)
     up = Upstream(upstream_mock)
     files, cases = package()
-    files["app/main.py"] = "def create_app(:\n"
+
+    def broken(agent) -> None:
+        raise RuntimeError("no app")
+
+    _broken_agent(monkeypatch, broken)
     with pytest.raises(StartFailed) as exc:
         await _run(app, owner, files, cases)
-    assert str(exc.value).startswith("The agent didn't start")
+    assert str(exc.value) == "The agent didn't start: no app"
     assert up.bodies == []
     async with app.state.sessionmaker() as s:
         [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
@@ -311,14 +345,24 @@ async def test_agent_that_does_not_start_is_start_failed(app, upstream_mock):
     assert not [m for m in sys.modules if m.startswith("zl_agent_")]
 
 
-async def test_health_failure_is_start_failed(app, upstream_mock):
+async def test_health_failure_is_start_failed(app, upstream_mock, monkeypatch):
     owner = await _owner(app)
     Upstream(upstream_mock)
     files, cases = package()
-    files["app/api.py"] = files["app/api.py"].replace('{"status": "ok"}', "1 / 0")
+
+    def failing_health(agent) -> None:
+        from starlette.responses import Response
+        from starlette.routing import Route
+
+        async def broken(request) -> Response:
+            return Response(status_code=500)
+
+        agent.router.routes.insert(0, Route("/health", broken))  # matched before the real one
+
+    _broken_agent(monkeypatch, failing_health)
     with pytest.raises(StartFailed) as exc:
         await _run(app, owner, files, cases)
-    assert "/health" in str(exc.value)
+    assert str(exc.value) == "The agent's /health answered 500."
 
 
 TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
@@ -387,7 +431,16 @@ async def test_cancel_mid_case_cleans_up_and_revokes(app, upstream_mock, monkeyp
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not [m for m in sys.modules if m.startswith("zl_agent_")]
-    assert made and not any(Path(d).exists() for d in made)
+    assert made == []  # nothing on disk (a chat or io check runs inside Zerolag)
+    assert app.state.native_checks == {}  # unregistered
+
+    async def no_rows() -> bool:  # the check scope's rows go, even on a cancel
+        from zerolag.agents.models import NativeRun
+
+        async with app.state.sessionmaker() as s:
+            return not (await s.scalars(select(NativeRun).where(NativeRun.env == "check"))).all()
+
+    await _eventually(no_rows)
 
     async def revoked() -> bool:
         return (await _token(app, owner)).revoked_at is not None
@@ -441,18 +494,30 @@ async def test_revoke_failure_does_not_mask_the_error_or_skip_cleanup(
     assert not any(Path(d).exists() for d in made)
 
 
-async def test_shutdown_error_does_not_replace_cap_reached(app, upstream_mock):
+async def test_shutdown_error_does_not_replace_cap_reached(app, upstream_mock, monkeypatch):
+    from contextlib import asynccontextmanager
+
     owner = await _owner(app, cap=Decimal(0))
     Upstream(upstream_mock)
     files, cases = package()
-    main = files["app/main.py"]
-    assert "            await model.close()\n" in main
-    files["app/main.py"] = main.replace(
-        "            await model.close()\n",
-        "            await model.close()\n            raise RuntimeError('shutdown')\n",
-    )
+    closed: list[bool] = []
+
+    def failing_shutdown(agent) -> None:
+        real = agent.router.lifespan_context
+
+        @asynccontextmanager
+        async def lifespan(a):
+            async with real(a):
+                yield
+            closed.append(True)
+            raise RuntimeError("shutdown")
+
+        agent.router.lifespan_context = lifespan
+
+    _broken_agent(monkeypatch, failing_shutdown)
     with pytest.raises(CapReached):
         await _run(app, owner, files, cases)
+    assert closed == [True]
     assert (await _token(app, owner)).revoked_at is not None
 
 
@@ -461,6 +526,9 @@ def test_template_error_wording_is_what_cap_detection_reads(template):
     # CapReached detection reads the run error the template writes for a gateway refusal.
     source = (TEMPLATES / template / "skeleton" / "app" / "model.py").read_text()
     assert 'f"The model call failed ({e.status_code}): {_message(e)}"' in source
+    # and the agents running inside Zerolag word it the same way
+    native = (Path(runner_mod.__file__).parents[1] / "agents" / "model.py").read_text()
+    assert 'f"The model call failed ({e.status_code}): {_message(e)}"' in native
     assert runner_mod.CAP_STATUS_MARKER == "(429)"
 
 
@@ -625,6 +693,73 @@ def search_http(status: int = 200, empty: bool = False, statuses: list[int] | No
     return lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw)
 
 
+def _text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(b.get("text", "") for b in content if isinstance(b, dict))
+
+
+def _is_tool_result(message: dict) -> bool:
+    content = message["content"]
+    return isinstance(content, list) and any(
+        isinstance(b, dict) and b.get("type") == "tool_result" for b in content
+    )
+
+
+class ToolScript:
+    """A tool agent's model, following `script` (an input -> {"calls": [[tool, input], ...],
+    "output": reply}): for this turn's user message it asks for every scripted tool call in
+    one turn, then answers with the output once their results are back (at once when the
+    step has no calls)."""
+
+    def __init__(self, upstream_mock, script: dict[str, dict]) -> None:
+        self.script = script
+        self.bodies: list[dict] = []
+        upstream_mock.handler = self
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        messages = body["messages"]
+        turn = next(
+            _text(m["content"])
+            for m in reversed(messages)
+            if m["role"] == "user" and not _is_tool_result(m)
+        )
+        step = next(v for k, v in self.script.items() if turn.strip().endswith(k))
+        if step["calls"] and not _is_tool_result(messages[-1]):
+            content = [
+                {"type": "tool_use", "id": f"toolu_{i}", "name": name, "input": args}
+                for i, (name, args) in enumerate(step["calls"])
+            ]
+            stop = "tool_use"
+        else:
+            content, stop = [{"type": "text", "text": step["output"]}], "end_turn"
+        return httpx.Response(
+            200,
+            json={
+                "id": f"msg_{uuid4().hex[:8]}",
+                "type": "message",
+                "role": "assistant",
+                "model": body["model"],
+                "content": content,
+                "stop_reason": stop,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        )
+
+
+def tool_package(
+    upstream_mock, script: dict[str, dict], tools: list[str], template: str = "io"
+) -> dict[str, str]:
+    """A rendered agent whose plan has `tools`, its model following `script` (`ToolScript`):
+    it runs inside Zerolag and calls its tools through the in-process tool gateway."""
+    ToolScript(upstream_mock, script)
+    files, _ = package(template=template, tools=tools)
+    return files
+
+
 def tool_cases(text: str, tools: list[str]) -> list:
     return parse_cases(text, tools=tools)
 
@@ -632,7 +767,11 @@ def tool_cases(text: str, tools: list[str]) -> list:
 async def test_case_runs_use_a_token_with_the_plans_tools(app, upstream_mock):
     owner = await _owner(app)
     app.state.tools_http = search_http()
-    files = stub_package({"q": {"calls": [["calculator", {"expression": "2+2"}]], "output": "4"}})
+    files = tool_package(
+        upstream_mock,
+        {"q": {"calls": [["calculator", {"expression": "2+2"}]], "output": "4"}},
+        ["calculator", "web_search"],
+    )
     cases = tool_cases(
         "- {example: 0, input: q, checks: [{kind: used_tool, tool: calculator}]}\n",
         ["calculator", "web_search"],
@@ -659,16 +798,16 @@ async def test_a_tool_less_build_gets_a_tool_less_token(app, upstream_mock):
 
 async def test_case_runs_reach_the_in_process_tool_gateway(app, upstream_mock, monkeypatch):
     seen: dict[str, Any] = {}
-    real = runner_mod._build
+    real = runner_mod.create_agent_app
 
-    def spy(module_name, package, tmp, token, key, gateway, **kw):
-        out = real(module_name, package, tmp, token, key, gateway, **kw)
-        seen["url"] = out.state.settings.zerolag_tools_url
-        return out
+    def spy(*a, **kw):
+        seen["model"] = str(kw["model_http"].base_url).rstrip("/")
+        seen["tools"] = str(kw["tools_http"].base_url).rstrip("/")
+        return real(*a, **kw)
 
-    monkeypatch.setattr(runner_mod, "_build", spy)
+    monkeypatch.setattr(runner_mod, "create_agent_app", spy)
     owner = await _owner(app)
-    files = stub_package({"q": {"calls": [], "output": "hi"}})
+    files = tool_package(upstream_mock, {"q": {"calls": [], "output": "hi"}}, ["calculator"])
     await run_cases(
         app,
         owner,
@@ -679,13 +818,14 @@ async def test_case_runs_reach_the_in_process_tool_gateway(app, upstream_mock, m
         lambda r: None,
         tools=["calculator"],
     )
-    assert seen["url"] == runner_mod.TOOLS_URL
+    assert seen == {"model": BASE_URL, "tools": runner_mod.TOOLS_URL}
 
 
 async def test_tool_trace_checks_pass_and_fail_with_their_sentences(app, upstream_mock):
     owner = await _owner(app)
     app.state.tools_http = search_http()
-    files = stub_package(
+    files = tool_package(
+        upstream_mock,
         {
             "news": {"calls": [["web_search", {"query": "ai"}]], "output": f"See {FOUND}."},
             "made up": {
@@ -696,7 +836,8 @@ async def test_tool_trace_checks_pass_and_fail_with_their_sentences(app, upstrea
                 "calls": [["calculator", {"expression": "1+1"}]] * 3,
                 "output": "2",
             },
-        }
+        },
+        ["web_search", "calculator"],
     )
     cases = tool_cases(
         """\
@@ -726,11 +867,13 @@ async def test_tool_trace_checks_pass_and_fail_with_their_sentences(app, upstrea
 async def test_cites_url_counts_only_this_turns_tool_results(app, upstream_mock):
     owner = await _owner(app)
     app.state.tools_http = search_http()
-    files = stub_package(
+    files = tool_package(
+        upstream_mock,
         {
             "find it": {"calls": [["web_search", {"query": "ai"}]], "output": f"Found {FOUND}"},
             "say it again": {"calls": [], "output": f"As I said: {FOUND}"},
         },
+        ["web_search"],
         template="chat",
     )
     cases = tool_cases(
@@ -753,21 +896,30 @@ async def test_a_tool_outside_the_token_is_a_403_tool_error_and_the_run_complete
 ):
     owner = await _owner(app)
     app.state.tools_http = search_http()
-    files = stub_package(
-        {"q": {"calls": [["web_search", {"query": "x"}]], "output": "I couldn't search."}}
+    up = ToolScript(
+        upstream_mock,
+        {"q": {"calls": [["web_search", {"query": "x"}]], "output": "I couldn't search."}},
     )
+    files, _ = package(template="io", tools=["web_search"])  # the plan has it; the token not
     cases = tool_cases(
         "- {example: 0, input: q, checks: [{kind: contains, value: search}]}\n", ["calculator"]
     )
     [result] = await run_cases(app, owner, files, cases, lambda r: None, tools=["calculator"])
     assert result.passed  # the run still completed with an answer
+    # the gateway refused the call (the token may not use web_search); the model saw that
+    [refused] = [
+        b for b in up.bodies[1]["messages"][-1]["content"] if b.get("type") == "tool_result"
+    ]
+    assert refused.get("is_error") is True
 
 
 async def test_search_unavailable_raises_instead_of_failing_cases(app, upstream_mock):
     owner = await _owner(app)
     app.state.tools_http = search_http(status=500)  # SearXNG down, and no Tavily key
-    files = stub_package(
-        {"news": {"calls": [["web_search", {"query": "ai"}]], "output": "No search."}}
+    files = tool_package(
+        upstream_mock,
+        {"news": {"calls": [["web_search", {"query": "ai"}]], "output": "No search."}},
+        ["web_search"],
     )
     cases = tool_cases(
         "- {example: 0, input: news, checks: [{kind: used_tool, tool: web_search}]}\n",
@@ -786,8 +938,10 @@ async def test_search_unavailable_raises_instead_of_failing_cases(app, upstream_
 async def test_empty_search_is_not_an_outage(app, upstream_mock):
     owner = await _owner(app)
     app.state.tools_http = search_http(empty=True)  # SearXNG answers 200 with no results
-    files = stub_package(
-        {"news": {"calls": [["web_search", {"query": "zzz"}]], "output": "Nothing found."}}
+    files = tool_package(
+        upstream_mock,
+        {"news": {"calls": [["web_search", {"query": "zzz"}]], "output": "Nothing found."}},
+        ["web_search"],
     )
     cases = tool_cases(
         "- {example: 0, input: news, checks: [{kind: contains, value: Nothing}]}\n",
@@ -800,13 +954,15 @@ async def test_empty_search_is_not_an_outage(app, upstream_mock):
 async def test_search_recovered_later_in_the_case_is_not_an_outage(app, upstream_mock):
     owner = await _owner(app)
     app.state.tools_http = search_http(statuses=[500, 200])  # down once, then fine
-    files = stub_package(
+    files = tool_package(
+        upstream_mock,
         {
             "news": {
                 "calls": [["web_search", {"query": "a"}], ["web_search", {"query": "b"}]],
                 "output": "Found it.",
             }
-        }
+        },
+        ["web_search"],
     )
     cases = tool_cases(
         "- {example: 0, input: news, checks: [{kind: contains, value: Found}]}\n",
