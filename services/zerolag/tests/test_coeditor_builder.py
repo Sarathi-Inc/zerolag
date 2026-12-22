@@ -195,3 +195,38 @@ async def test_outside_collaborator_still_held_for_owner(app, kdb, upstream_mock
         employee = await s.scalar(select(Employee).where(Employee.project_id == pid))
     assert employee.prd_version == 1
     assert await _needs_you(owner, pid)
+
+
+async def test_owner_named_agents_come_from_the_owners_latest_plan(app):
+    """A co-editor approving a team may keep the members the owner's latest plan names, not
+    one the owner named in an older plan and dropped since (nor one a co-editor named)."""
+    from types import SimpleNamespace
+
+    from zerolag.builder.tools import owner_named_agents
+
+    _c, oid = await _login(app)
+    async with app.state.sessionmaker() as s:
+        owner = SimpleNamespace(id=oid)
+        dropped = await _agent(s, owner, "chat", "running", "Dropped")
+        kept = await _agent(s, owner, "chat", "running", "Kept")
+        theirs = await _agent(s, owner, "chat", "running", "Theirs")
+        lead = Project(owner_id=oid, title="Lead", prompt="", status="prd")
+        s.add(lead)
+        await s.flush()
+        for version, agent_id, by in (
+            (1, dropped, "owner"),
+            (2, kept, None),
+            (3, theirs, "editor"),
+        ):
+            team = {"members": [{"role": "r", "why": "w", "agentId": agent_id}], "how": "h"}
+            s.add(
+                PrdVersion(
+                    project_id=lead.id,
+                    owner_id=oid,
+                    version=version,
+                    data={"template": "employee", "team": team},
+                    submitted_by=by,
+                )
+            )
+        await s.commit()
+        assert await owner_named_agents(s, lead.id) == {kept}

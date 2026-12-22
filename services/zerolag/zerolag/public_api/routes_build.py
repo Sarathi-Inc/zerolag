@@ -29,9 +29,16 @@ from zerolag.outside.routes import _headers
 from zerolag.proxy.limits import spend_refusal
 from zerolag.proxy.tokens import ModelToken, acting_for
 from zerolag.public_api import requests
-from zerolag.public_api.core import STATE_PROJECT, Ctx, Requested, agent, call, request_for
+from zerolag.public_api.core import (
+    STATE_PROJECT,
+    Ctx,
+    Requested,
+    agent,
+    call,
+    person_access,
+    request_for,
+)
 from zerolag.public_api.risk import risky_additions
-from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import AgentAccess
 from zerolag.teams.build import PART_OF_TEAM, built_through_team
 from zerolag.teams.drafts import drafts_of
@@ -147,7 +154,7 @@ async def send_builder_message_view(
     ctx: Ctx, project_id: str, message: str, idem: str | None = None
 ) -> dict[str, Any]:
     message = _valid(message)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     turn = await turns.start(ctx.request.app, ctx.db, access.project, message, ctx.token, idem)
     return await turns.view(ctx.db, turn)
 
@@ -159,7 +166,7 @@ async def get_turn(ctx: Ctx, project_id: str, turn: str) -> dict[str, Any]:
 
 
 async def get_turn_view(ctx: Ctx, project_id: str, turn_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     turn = await ctx.db.get(BuilderTurn, turn_id)
     if turn is None or turn.project_id != access.project.id or turn.token_id != ctx.token.id:
         raise OutsideRefused(404, TURN_NOT_FOUND)
@@ -258,7 +265,7 @@ async def approve_plan_view(
     ctx: Ctx, project_id: str, model_tier: str | None = None
 ) -> dict[str, Any]:
     tier = _valid_tier(model_tier)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "edit")
     project, db = access.project, ctx.db
     await _refuse_early(db, project)
     latest = await latest_version(db, project.id)
@@ -323,7 +330,7 @@ async def _approve_as_owner(
         project = await db.get(Project, project.id)
         if project is None or await _plan_stale(db, project, pin, payload):
             raise OutsideRefused(409, requests.OUT_OF_DATE)
-        access = AgentAccess(OwnerScope(db, owner.id), project, owner, "owner", owner)
+        access = await person_access(db, owner, project, "edit")
         done = await _approve(
             owner, access, request_for(app), _valid_tier(payload.get("model_tier"))
         )
@@ -331,4 +338,4 @@ async def _approve_as_owner(
     return {"status": done["status"]}
 
 
-requests.register(APPROVE_PLAN, _approve_as_owner, _plan_stale, changes=_plan_changes)
+requests.register(APPROVE_PLAN, _approve_as_owner, _plan_stale, changes=_plan_changes, edit=True)

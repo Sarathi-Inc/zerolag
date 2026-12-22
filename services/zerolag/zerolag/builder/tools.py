@@ -497,15 +497,20 @@ def _team_agents(data: dict[str, Any] | None) -> set[str]:
 
 
 async def owner_named_agents(db: AsyncSession, project_id: str) -> set[str]:
-    """The reused team members any of the owner's own plans for this lead named: a co-editor
-    approving the team may keep those; any other must be an agent they can edit."""
-    rows = await db.scalars(
-        select(PrdVersion.data).where(
+    """The reused team members the owner's latest plan for this lead names (the newest one
+    the owner submitted, not one a co-editor or collaborator did): a co-editor approving the
+    team may keep those; any other, a member the owner dropped since included, must be an
+    agent they can edit."""
+    data = await db.scalar(
+        select(PrdVersion.data)
+        .where(
             PrdVersion.project_id == project_id,
             (PrdVersion.submitted_by.is_(None)) | (PrdVersion.submitted_by == "owner"),
         )
+        .order_by(PrdVersion.version.desc())
+        .limit(1)
     )
-    return {agent for data in rows for agent in _team_agents(data)}
+    return _team_agents(data)
 
 
 async def _skill_refusal(

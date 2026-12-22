@@ -23,8 +23,9 @@ def plan_summary(prd_version: int, rules_kept: bool = False) -> str:
     return f"Built from plan version {prd_version}."
 
 
-# Actors whose Changes lines name the person (`AgentChange.actor_id`).
-PERSON_ACTORS = ("editor", "collaborator")
+# Actors whose Changes lines name the person (`AgentChange.actor_id`): a co-editor's personal
+# token ("token" with an id) is named too; the owner's own token never has one.
+PERSON_ACTORS = ("editor", "collaborator", "token")
 
 
 async def record_change(

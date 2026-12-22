@@ -55,7 +55,7 @@ async def list_runs(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def list_runs_view(ctx: Ctx, project_id: str, cursor: str | None = None) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     cursor = _cursor(cursor)
     page = await _read(
         ctx,
@@ -83,7 +83,7 @@ async def get_run(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
 
 
 async def get_run_view(ctx: Ctx, project_id: str, run: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     if not _ID.fullmatch(run):
         raise OutsideRefused(404, activity.NO_RUN_MESSAGE)
     row = await _read(ctx, activity.get_run(run, ctx.request, access.project))
@@ -106,7 +106,7 @@ async def list_tasks(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def list_tasks_view(ctx: Ctx, project_id: str, cursor: str | None = None) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     cursor = _cursor(cursor)
     page = await _read(
         ctx,
@@ -135,7 +135,7 @@ async def get_task_detail(ctx: Ctx, project_id: str, task: str) -> dict[str, Any
 
 
 async def get_task_detail_view(ctx: Ctx, project_id: str, task: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     if not _ID.fullmatch(task):
         raise OutsideRefused(404, activity.NO_TASK_MESSAGE)
     row = await _read(ctx, activity.get_task(task, ctx.request, access.project))
@@ -252,7 +252,8 @@ async def list_connections_view(ctx: Ctx) -> dict[str, Any]:
     sensitive = permissions.has(ctx.token, "read:sensitive")
     allowed: dict[str, set[str]] = {}
     if sensitive and rows:
-        reach = [p.id for p in await tokens.reachable_projects(ctx.db, ctx.token)]
+        # your own agents' permissions only: a shared agent's are its owner's
+        reach = [p.id for p in await tokens.reachable_projects(ctx.db, ctx.token, shared=False)]
         for perm in await ctx.db.scalars(
             select(AgentAppPermission).where(AgentAppPermission.agent_id.in_(reach))
         ):

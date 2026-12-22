@@ -31,7 +31,7 @@ IMPROVEMENT_TRIGGERS = (
     "token",
     "editor",
 )
-RELEASERS = ("owner", "agent")
+RELEASERS = ("owner", "agent", "editor")  # "editor": a co-editor approved it
 # Triggers of an improvement a person started: it waits for the owner, never releases itself.
 PEOPLE = ("owner", "collaborator", "token", "editor")
 

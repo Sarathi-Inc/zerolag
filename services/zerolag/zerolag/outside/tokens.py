@@ -2,16 +2,16 @@
 token allows it) through Zerolag's MCP server.
 
 A token is shown once and stored hashed, and always expires (at most MAX_EXPIRY_DAYS away). It
-holds permissions over every agent of the owner's, or the chosen ones (employees active or
-paused). It is the owner's
-own, so it doesn't need an employee's outside access switch (keys and the per-employee
-addresses still do).
+holds permissions over all its person's agents (their own and those shared with them, at
+their level, decided per call) or the chosen ones (employees active or paused). It is the
+person's own, so it doesn't need an employee's outside access switch (keys and the
+per-employee addresses still do, and stay owner-only).
 """
 
 import secrets
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,7 +33,7 @@ MIN_CAP = Decimal("0.50")
 
 BAD_TOKEN = "That token isn't valid."
 NOT_FOUND = "That token wasn't found."
-NOT_YOURS = "Choose agents you own."
+NOT_YOURS = "Choose agents you own or that are shared with you."
 BAD_EXPIRY = "Choose an expiry in the future, at most a year away."
 TOO_MANY_AGENTS = "A token can reach at most 200 agents by name. Choose all instead."
 BAD_CAP = "Choose a daily spending cap from $0.50 up to your own daily cap."
@@ -77,21 +77,11 @@ async def create(
     if len(project_ids) > MAX_AGENTS:
         raise OutsideRefused(422, TOO_MANY_AGENTS)
     chosen = list(dict.fromkeys(project_ids))  # once each, in order
-    if chosen:
-        owned = set(
-            await db.scalars(
-                select(Project.id).where(
-                    Project.owner_id == owner_id,
-                    Project.kind == "agent",
-                    Project.id.in_(chosen),
-                )
-            )
-        )
-        if owned != set(chosen):
-            raise OutsideRefused(422, NOT_YOURS)
     owner = await db.get(User, owner_id)
     if owner is None:
         raise OutsideRefused(404, NOT_FOUND)
+    if chosen and not set(chosen) <= set(await _levels(db, owner, chosen)):
+        raise OutsideRefused(422, NOT_YOURS)
     cap = Decimal(daily_cap_usd)
     if not cap.is_finite() or cap < MIN_CAP or cap > effective_cap(owner, settings or Settings()):
         raise OutsideRefused(422, BAD_CAP)
@@ -218,8 +208,10 @@ async def authenticate(db: AsyncSession, bearer: str | None, now: datetime) -> P
 
 
 def can_use(token: PersonalToken, owner_id: str, project_id: str) -> bool:
-    """Whether the token may use this agent (call it, or hand it tasks): it has `use`, and the
-    agent is its owner's own and in its reach."""
+    """Whether the token may use this agent at its outside addresses (call it, or hand it
+    tasks): it has `use`, and the agent is its owner's own and in its reach. Outside addresses
+    stay owner-only: an agent shared with the token's person is never used here (`/v1`'s own
+    calls reach it through `level`)."""
     return (
         has(token, "use")
         and token.owner_id == owner_id
@@ -234,18 +226,76 @@ async def owner_live(db: AsyncSession, token: PersonalToken) -> None:
         raise OutsideRefused(401, BAD_TOKEN)
 
 
-async def reachable_projects(db: AsyncSession, token: PersonalToken) -> list[Project]:
-    """The owner's own agents in the token's reach (never ones shared with the owner),
-    oldest first."""
-    stmt = select(Project).where(Project.owner_id == token.owner_id, Project.kind == "agent")
-    if not token.all_agents:
-        stmt = stmt.where(Project.id.in_(token.project_ids or []))
+Level = Literal["owner", "edit", "use"]
+
+
+async def _levels(
+    db: AsyncSession, person: User, only: list[str] | None = None
+) -> dict[str, Level]:
+    """The agents the person reaches now, each at their level: their own ("owner") and those
+    shared with them (`orgs.access.visible_ids`) whose owner isn't disabled. `only`: just these
+    ids. Read on every call: a withdrawn share is gone at once."""
+    from zerolag.orgs.access import visible_ids  # lazy: orgs imports more of the app
+
+    own = select(Project.id).where(Project.owner_id == person.id, Project.kind == "agent")
+    if only is not None:
+        own = own.where(Project.id.in_(only))
+    out: dict[str, Level] = dict.fromkeys(await db.scalars(own), "owner")
+    shared = await visible_ids(db, person, "agent")
+    if only is not None:
+        shared = {i: level for i, level in shared.items() if i in only}
+    if shared:
+        live = await db.scalars(
+            select(Project.id)
+            .join(User, User.id == Project.owner_id)
+            .where(
+                Project.id.in_(list(shared)),
+                Project.kind == "agent",
+                User.disabled_at.is_(None),
+            )
+        )
+        out.update({i: shared[i] for i in live})
+    return out
+
+
+async def levels(db: AsyncSession, token: PersonalToken) -> dict[str, Level]:
+    """The agents in the token's reach, each at its person's level, never more: "all agents"
+    is the person's own and those shared with them at call time; a list reaches only the
+    agents it names that the person still reaches."""
+    person = await db.get(User, token.owner_id)
+    if person is None:
+        return {}
+    return await _levels(db, person, None if token.all_agents else list(token.project_ids or []))
+
+
+async def level(db: AsyncSession, token: PersonalToken, project_id: str) -> Level | None:
+    """The person's level on this agent if the token reaches it, else None."""
+    if not token.all_agents and project_id not in (token.project_ids or []):
+        return None
+    person = await db.get(User, token.owner_id)
+    if person is None:
+        return None
+    return (await _levels(db, person, [project_id])).get(project_id)
+
+
+async def reachable_projects(
+    db: AsyncSession, token: PersonalToken, *, shared: bool = True
+) -> list[Project]:
+    """The agents in the token's reach, oldest first: the person's own and (`shared`) those
+    shared with them at any level. `shared=False`: their own only (what is the account's:
+    its apps and their permissions)."""
+    reach = await levels(db, token)
+    ids = [i for i, lv in reach.items() if shared or lv == "owner"]
+    if not ids:
+        return []
+    stmt = select(Project).where(Project.id.in_(ids))
     return list(await db.scalars(stmt.order_by(Project.created_at, Project.id)))
 
 
 async def reachable(db: AsyncSession, token: PersonalToken) -> list[Employee]:
     """The owner's employees whose agent is in the token's reach, active or paused, oldest
-    first."""
+    first: its own only, never one shared with its person (these are used at their outside
+    addresses, which stay owner-only)."""
     stmt = select(Employee).where(
         Employee.owner_id == token.owner_id, Employee.status.in_(("active", "paused"))
     )
@@ -265,14 +315,24 @@ async def authenticate_and_commit(app: Any, bearer: str | None) -> PersonalToken
 
 async def limited_reach(db: AsyncSession, token_id: str | None) -> set[str] | None:
     """The agents a personal token's work may see and use: None when there is no token (the
-    Studio's own work) or it reaches all agents, else its chosen agents (none for a token
-    that's gone)."""
+    Studio's own work), else exactly those it reaches now (`levels`: its person's own and
+    those shared with them, within its list), never "every agent" of an agent's owner (none
+    for a token that's gone)."""
     if token_id is None:
         return None
     token = await db.get(PersonalToken, token_id)
     if token is None:
         return set()
-    return None if token.all_agents else set(token.project_ids or [])
+    return set(await levels(db, token))
+
+
+async def narrowed(db: AsyncSession, token_id: str | None) -> bool:
+    """Whether a personal token's work sees fewer agents than its person does: a token with a
+    chosen list (or one that's gone). False with no token, and for a token for all agents."""
+    if token_id is None:
+        return False
+    token = await db.get(PersonalToken, token_id)
+    return token is None or not token.all_agents
 
 
 async def add_agent(db: AsyncSession, token_id: str, project_id: str) -> None:

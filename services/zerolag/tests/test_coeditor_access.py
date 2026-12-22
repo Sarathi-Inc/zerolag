@@ -498,6 +498,30 @@ async def test_release_takes_a_coeditor_as_releaser(app):
         await release_mod.release(app, "imp_missing", "editor", False, actor_id="u")
 
 
+async def test_editor_release_is_recorded_as_editors(app, kdb, monkeypatch, _key):
+    """An improvement a co-editor approves says so: released by "editor", their Changes line
+    names them, and Level 8 never counts it as the agent's own release."""
+    from test_improve_api import _reviewed, _url
+
+    from zerolag.improve.models import Improvement
+    from zerolag.versions.models import AgentChange
+
+    c, _oid, pid, _v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    editor, eid = await _coedit(app, c, pid)
+    r = await editor.post(_url(pid, f"/{iid}/approve"), json={})
+    assert r.status_code == 200, r.text
+    async with app.state.sessionmaker() as s:
+        row = await s.get(Improvement, iid)
+        line = await s.scalar(
+            select(AgentChange)
+            .where(AgentChange.project_id == pid)
+            .order_by(AgentChange.created_at.desc())
+            .limit(1)
+        )
+    assert row.released_by == "editor"
+    assert (line.actor, line.actor_id) == ("editor", eid)
+
+
 async def test_owner_sees_redacted_form_of_editors_own_employee_run(app, kdb, _key, monkeypatch):
     """A co-editor rates their own AI employee run: they read it whole; the owner (and the
     learning) only its comment and the step; it can't become a test."""

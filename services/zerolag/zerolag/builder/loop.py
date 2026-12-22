@@ -85,6 +85,10 @@ class WrongStateError(TurnError):
     message = "This plan is approved. Start a new agent to make changes."
 
 
+class NotSharedError(TurnError):
+    message = "That agent wasn't found."  # as `/v1` says it: shared no more, or never
+
+
 # One lock per project in this process. A second turn while one runs is refused, not queued.
 _locks: dict[str, asyncio.Lock] = {}
 
@@ -117,9 +121,14 @@ async def run_turn(
     where the message came from (a personal token's turn), kept on the person's message for
     the Studio to show; the model never sees it. `personal_token_id`: the token whose turn
     this is (its spend counts on that token; with a limited reach, the turn sees and puts in a
-    team only the agents it reaches, and the members it drafts join that reach). `payer_id`: a
+    team only the agents it reaches, and the members it drafts join that reach; on an agent
+    shared with the token's person, the turn is theirs as a co-editor's). `payer_id`: a
     co-editor's turn (with `collaborator`): it is spent on their own account and caps, in their
     time zone, and puts in a team only agents they can edit themselves."""
+    if personal_token_id is not None:
+        shared = await _shared_token_person(db, project, personal_token_id)
+        if shared is not None:  # the token's person co-edits the agent: a co-editor's turn
+            collaborator, payer_id, author_email = True, shared.id, shared.email
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -174,6 +183,24 @@ async def run_turn(
     finally:
         if not lock.locked() and _locks.get(project.id) is lock:
             del _locks[project.id]
+
+
+async def _shared_token_person(db: AsyncSession, project: Project, token_id: str) -> User | None:
+    """The person whose personal token's turn this is, when the agent isn't theirs but shared
+    with them (None for their own agent). Their turn is a co-editor's: restricted as one, and
+    on their own account. Refuses (`NotSharedError`) when they can't edit it now."""
+    from zerolag.orgs.access import share_level  # lazy: orgs imports more of the app
+    from zerolag.outside.models import PersonalToken
+
+    token = await db.get(PersonalToken, token_id)
+    if token is None or token.owner_id == project.owner_id:
+        return None
+    person = await db.get(User, token.owner_id)
+    if person is None or await share_level(db, person, "agent", project.owner_id, project.id) != (
+        "edit"
+    ):
+        raise NotSharedError()
+    return person
 
 
 async def _drafts_join_reach(
@@ -397,6 +424,8 @@ async def _run(
     replied = False
     hidden = await unshared_names(db, project) if collaborator else []
     reach = await tokens.limited_reach(db, personal_token_id)
+    # a token with a chosen list: agents listed earlier may be out of its reach
+    narrowed = await tokens.narrowed(db, personal_token_id)
     try:
         async with builder_client(
             app,
@@ -422,7 +451,7 @@ async def _run(
                         if collaborator
                         # agents listed earlier may be out of the token's reach
                         else _without_owner_lists(project.transcript, earlier, (), _AGENT_LISTS)
-                        if reach is not None
+                        if narrowed
                         else project.transcript
                     ),
                     **extras,

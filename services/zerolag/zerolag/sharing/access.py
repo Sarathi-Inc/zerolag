@@ -22,7 +22,9 @@ from zerolag.employees.models import Employee
 from zerolag.orgs.access import can, is_collaborator, share_level
 from zerolag.scoped import OwnerScope
 
-Role = Literal["owner", "editor", "collaborator"]
+# "user": someone the agent is shared with for use, through their personal token's `/v1`
+# calls that need only use (seeing the agent); never on the Studio's agent routes.
+Role = Literal["owner", "editor", "collaborator", "user"]
 OWNER_ONLY = "Only the agent's owner can do that."
 
 
@@ -35,8 +37,8 @@ class AgentAccess:
     owner: User
     # Who acts: the signed-in person (equal to `user`; left out, it is set to `user`).
     person: User | None = None
-    # The owner's personal token acting through `/v1` or `/mcp` (None in the Studio): its
-    # work is recorded as "token", never as the owner's own, and its spend counts toward the
+    # The person's personal token acting through `/v1` or `/mcp` (None in the Studio): its
+    # work is recorded as "token", never as the person's own, and its spend counts toward the
     # token's cap.
     personal_token_id: str | None = None
 

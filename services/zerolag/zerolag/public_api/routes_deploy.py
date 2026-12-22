@@ -84,7 +84,7 @@ async def get_deployment(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 async def get_deployment_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
     """The Studio's deployment view without its slug or any key, in `/v1`'s names."""
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     app = ctx.request.app
     shown = await deploy._view_of(app, await _runtime(ctx.db, access.project.id))
     endpoints = shown["endpoints"]
@@ -135,7 +135,7 @@ async def deploy_agent(ctx: Ctx, project_id: str) -> Any:
 
 
 async def deploy_agent_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     project, db = access.project, ctx.db
     await _refuse_deploy_early(db, project)
     number = await _current_number(db, project.id)
@@ -200,7 +200,7 @@ async def undeploy_agent(ctx: Ctx, project_id: str) -> dict[str, Any]:
 
 
 async def undeploy_agent_view(ctx: Ctx, project_id: str) -> dict[str, Any]:
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     project, db = access.project, ctx.db
     runtime = await _runtime(db, project.id)
     if runtime is None or runtime.deployed_status in OFFLINE:
@@ -233,7 +233,7 @@ async def _undeploy_as_owner(
 
 async def _set_status(ctx: Ctx, project_id: str, status: str) -> dict[str, Any]:
     """The Studio's pause or resume (it commits): always direct."""
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     employee = await _employee(ctx.db, access.project.id)
     if employee is None:
         raise OutsideRefused(409, NOT_AN_EMPLOYEE)
@@ -335,7 +335,7 @@ async def request_use_token_view(
         raise OutsideRefused(503, NO_SECRET_KEY)  # its plaintext could never be kept sealed
     days = _expires_in(expires_in_days)
     cap = _use_cap(daily_cap_usd, ctx.token.daily_cap_usd)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     project, db = access.project, ctx.db
     agent_name = await members.name_of(db, ctx.owner.id, project.id)
     what = "use and approve for" if approve else "use"

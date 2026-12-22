@@ -40,8 +40,7 @@ from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.models import TokenRequest
 from zerolag.public_api import requests
 from zerolag.public_api.body import json_body
-from zerolag.public_api.core import Ctx, Requested, agent, call, request_for
-from zerolag.scoped import OwnerScope
+from zerolag.public_api.core import Ctx, Requested, agent, call, person_access, request_for
 from zerolag.sharing.access import AgentAccess
 
 CONNECT = requests.CONNECTION_CALL
@@ -159,7 +158,7 @@ async def request_connection_view(
     `{"connected": …, "message": …}` when the owner already has the app connected. Never makes
     a connection itself."""
     _fields(body)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     if "app" in body:
         slug = body["app"]
         if not isinstance(slug, str) or not 0 < len(slug.strip()) <= 100:
@@ -282,7 +281,7 @@ async def set_autonomy_view(ctx: Ctx, project_id: str, mode: Any) -> dict[str, A
     request (pinned to the mode it replaces)."""
     if not isinstance(mode, str) or mode not in ("earned", "suggest", "off"):
         raise OutsideRefused(422, BAD_MODE)
-    access = await agent(ctx, project_id)
+    access = await agent(ctx, project_id, "owner")
     project, db = access.project, ctx.db
     _project, plan = await autonomy_routes._project(access)
     autonomy_routes.check_settable(plan)
@@ -311,7 +310,7 @@ async def _autonomy_as_owner(
         project = await db.get(Project, project.id)
         if project is None or await _autonomy_stale(db, project, pin, payload):
             raise OutsideRefused(409, requests.OUT_OF_DATE)
-        access = AgentAccess(OwnerScope(db, owner.id), project, owner, "owner", owner)
+        access = await person_access(db, owner, project, "owner")
         shown = await _set(request_for(app), access, payload["mode"])
     return {"mode": shown["mode"]}
 

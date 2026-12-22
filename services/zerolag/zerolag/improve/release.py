@@ -9,7 +9,8 @@ its shadow or canary (`autonomy.shadow.release`), without it its jobs use the ne
 once. A built agent's candidate becomes its next version, and a deployed agent is redeployed.
 `released_by` and the Changes line record who released it; the agent's own release says why.
 The owner's personal token releases as the owner's side (`released_by` "owner"), and its
-Changes line, deploy history and redeploy say "token".
+Changes line, deploy history and redeploy say "token"; a co-editor's release is "editor" in
+all of them.
 A refusal raises `improve.start.Refused`."""
 
 import logging
@@ -123,13 +124,25 @@ async def refuse_closed(
     raise Refused(detail)
 
 
+def _releaser(actor: str, actor_id: str | None) -> str:
+    """Who released it, as `released_by` keeps it: the agent itself, a co-editor (in the
+    Studio, or through their own personal token: a token with an `actor_id`), else the owner
+    (the owner's own token is the owner's side)."""
+    if actor == "agent":
+        return "agent"
+    if actor == "editor" or (actor == "token" and actor_id is not None):
+        return "editor"
+    return "owner"
+
+
 async def _approved(
-    db: AsyncSession, row: Improvement, number: int, sentence: str | None, actor: str
+    db: AsyncSession, row: Improvement, number: int, sentence: str | None, releaser: str
 ) -> list[str]:
-    """The proposal is approved as version `number`; the items still proposed go live (they
-    are the ones this version carries). Returns their ids (the caller commits)."""
+    """The proposal is approved as version `number` by `releaser` (`_releaser`); the items
+    still proposed go live (they are the ones this version carries). Returns their ids (the
+    caller commits)."""
     row.status, row.version_number, row.approved_at = "approved", number, _now()
-    row.released_by = "agent" if actor == "agent" else "owner"  # a token is the owner's side
+    row.released_by = releaser
     if sentence != row.sentence:
         row.sentence = sentence
     ids = await store.mark_live(db, [str(i) for i in row.feedback_ids or []], number)
@@ -149,8 +162,8 @@ async def release(
     """Release the proposal (see the module). `sentence` replaces the proposal's own (the
     owner may edit it). Returns what happens next for an AI employee (its shadow or canary),
     else None. Raises `Refused`. `actor` "editor": a co-editor put it live (`actor_id`, named
-    on its Changes line); the deploy history keeps it on the owner's side, as a token's."""
-    if actor not in (*RELEASERS, "token", "editor"):  # a caller's bug, never a person's choice
+    on its Changes line); it is released by "editor" and theirs in the deploy history."""
+    if actor not in (*RELEASERS, "token"):  # a caller's bug, never a person's choice
         raise ValueError(f"unknown releaser {actor!r}")
     settings = app.state.settings
     by_itself: dict[str, Any] = {
@@ -159,7 +172,7 @@ async def release(
     }
     if actor_id is not None:  # passed only when set
         by_itself["actor_id"] = actor_id
-    live_actor = "owner" if actor == "editor" else actor  # who moved it, in the deploy history
+    live_actor = actor  # who moved it, in the deploy history
     async with app.state.sessionmaker() as db:
         found = await db.get(Improvement, improvement_id)
         if found is None:
@@ -209,7 +222,7 @@ async def release(
                 summary=sentence,
                 **by_itself,
             )
-            ids = await _approved(db, row, version.number, sentence, actor)
+            ids = await _approved(db, row, version.number, sentence, _releaser(actor, actor_id))
             notice: str | None = None
             if shadow.in_use(app) and current is not None:
                 # it tries the next jobs alongside the previous version first (it can reach
@@ -233,7 +246,7 @@ async def release(
         version = await versions_store.add_version(
             db, build, "improve", settings, summary=sentence, copy_cases=False, **by_itself
         )
-        ids = await _approved(db, row, version.number, sentence, actor)
+        ids = await _approved(db, row, version.number, sentence, _releaser(actor, actor_id))
         runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
         deployed = runtime is not None and runtime.deployed_status == "running"
         project_id, build_id = project.id, build.id

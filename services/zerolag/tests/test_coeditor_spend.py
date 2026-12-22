@@ -181,9 +181,9 @@ async def test_editor_preview_start_charged_to_editor(app, upstream_mock, fake_t
 # --- automatic work stays the owner's --------------------------------------------------------
 
 
-async def test_improver_still_charged_to_owner(app, kdb, upstream_mock, monkeypatch):
-    """An improvement the co-editor starts is the owner's automatic work: every model token it
-    issues (the improver's, the judge's, its case runs') is the owner's."""
+async def _improvement_spenders(app, monkeypatch) -> tuple[dict, list[str]]:
+    """A co-editor's learning agent with a fix waiting, and the list every model token the
+    improvement issues (the improver's, the judge's, its case runs') adds its account to."""
     from test_coeditor_access import PRIVATE
 
     from zerolag.feedback import store as feedback_store
@@ -202,7 +202,7 @@ async def test_improver_still_charged_to_owner(app, kdb, upstream_mock, monkeypa
 
         monkeypatch.setattr(module, "issue_token", spy)
     seed = await _learning(app, _coedit)
-    editor, pid, oid, eid = seed["helper"], seed["pid"], seed["oid"], seed["hid"]
+    pid, oid, eid = seed["pid"], seed["oid"], seed["hid"]
     async with app.state.sessionmaker() as s:
         s.add(
             FeedbackItem(
@@ -220,11 +220,61 @@ async def test_improver_still_charged_to_owner(app, kdb, upstream_mock, monkeypa
             )
         )
         await s.commit()
+    return seed, issued
+
+
+async def test_improver_still_charged_to_owner(app, kdb, upstream_mock, monkeypatch):
+    """Automatic improvement (Level 8's, on waiting fixes) is the owner's: every model token it
+    issues is the owner's, never a co-editor's."""
+    from zerolag.improve import start as improve_start
+
+    seed, issued = await _improvement_spenders(app, monkeypatch)
+    await improve_start.start(app, seed["pid"], "fixes")
+    await asyncio.wait_for(improve_run.wait_idle(), 30)
+    assert issued and set(issued) == {seed["oid"]}, issued
+    assert await _spent_by(app, seed["hid"]) == set()
+
+
+async def test_editor_improvement_charged_to_editor(app, kdb, upstream_mock, monkeypatch):
+    """An improvement a co-editor starts with Improve is theirs to pay for: every model token
+    it issues is on their account, none on the owner's."""
+    seed, issued = await _improvement_spenders(app, monkeypatch)
+    editor, pid, oid, eid = seed["helper"], seed["pid"], seed["oid"], seed["hid"]
     r = await editor.post(f"/api/projects/{pid}/improvements", json={})
     assert r.status_code == 202, r.text
     await asyncio.wait_for(improve_run.wait_idle(), 30)
-    assert issued and set(issued) == {oid}, issued
-    assert await _spent_by(app, eid) == set()
+    assert issued and set(issued) == {eid}, issued
+    assert await _spent_by(app, oid) == set()
+
+
+async def test_editor_retry_charged_to_editor(app, kdb, upstream_mock, monkeypatch):
+    """Retry hands the co-editor to the run as its payer, as Improve does; the owner's Retry
+    stays the owner's."""
+    from zerolag.improve import routes as improve_routes
+    from zerolag.improve.models import Improvement
+
+    seed = await _learning(app, _coedit)
+    seen: list = []
+
+    async def failed_after_the_improver() -> None:
+        async with app.state.sessionmaker() as s:
+            row = await s.get(Improvement, seed["iid"])
+            row.status, row.new_rules = "failed", "- Be kind."
+            await s.commit()
+
+    def fake_start(*a, **k):
+        seen.append(k.get("payer_id"))
+        improve_routes.runs.release(seed["pid"])
+
+    monkeypatch.setattr(improve_routes.improve_run, "start", fake_start)
+    url = f"/api/projects/{seed['pid']}/improvements/{seed['iid']}/retry"
+    await failed_after_the_improver()
+    r = await seed["helper"].post(url, json={})
+    assert r.status_code == 202, r.text
+    await failed_after_the_improver()  # failed again, so it can be tried again
+    r = await seed["owner"].post(url, json={})
+    assert r.status_code == 202, r.text
+    assert seen == [seed["hid"], None]
 
 
 # --- limits ----------------------------------------------------------------------------------

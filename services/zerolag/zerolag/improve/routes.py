@@ -44,6 +44,7 @@ from zerolag.sharing.access import (
     employee_helper,
     helper_job_ids,
     not_owner,
+    payer_id_of,
 )
 from zerolag.versions import cases as saved_cases
 from zerolag.versions import runs
@@ -323,7 +324,11 @@ async def start_improvement(
     try:
         # A collaborator's improvement is theirs: like the owner's, it waits for the owner.
         started = await start_mod.start(
-            request.app, project.id, actor_of(access), **token_kw(access.personal_token_id)
+            request.app,
+            project.id,
+            actor_of(access),
+            **token_kw(access.personal_token_id),
+            payer_id=payer_id_of(access),  # a co-editor's Improve is on their account
         )
     except start_mod.Refused as e:
         detail = for_collaborator(e.sentence) if not_owner(access) else e.sentence
@@ -428,7 +433,7 @@ async def retry_improvement(
     built_on = await db.get(Build, base.build_id) if base and base.build_id else None
     if built_on is not None and not await on_latest_template(db, built_on):
         raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)
-    capped = await _cap_reached(scope, request, project.owner_id)
+    capped = await _cap_reached(scope, request, payer_id_of(access) or project.owner_id)
     if capped:
         detail = for_collaborator(capped) if not_owner(access) else capped
         raise HTTPException(status_code=429, detail=detail)
@@ -448,7 +453,13 @@ async def retry_improvement(
     except BaseException:
         runs.release(project.id)
         raise
-    improve_run.start(app, row.id, project.id, **token_kw(access.personal_token_id))
+    improve_run.start(
+        app,
+        row.id,
+        project.id,
+        **token_kw(access.personal_token_id),
+        **improve_run.payer_kw(payer_id_of(access)),  # a co-editor's Retry is on their account
+    )
     out = await _json(request, scope, row, not_owner(access), await _helper(access), access)
     await db.commit()
     return out

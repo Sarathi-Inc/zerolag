@@ -1162,9 +1162,9 @@ def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
 
     cfg = Config(str(ALEMBIC_INI))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0071"]
+    assert script.get_heads() == ["0072"]
     revisions = list(reversed(list(script.walk_revisions())))
-    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 72)]
+    assert [r.revision for r in revisions] == [f"{n:04d}" for n in range(1, 73)]
     for n, rev in enumerate(revisions, start=1):
         assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
 
@@ -1627,3 +1627,51 @@ def test_0071_a_coeditors_own_employee_run_keeps_a_raters_copy() -> None:
     ]
     command.upgrade(cfg, "head")
     assert asyncio.run(run("SELECT rater_ciphertext FROM feedback_items")) == [(None,)]
+
+
+def test_0072_a_coeditors_release_is_theirs() -> None:
+    """0072: "editor" releases an improvement and moves a version live in the deploy history;
+    the downgrade records it as the owner's."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "head")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'u1@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, kind, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 'agent', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO deploy_events (id, project_id, owner_id, version_number, actor, "
+            "rollback, at) VALUES ('dev_1', 'p1', 'u1', 2, 'editor', false, now())"
+        )
+    )
+    command.downgrade(cfg, "0071")
+    assert asyncio.run(run("SELECT actor FROM deploy_events")) == [("owner",)]
+    with pytest.raises(ProgrammingError, match="ck_deploy_events_actor"):
+        asyncio.run(run("UPDATE deploy_events SET actor = 'editor'"))
+    command.upgrade(cfg, "head")
+    asyncio.run(run("UPDATE deploy_events SET actor = 'editor'"))
+    assert asyncio.run(run("SELECT actor FROM deploy_events")) == [("editor",)]

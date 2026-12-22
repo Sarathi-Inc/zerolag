@@ -62,10 +62,16 @@ Changes = Callable[[AsyncSession, Project, dict, dict], Awaitable[list[str] | No
 EXECUTORS: dict[str, Executor] = {}
 _STALE: dict[str, StaleCheck] = {}
 _CHANGES: dict[str, Changes] = {}
+_EDIT: set[str] = set()  # kinds a co-editor's token may ask for on an agent shared with them
 
 
 def register(
-    call: str, executor: Executor, is_stale: StaleCheck, changes: Changes | None = None
+    call: str,
+    executor: Executor,
+    is_stale: StaleCheck,
+    changes: Changes | None = None,
+    *,
+    edit: bool = False,
 ) -> None:
     """The kind of request `call`: how it runs once approved, when it is out of date, and
     (optionally) which fields it changes, for the owner's list.
@@ -74,8 +80,17 @@ def register(
     own sessions; it must return quickly (start long work, such as a deploy, in the
     background) and must never read or write `token_requests` rows: `decide` owns them. It
     raises `OutsideRefused` (or an `HTTPException` with a sentence) to fail with that
-    sentence; any other error fails with a generic one."""
+    sentence; any other error fails with a generic one.
+
+    `edit`: a change a co-editor may make (keeping an improvement, approving a plan): its
+    request may be about an agent shared with the person at edit level, and its executor
+    decides their access again (`core.person_access`). Every other kind is on the person's
+    own agents only."""
     EXECUTORS[call] = executor
+    if edit:
+        _EDIT.add(call)
+    else:
+        _EDIT.discard(call)
     _STALE[call] = is_stale
     if changes is not None:
         _CHANGES[call] = changes
@@ -277,7 +292,7 @@ async def decide(
             await db.commit()
             return r
         project = await db.get(Project, r.project_id)
-        if project is None or project.owner_id != owner.id:
+        if project is None or not await _answerable(db, owner, project, r.call):
             await db.commit()
             raise OutsideRefused(404, NOT_FOUND)
         now = datetime.now(UTC)
@@ -308,6 +323,18 @@ async def decide(
         done = await db.get(TokenRequest, r.id)
         assert done is not None  # the project's cascade is the only delete
         return done
+
+
+async def _answerable(db: AsyncSession, person: User, project: Project, call: str) -> bool:
+    """The request's agent is the person's own, or (a co-editor's kind) shared with them at
+    edit level now."""
+    if project.owner_id == person.id:
+        return True
+    if call not in _EDIT:
+        return False
+    from zerolag.orgs.access import share_level  # lazy: orgs imports more of the app
+
+    return await share_level(db, person, "agent", project.owner_id, project.id) == "edit"
 
 
 async def _execute(

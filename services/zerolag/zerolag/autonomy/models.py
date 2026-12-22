@@ -29,7 +29,8 @@ from zerolag.ids import new_id
 AUTONOMY_MODES = ("earned", "suggest", "off")
 STANDINGS = ("suggest", "automatic")
 POOLS_STATUSES = ("none", "generating", "ready", "failed")
-ACTORS = ("owner", "agent", "token")  # "token": a personal token deployed it
+# "token": a personal token deployed it; "editor": a co-editor put it live
+ACTORS = ("owner", "agent", "token", "editor")
 WATCH_KINDS = ("rules", "owner")  # a rules-only release, or an owner's rebuild or revert
 WATCH_STAGES = ("shadow", "canary", "watching", "closed")
 WATCH_OUTCOMES = (

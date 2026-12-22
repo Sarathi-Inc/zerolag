@@ -17,7 +17,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import wraps
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -34,7 +34,7 @@ from zerolag.outside.intake import RETRY_AFTER_S, TOO_FAST_TOKEN
 from zerolag.outside.keys import OutsideRefused
 from zerolag.outside.models import PersonalToken, TokenRequest
 from zerolag.scoped import OwnerScope
-from zerolag.sharing.access import AgentAccess
+from zerolag.sharing.access import AgentAccess, Role
 
 log = logging.getLogger(__name__)
 
@@ -101,26 +101,62 @@ def request_for(app: Any) -> Request:
     return Request({"type": "http", "method": "GET", "path": PREFIX, "headers": [], "app": app})
 
 
-async def agent(ctx: Ctx, project_id: str) -> AgentAccess:
-    """The owner's own agent `project_id`, if the token reaches it, as the owner's access.
-        Anything else (another person's agent, one shared with the owner, one out of reach, an
-        unknown id) is the same 404. Marks the call's audit event with the agent. The access
-    carries the token: what it does is recorded as "token" and its spend counts toward the
-    token's cap."""
+Need = Literal["use", "edit", "owner"]
+_RANK = {"use": 1, "edit": 2, "owner": 3}
+_ROLE: dict[str, Role] = {"owner": "owner", "edit": "editor", "use": "user"}
+LEVEL_TOO_LOW = "Your access to that agent doesn't allow this."
+
+
+async def agent(ctx: Ctx, project_id: str, need: Need) -> AgentAccess:
+    """Agent `project_id` as the token's person reaches it: their own, or one shared with them,
+    if the token reaches it. Anything else (another person's agent not shared with them, one
+    out of reach, an unknown id) is the same 404. The call needs both the token's permission
+    (checked before) and the person's level, never more: `need` "use" (seeing it), "edit"
+    (its workspace: building, plans, tests, feedback, improvements, previews) or "owner"
+    (deploying, autonomy, Can ask, outside access, its real runs); too low a level is 403.
+    Marks the call's audit event with the agent. The access carries the token: what it does
+    is recorded as "token" and its spend counts toward the token's cap (on the person's own
+    account, as a co-editor's does)."""
     project = await ctx.db.scalar(
-        select(Project).where(
-            Project.id == project_id,
-            Project.owner_id == ctx.owner.id,
-            Project.kind == "agent",
-        )
+        select(Project).where(Project.id == project_id, Project.kind == "agent")
     )
-    token = ctx.token
-    if project is None or not (token.all_agents or project.id in (token.project_ids or [])):
+    level = None if project is None else await tokens.level(ctx.db, ctx.token, project.id)
+    if project is None or level is None:
         raise OutsideRefused(404, AGENT_NOT_FOUND)
     setattr(ctx.request.state, STATE_PROJECT, project.id)
-    owner = ctx.owner
-    scope = OwnerScope(ctx.db, owner.id)
-    return AgentAccess(scope, project, owner, "owner", owner, personal_token_id=token.id)
+    if _RANK[level] < _RANK[need]:
+        raise OutsideRefused(403, LEVEL_TOO_LOW)
+    return await _access(ctx.db, ctx.owner, project, level, ctx.token.id)
+
+
+async def _access(
+    db: AsyncSession, person: User, project: Project, level: str, token_id: str | None
+) -> AgentAccess:
+    """The person's access at `level`: the owner's own, or (shared) the owner's scope for the
+    agent's data with the person acting."""
+    if level == "owner":
+        scope = OwnerScope(db, person.id)
+        return AgentAccess(scope, project, person, "owner", person, personal_token_id=token_id)
+    owner = await db.get(User, project.owner_id)
+    if owner is None or owner.disabled_at is not None:
+        raise OutsideRefused(404, AGENT_NOT_FOUND)
+    scope = OwnerScope(db, owner.id)
+    role = _ROLE[level]
+    return AgentAccess(scope, project, person, role, owner, personal_token_id=token_id)
+
+
+async def person_access(
+    db: AsyncSession, person: User, project: Project, need: Need
+) -> AgentAccess:
+    """The access of the person answering a token's request, decided again now (a share may
+    have gone since it was asked): their own agent, or one shared with them at `need` or above.
+    Refuses (404) otherwise. What the approval does is the person's own (no token)."""
+    from zerolag.orgs.access import share_level  # lazy: orgs imports more of the app
+
+    level = await share_level(db, person, "agent", project.owner_id, project.id)
+    if level is None or _RANK[level] < _RANK[need]:
+        raise OutsideRefused(404, AGENT_NOT_FOUND)
+    return await _access(db, person, project, level, None)
 
 
 def _answer(result: Any) -> Response:

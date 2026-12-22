@@ -92,7 +92,7 @@ export interface Improvement {
   /** why a proposal the agent made waits for the owner (Zerolag's sentence); null otherwise */
   askReason?: string | null;
   /** who released it: "owner", or "agent" when it released itself; null until released */
-  releasedBy?: "owner" | "agent" | null;
+  releasedBy?: "owner" | "agent" | "editor" | null;
   createdAt: string | null;
   finishedAt: string | null;
 }
