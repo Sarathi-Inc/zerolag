@@ -18,6 +18,7 @@ from test_shared_connections import (
     CREATE_DRAFT,
     DOESNT_ALLOW,
     FETCH,
+    NOT_ALLOWED,
     SEND,
     _agent,
     _approvals,
@@ -44,6 +45,7 @@ from zerolag.connections.models import Approval, StandingPermission
 from zerolag.connections.service import NOT_CONNECTED
 from zerolag.memory import store as memory_store
 from zerolag.orgs import service as orgs
+from zerolag.orgs import shares
 from zerolag.orgs.models import Share
 from zerolag.outside.models import FROM_OUTSIDE, EmployeeTask
 
@@ -536,3 +538,39 @@ async def test_lowering_the_level_expires_cards_it_no_longer_allows(app, fake, t
     await _share(app, priya, conn.id, "read")
     assert (await _card(app, draft_id)).status == "expired"
     assert fake.calls == []
+
+
+async def test_shared_employee_uses_a_third_colleagues_connection(app, fake, team, people):
+    """Plan 2a meets plan 4: Rahul runs Priya's shared AI employee, and Gmail comes from
+    Asha's connection shared with Rahul. The call needs the employee's own permission and the
+    share's level; an act card goes to Asha's approver, never to Priya."""
+    priya_c, priya = team["priya"]
+    _, rahul = team["rahul"]
+    asha_c, asha = await _join(app, priya, "asha@x.io", people)
+    tom_c, tom = await _join(app, priya, "tom@x.io", people)
+    agent = await _agent(app, priya, {"gmail": [FETCH, SEND]})
+    async with app.state.sessionmaker() as db:
+        org_id = (await orgs.membership(db, priya)).org_id
+        await shares.share(db, await db.get(User, priya), "agent", agent, "organisation", org_id)
+        await db.commit()
+    conn = await _connect(app, asha)
+    await _share(app, asha, conn.id, "read")
+    plain = await _token(app, rahul, "employee", agent_id=agent)  # Rahul's run of it
+    assert (await _run(app, plain))["ok"] is True
+    assert [c[0] for c in fake.calls] == [asha]
+    # The level refuses a send; the employee's permission refuses a draft at any level.
+    out = await _run(app, plain, SEND, {"recipient_email": "a@b.test"})
+    assert out["error"] == DOESNT_ALLOW
+    await _share(app, asha, conn.id, "act", approver_id=tom)
+    out = await _run(app, plain, CREATE_DRAFT, {"to": "a@b.test"})
+    assert out["error"] == NOT_ALLOWED
+    card_id = await _send(app, plain)
+    card = await _card(app, card_id)
+    assert (card.owner_id, card.connection_id, card.approver_id) == (rahul, conn.id, tom)
+    assert (await priya_c.get("/api/approvals/count")).json()["pending"] == 0
+    assert (await asha_c.get("/api/approvals/count")).json()["pending"] == 0
+    r = await priya_c.post(f"/api/approvals/{card_id}/decision", json={"approve": True})
+    assert r.status_code == 404
+    r = await tom_c.post(f"/api/approvals/{card_id}/decision", json={"approve": True})
+    assert r.status_code == 200, r.text
+    assert fake.calls[-1] == (asha, "gmail", SEND, {"recipient_email": "a@b.test", "body": "hi"})
