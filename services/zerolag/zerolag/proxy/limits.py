@@ -181,9 +181,13 @@ OWN_LIMIT_MESSAGE = (
 # A refusal sentence anywhere in a text ("The model call failed (429): You've reached ..."),
 # up to the end of its line or JSON string: a quote, backslash or newline ends it, so the
 # same pattern is safe on raw JSON and event-stream text.
-# The helper allowance's sentence is the collaborator's own: left as it is.
+# The helper allowance's sentence is the collaborator's own, and the organisation's name no
+# amount and are everyone's: left as they are.
+_KEPT_PREFIXES = (_HELPER, _ORG_DAILY, _ORG_MONTHLY)
 _REFUSAL_IN_TEXT = re.compile(
-    "(?:" + "|".join(re.escape(p) for p in LIMIT_PREFIXES if p != _HELPER) + r')[^"\\\n]*'
+    "(?:"
+    + "|".join(re.escape(p) for p in LIMIT_PREFIXES if p not in _KEPT_PREFIXES)
+    + r')[^"\\\n]*'
 )
 
 

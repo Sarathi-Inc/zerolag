@@ -251,3 +251,66 @@ async def test_personal_org_takes_the_persons_timezone(db):
     await db.flush()
     org = await service.create_personal_org(db, user)
     assert org.timezone == "Asia/Kolkata"
+
+
+async def test_second_member_clears_copied_totals(kdb, db, settings: Settings):
+    a, a_tok = await _person(db, "a@example.com", daily_cap_usd=Decimal(50))
+    org = await _org_of(db, a)
+    org.daily_cap_usd = Decimal(12)  # as migration 0078 copied A's caps
+    org.monthly_cap_usd = Decimal(100)
+    await db.flush()
+    b, _b = await _person(db, "b@example.com")
+    now = datetime.now(UTC)
+    db.add(_event(a.id, a_tok, now, "12"))
+    await db.flush()
+    await _join(db, a, b)
+    await db.refresh(org)
+    assert org.daily_cap_usd is None and org.monthly_cap_usd is None
+    assert await limit_refusal(db, b, settings, datetime.now(UTC)) is None
+
+
+async def test_third_member_keeps_totals(kdb, db, settings: Settings):
+    a, _a_tok, _b, _bt, org = await _two(db, daily_cap_usd=Decimal(12))
+    c, _c = await _person(db, "c@example.com")
+    await _join(db, a, c)
+    await db.refresh(org)
+    assert org.daily_cap_usd == Decimal(12)
+
+
+_ASK = " An admin of your organisation can ask Zerolag to raise it."
+_ORG_SENTENCES = (
+    "Your organisation has used its daily budget. It renews at 00:00 UTC on 23 Dec." + _ASK,
+    "Your organisation has used its monthly budget. It renews at 00:00 UTC on 1 Jan." + _ASK,
+)
+_PERSON = "You've reached your daily spending limit of $20.00. It renews at 00:00 UTC on 23 Dec."
+
+
+def test_rewrites_leave_org_sentences_alone():
+    from zerolag.proxy.limits import (
+        COEDITOR_LIMIT_MESSAGE,
+        OWN_LIMIT_MESSAGE,
+        OWNER_LIMIT_MESSAGE,
+        for_coeditor,
+        for_collaborator,
+        for_own_session,
+        json_for_collaborator,
+        json_for_own_session,
+    )
+
+    for fn, replaced in (
+        (for_collaborator, OWNER_LIMIT_MESSAGE),
+        (for_coeditor, COEDITOR_LIMIT_MESSAGE),
+        (for_own_session, OWN_LIMIT_MESSAGE),
+    ):
+        for sentence in _ORG_SENTENCES:
+            assert fn(sentence) == sentence
+            assert fn(f"The model call failed (429): {sentence}") == (
+                f"The model call failed (429): {sentence}"
+            )
+        assert fn(_PERSON) == replaced
+    for jfn, replaced in (
+        (json_for_collaborator, OWNER_LIMIT_MESSAGE),
+        (json_for_own_session, OWN_LIMIT_MESSAGE),
+    ):
+        value = {"error": list(_ORG_SENTENCES), "other": _PERSON}
+        assert jfn(value) == {"error": list(_ORG_SENTENCES), "other": replaced}
