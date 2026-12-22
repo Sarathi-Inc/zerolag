@@ -474,13 +474,13 @@ async def test_owner_skill_not_in_users_library(app):
         assert await library.get(db, rahul, SKILL) is None
 
 
-async def test_graph_knowledge_reads_agent_owners_account(app, kdb, monkeypatch):
+async def test_knowledge_search_reads_only_reached_agents(app, kdb, monkeypatch):
     priya, rahul, lead, writer, other, _ = await _team(app)
     stranger = await _person(app, "stranger@x.io")
     seen = []
 
-    async def fake_retrieve(db, app_, scope, query, owner_id, k):
-        seen.append(owner_id)
+    async def fake_retrieve(db, app_, scope, query, *, k=None):
+        seen.append(scope.document_ids)
         return [], None
 
     monkeypatch.setattr(knowledge_tool, "retrieve_passages", fake_retrieve)
@@ -492,8 +492,9 @@ async def test_graph_knowledge_reads_agent_owners_account(app, kdb, monkeypatch)
         await knowledge_tool.search(db, app, priya, lead, "q", 3)
         assert await knowledge_tool.project_id_for(db, rahul, writer) == writer
         assert await knowledge_tool.project_id_for(db, rahul, other) is None
-    # The agent's own knowledge graph is its owner's account; nothing reached reads Priya's.
-    assert seen == [priya, priya, rahul, stranger, priya]
+    # Each search reads only the reached agent's scope (none of these agents has documents);
+    # graph mode takes its account from the scope's documents (test_wiki_scope).
+    assert seen == [frozenset()] * 5
 
 
 async def test_send_back_of_users_handoff_makes_no_owner_feedback(app):

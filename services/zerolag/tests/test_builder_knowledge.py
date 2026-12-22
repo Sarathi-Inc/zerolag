@@ -292,8 +292,8 @@ async def test_list_knowledge_is_owner_scoped_names_and_counts(kdb):
     assert not out.is_error and not out.ends_turn
     listed = json.loads(out.result)
     assert listed["company_knowledge"] == [
-        {"name": "HR policies", "ready_documents": 2},
-        {"name": "Manuals", "ready_documents": 0},
+        {"name": "HR policies", "ready_documents": 2, "level": "yours"},
+        {"name": "Manuals", "ready_documents": 0, "level": "yours"},
     ]
     assert listed["own_ready_documents"] == 0
     assert "Secret plans" not in out.result

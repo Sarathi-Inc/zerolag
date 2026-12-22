@@ -100,7 +100,7 @@ async def knowledge_search(request: Request, db: Db) -> JSONResponse:
     try:
         agent_scope = await scope_for_agent(db, project_id) if project_id else Scope.of([])
         passages, refused = await retrieve_passages(
-            db, request.app, agent_scope, body.query, owner_id=owner_id, k=body.k
+            db, request.app, agent_scope, body.query, k=body.k
         )
         result = {"passages": passages, "refused": refused, "note": NOTE}
     except Exception as exc:  # noqa: BLE001 - a plain error, never a 500 with internals

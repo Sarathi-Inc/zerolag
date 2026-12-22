@@ -302,8 +302,8 @@ async def test_agent_knowledge_readable_not_writable_for_user(app, kdb, monkeypa
         await db.commit()
     seen = []
 
-    async def fake_retrieve(db, app, scope, query, owner_id, k):
-        seen.append((owner_id, scope.document_ids))
+    async def fake_retrieve(db, app, scope, query, *, k=None):
+        seen.append(scope.document_ids)
         return [], None
 
     monkeypatch.setattr(knowledge_tool, "retrieve_passages", fake_retrieve)
@@ -327,10 +327,10 @@ async def test_agent_knowledge_readable_not_writable_for_user(app, kdb, monkeypa
     # Rahul searches the agent's own documents (its graph is Priya's account); a stranger
     # reaches none
     assert seen == [
-        (rahul, set()),
-        (priya, {"d_own"}),
-        (stranger, set()),
-        (priya, {"d_own"}),
+        set(),
+        {"d_own"},
+        set(),
+        {"d_own"},
     ]
     async with app.state.sessionmaker() as db:
         assert await knowledge_tool.project_id_for(db, rahul, employee.project_id) == (

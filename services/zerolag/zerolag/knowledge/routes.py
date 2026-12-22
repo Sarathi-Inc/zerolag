@@ -381,7 +381,7 @@ async def patch_base(
 async def delete_base(kb_id: str, scope: Scope, request: Request) -> Response:
     kb = await _kb(scope, kb_id)
     kb_id, owner_id = kb.id, scope.owner_id
-    await delete_kb(scope.db, kb_id, owner_id)
+    await delete_kb(scope.db, kb)
     await scope.db.commit()
     jobs.remove_kb_dir(request.app.state.settings, owner_id, kb_id)
     return Response(status_code=204)
@@ -731,9 +731,7 @@ async def search(
     agent_scope = await scope_for_agent(db, agent_id)
     if not agent_scope.document_ids:
         return {"passages": [], "refused": True, "scope_version": agent_scope.version}
-    passages, refused = await retrieve_passages(
-        db, request.app, agent_scope, body.query, owner_id=scope.owner_id
-    )
+    passages, refused = await retrieve_passages(db, request.app, agent_scope, body.query)
     return {"passages": passages, "refused": refused, "scope_version": agent_scope.version}
 
 
@@ -760,7 +758,5 @@ async def search_base(
     kb_scope = DocScope.of(ids)
     if not kb_scope.document_ids:
         return {"passages": [], "refused": True, "scope_version": kb_scope.version}
-    passages, refused = await retrieve_passages(
-        db, request.app, kb_scope, body.query, owner_id=scope.owner_id
-    )
+    passages, refused = await retrieve_passages(db, request.app, kb_scope, body.query)
     return {"passages": passages, "refused": refused, "scope_version": kb_scope.version}

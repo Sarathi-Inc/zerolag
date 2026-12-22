@@ -63,19 +63,15 @@ async def search(
     *,
     everything: bool = False,
 ) -> dict:
-    """`everything`: all of the owner's knowledge bases (the owner's Assistant), else the
-    agent's own scope."""
-    account_id = owner_id  # whose knowledge graph graph-mode retrieval reads
+    """`everything`: every document the person may read (their Delegate), else the agent's
+    own scope."""
     if everything:
         scope = await scope_for_owner(db, owner_id)
     else:
         project_id = await project_id_for(db, owner_id, agent_id)
+        # Also in a person's run of a shared agent: the agent's own scope, nothing outside it.
         scope = await scope_for_agent(db, project_id) if project_id else Scope.of([])
-        if project_id:
-            # The agent's own and attached knowledge is its owner's account, also in a
-            # person's run of a shared agent; nothing outside the agent's scope is read.
-            account_id = await db.scalar(select(Project.owner_id).where(Project.id == project_id))
-    passages, refused = await retrieve_passages(db, app, scope, query, owner_id=account_id, k=k)
+    passages, refused = await retrieve_passages(db, app, scope, query, k=k)
     return {"passages": passages, "refused": refused, "note": NOTE}
 
 
