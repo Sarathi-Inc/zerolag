@@ -78,8 +78,11 @@ async def _spend_fields(db: AsyncSession, person: User, settings: Settings, now:
     }
 
 
-async def _budget_out(db: AsyncSession, org: Organisation, now: datetime) -> dict:
+async def _budget_out(
+    db: AsyncSession, org: Organisation, settings: Settings, now: datetime
+) -> dict:
     return {
+        "share_ceiling_usd": _money(service.share_ceiling(org, settings.default_daily_cap_usd)),
         "daily_cap_usd": None if org.daily_cap_usd is None else _money(org.daily_cap_usd),
         "monthly_cap_usd": None if org.monthly_cap_usd is None else _money(org.monthly_cap_usd),
         "spent_today": _money(await org_spent_today(db, org.id, now)),
@@ -173,7 +176,7 @@ async def get_organisation(request: Request, db: Db, user: Person) -> dict:
         "invites": invites,
     }
     if admin:
-        out["budget"] = await _budget_out(db, org, now)
+        out["budget"] = await _budget_out(db, org, settings, now)
     return out
 
 
@@ -244,7 +247,10 @@ async def set_role(user_id: str, body: RoleIn, db: Db, user: Person) -> dict:
 @router.put("/members/{user_id}/share", dependencies=[Json])
 async def set_share(user_id: str, body: ShareIn, request: Request, db: Db, user: Person) -> dict:
     try:
-        person = await service.set_share(db, user, user_id, body.daily_cap_usd)
+        settings = request.app.state.settings
+        person = await service.set_share(
+            db, user, user_id, body.daily_cap_usd, settings.default_daily_cap_usd
+        )
     except OrgError as e:
         raise _refuse(e) from None
     m = await service.membership(db, person.id)
@@ -254,7 +260,7 @@ async def set_share(user_id: str, body: ShareIn, request: Request, db: Db, user:
         "role": m.role,
         "departments": [d.id for d in await service.departments_of(db, person.id)],
     }
-    out |= await _spend_fields(db, person, request.app.state.settings, datetime.now(UTC))
+    out |= await _spend_fields(db, person, settings, datetime.now(UTC))
     await db.commit()
     return out
 

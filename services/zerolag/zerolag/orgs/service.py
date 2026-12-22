@@ -188,15 +188,32 @@ async def invite(db: AsyncSession, by: User, email: str, role: Role) -> OrgInvit
     return inv
 
 
-async def set_share(db: AsyncSession, by: User, user_id: str, cap: Decimal | None) -> User:
-    """An organisation admin sets a member's daily share (`users.daily_cap_usd`), or clears it
-    back to the default (None). Someone outside the admin's organisation is a 404."""
+def share_ceiling(org: Organisation, default_cap: Decimal) -> Decimal:
+    """The most an organisation admin may set a share to: the organisation's daily total when
+    Zerolag set one, else the platform's default daily cap. So no admin, including a one-person
+    organisation's own, can lift a share past what Zerolag allows."""
+    return org.daily_cap_usd if org.daily_cap_usd is not None else default_cap
+
+
+def share_too_high(ceiling: Decimal) -> str:
+    return f"A share can't be more than ${ceiling:.2f}. Zerolag sets your organisation's totals."
+
+
+async def set_share(
+    db: AsyncSession, by: User, user_id: str, cap: Decimal | None, default_cap: Decimal
+) -> User:
+    """An organisation admin sets a member's daily share (`users.daily_cap_usd`), up to
+    `share_ceiling`, or clears it back to the default (None). Someone outside the admin's
+    organisation is a 404."""
     m = await _admin(db, by)
     target = await db.scalar(
         select(OrgMember).where(OrgMember.org_id == m.org_id, OrgMember.user_id == user_id)
     )
     if target is None:
         raise OrgError(404, NOT_FOUND)
+    ceiling = share_ceiling(await db.get(Organisation, m.org_id), default_cap)
+    if cap is not None and cap > ceiling:
+        raise OrgError(400, share_too_high(ceiling))
     person = await db.get(User, user_id)
     person.daily_cap_usd = cap
     await db.flush()

@@ -49,6 +49,7 @@ async def test_admin_sees_shares_spend_and_budget_member_does_not(app, pair):
     body = (await a.get("/api/organisation")).json()
     assert set(body) == {"id", "name", "role", "members", "departments", "invites", "budget"}
     assert body["budget"] == {
+        "share_ceiling_usd": "20.00",
         "daily_cap_usd": None,
         "monthly_cap_usd": None,
         "spent_today": "1.25",
@@ -158,3 +159,44 @@ async def test_usage_card_shows_nothing_remaining_under_an_organisation_refusal(
     today = (await a.get("/api/usage/today")).json()
     assert today["limit_message"].startswith("Your organisation has used its daily budget.")
     assert today["remaining_usd"] == "0.000000"
+
+
+def _ceiling(amount: str) -> str:
+    return f"A share can't be more than ${amount}. Zerolag sets your organisation's totals."
+
+
+async def _set_org_daily(app, user_id: str, cap: Decimal | None) -> None:
+    async with app.state.sessionmaker() as s:
+        m = await s.scalar(select(OrgMember).where(OrgMember.user_id == user_id))
+        (await s.get(Organisation, m.org_id)).daily_cap_usd = cap
+        await s.commit()
+
+
+async def test_one_person_admin_cant_raise_their_own_share_above_the_default(app):
+    a = await _person(app, "solo@example.com")
+    a_id = await _id(a)
+    url = f"/api/organisation/members/{a_id}/share"
+    r = await a.put(url, json={"daily_cap_usd": "20.01"})
+    assert (r.status_code, r.json()["detail"]) == (400, _ceiling("20.00"))
+    async with app.state.sessionmaker() as s:
+        assert (await s.get(User, a_id)).daily_cap_usd is None
+    r = await a.put(url, json={"daily_cap_usd": "20"})
+    assert r.status_code == 200 and r.json()["share_usd"] == "20.00"
+    r = await a.put(url, json={"daily_cap_usd": "3"})
+    assert r.status_code == 200 and r.json()["share_usd"] == "3.00"
+    r = await a.put(url, json={"daily_cap_usd": None})
+    assert r.status_code == 200 and r.json()["share_is_default"] is True
+    budget = (await a.get("/api/organisation")).json()["budget"]
+    assert budget["share_ceiling_usd"] == "20.00"
+    await a.aclose()
+
+
+async def test_with_an_organisation_total_the_ceiling_is_the_total(app, pair):
+    a, b = pair
+    a_id, b_id = await _id(a), await _id(b)
+    await _set_org_daily(app, a_id, Decimal(50))
+    url = f"/api/organisation/members/{b_id}/share"
+    assert (await a.put(url, json={"daily_cap_usd": "50"})).json()["share_usd"] == "50.00"
+    r = await a.put(url, json={"daily_cap_usd": "50.01"})
+    assert (r.status_code, r.json()["detail"]) == (400, _ceiling("50.00"))
+    assert (await a.get("/api/organisation")).json()["budget"]["share_ceiling_usd"] == "50.00"

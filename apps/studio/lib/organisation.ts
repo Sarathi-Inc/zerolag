@@ -19,6 +19,8 @@ export interface OrgMember {
 
 /** Admins only. A null total means no organisation limit: only each person's share applies. */
 export interface OrgBudget {
+  /** the most a share can be: the organisation's daily total, else the platform default */
+  share_ceiling_usd: string;
   daily_cap_usd: string | null;
   monthly_cap_usd: string | null;
   spent_today: string;
@@ -61,6 +63,9 @@ export const INVITE_PRIVACY = "Your agents, AI employees and memory come with yo
 export const NO_ORG_LIMIT = "No organisation limit. Each person's share applies.";
 export const TOTALS_NOTE = "Zerolag sets your organisation's totals.";
 export const SHARE_INVALID = "Enter an amount like 5.00, or leave it empty for the default.";
+
+/** The hint next to a share field. */
+export const shareHint = (ceiling: string) => `Up to $${ceiling}`;
 
 /** "$1.25 of $50.00", or "$1.25" when there is no total (the caller adds NO_ORG_LIMIT). */
 export const spendLine = (spent: string, cap: string | null) => (cap === null ? `$${spent}` : `$${spent} of $${cap}`);

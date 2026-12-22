@@ -5,6 +5,7 @@ import {
   ROLE_LABELS,
   SHARE_INVALID,
   inviteMember,
+  shareHint,
   parseShare,
   setMemberShare,
   removeAndReload,
@@ -34,39 +35,69 @@ function RoleSelect({ value, label, onChange, disabled }: { value: OrgRole; labe
   );
 }
 
-/** A member's daily share: empty means the default. Saves on Enter or when the field loses focus. */
-function ShareField({ m, busy, save }: { m: OrgMember; busy: boolean; save: (cap: string | null) => void }) {
+/** A member's daily share: empty means the default, at most `ceiling`. Saves on Enter or when
+ *  the field loses focus; a refusal (such as the ceiling's sentence) shows under the field. */
+function ShareField({ m, ceiling, reload }: { m: OrgMember; ceiling: string | undefined; reload: () => Promise<void> }) {
   const current = m.share_is_default ? "" : (m.share_usd ?? "");
   const [value, setValue] = useState(current);
-  function commit() {
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const errorId = `share-error-${m.user_id}`;
+  async function commit() {
+    if (saving) return;
     const cap = parseShare(value);
     if (cap === undefined) {
-      toast(SHARE_INVALID);
-      setValue(current);
+      setError(SHARE_INVALID);
       return;
     }
-    if (cap === (m.share_is_default ? null : (m.share_usd ?? null))) return;
-    save(cap);
+    if (cap === (m.share_is_default ? null : (m.share_usd ?? null))) {
+      setError(null);
+      return;
+    }
+    setSaving(true);
+    try {
+      await setMemberShare(m.user_id, cap);
+      setError(null);
+      await reload();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
   }
   return (
     <form
-      className="flex items-center gap-1.5"
+      className="flex flex-col gap-1"
       onSubmit={(e) => {
         e.preventDefault();
-        commit();
+        void commit();
       }}
     >
-      <span className="text-[13px] text-muted">Share $</span>
-      <Input
-        aria-label={`Daily share for ${m.email}`}
-        inputMode="decimal"
-        placeholder="Default"
-        className="h-10 w-24"
-        value={value}
-        disabled={busy}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={commit}
-      />
+      <div className="flex items-center gap-1.5">
+        <span className="text-[13px] text-muted">Share $</span>
+        <Input
+          aria-label={`Daily share for ${m.email}`}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          inputMode="decimal"
+          type="number"
+          min={0}
+          step="0.01"
+          max={ceiling}
+          placeholder="Default"
+          className="h-10 w-24"
+          value={value}
+          disabled={saving}
+          onChange={(e) => setValue(e.target.value)}
+          onBlur={() => void commit()}
+        />
+        {ceiling ? <span className="text-[13px] text-muted">{shareHint(ceiling)}</span> : null}
+      </div>
+      {error ? (
+        <p id={errorId} role="alert" className="text-[13px] text-destructive">
+          {error}
+        </p>
+      ) : null}
     </form>
   );
 }
@@ -116,8 +147,8 @@ export function PeopleSection({
                   <ShareField
                     key={`${m.share_usd}-${m.share_is_default}`}
                     m={m}
-                    busy={busy}
-                    save={(cap) => void act(() => setMemberShare(m.user_id, cap))}
+                    ceiling={org.budget?.share_ceiling_usd}
+                    reload={reload}
                   />
                 ) : null}
                 <RoleSelect

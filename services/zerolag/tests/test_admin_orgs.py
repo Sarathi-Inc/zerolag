@@ -227,3 +227,14 @@ async def test_promoted_must_be_an_enabled_member(founder, team, db):
         .execution_options(populate_existing=True)
     )
     assert role == "admin"  # their own organisation, untouched
+
+
+async def test_platform_admin_still_sets_any_daily_cap(founder, team, db):
+    """The organisation admin's share ceiling doesn't bind the platform admin."""
+    c, _ = founder
+    _, ids = team
+    uid = ids["b@x.io"]
+    r = await c.patch(f"/api/admin/users/{uid}", json={"daily_cap_usd": "5000"})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    assert (await db.get(User, uid)).daily_cap_usd == Decimal(5000)

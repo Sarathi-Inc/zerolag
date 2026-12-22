@@ -181,7 +181,7 @@ describe("budget and shares", () => {
     };
   };
   const esc = (t: string) => t.replaceAll("'", "&#x27;");
-  const totals = { daily_cap_usd: "50.00", monthly_cap_usd: "900.00", spent_today: "1.25", spent_this_month: "30.10" };
+  const totals = { share_ceiling_usd: "50.00", daily_cap_usd: "50.00", monthly_cap_usd: "900.00", spent_today: "1.25", spent_this_month: "30.10" };
 
   it("shows an admin the spend against the totals, and who sets them", () => {
     const h = view(withMoney(totals));
@@ -207,6 +207,19 @@ describe("budget and shares", () => {
     expect(h).toMatch(/aria-label="Daily share for sam@acme.com"[^>]*value="5.00"/);
     expect(h).toMatch(/aria-label="Daily share for me@acme.com"[^>]*value=""/);
     expect(h).toContain('placeholder="Default"');
+  });
+
+  it("each share field shows the ceiling as its max and hint", () => {
+    const h = view(withMoney(totals));
+    expect(h).toMatch(/aria-label="Daily share for sam@acme.com"[^>]*max="50.00"/);
+    expect(h.match(/Up to \$50.00/g)).toHaveLength(2);
+    expect(org.shareHint("20.00")).toBe("Up to $20.00");
+  });
+
+  it("a share above the ceiling rejects with the API's sentence, for the field to show", async () => {
+    const sentence = "A share can't be more than $20.00. Zerolag sets your organisation's totals.";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: sentence }), { status: 400 })));
+    await expect(org.setMemberShare("u2", "25.00")).rejects.toThrow(sentence);
   });
 
   it("a member sees no budget, no shares and no spend", () => {
