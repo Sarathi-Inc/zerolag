@@ -20,7 +20,7 @@
 - Errors shown to people are plain sentences; never keys, URLs or headers.
 - A request's writes are committed before its response (`tests/test_commit_before_response.py` must keep passing and cover the new routes).
 - `RUNTIME_VERSION = "agents-1"` (in `zerolag/agents/version.py`), recorded on every run and every stored case run.
-- Load ceilings (settings, env-overridable): `agent_runs_per_owner_max = 10`, `agent_runs_max = 50` concurrent model-running requests (runs, messages, MCP calls, A2A sends); over a ceiling: 429 with `Too many agent runs are going at once. Try again in a moment.`
+- Load ceilings (settings, env-overridable): `agent_runs_per_owner_max = 10`, `agent_runs_max = 50` concurrent model-running requests (runs, messages, MCP calls, A2A sends); over a ceiling, REST and MCP get 429 with `Too many agent runs are going at once. Try again in a moment.`, and A2A gets a JSON-RPC error with the same sentence
 - Keep Level 10 plan 2b's rules: a co-editor gets 404 on the owner's real runs (`runtime/activity.py` `_owned`), a co-editor's Try replies are treated as a collaborator's (`runtime/preview.py` `_owned`), feedback reaches the owner without the rater's data, personal tokens reach shared agents at the person's level.
 - Conventional Commits, each ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Commit only inside this plan's tasks.
 
