@@ -9,8 +9,8 @@ import json
 
 import httpx2
 import pytest
-from fakes import TOOLS, TOOLS_URL, FakeGateway, tool_use, wants
 
+from agents.fakes import TOOLS, TOOLS_URL, FakeGateway, tool_use, wants
 from zerolag.agents import tools as tools_module
 
 pytestmark = pytest.mark.parametrize("template_name", ["chat", "io"])

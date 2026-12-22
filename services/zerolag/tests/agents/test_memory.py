@@ -9,9 +9,9 @@ import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 
-from fakes import TOOLS, tool_use, wants
 from sqlalchemy import update
 
+from agents.fakes import TOOLS, tool_use, wants
 from zerolag.agents import memory as m
 from zerolag.agents.models import NativeMemory
 from zerolag.agents.runs import Runner

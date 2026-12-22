@@ -17,7 +17,8 @@ from typing import Any
 
 import httpx2
 import pytest
-from fakes import (
+
+from agents.fakes import (
     AGENT_KEY,
     MODEL_TOKEN,
     MODEL_URL,
@@ -29,7 +30,6 @@ from fakes import (
     Reply,
     a2a_message,
 )
-
 from zerolag.accounts.models import User
 from zerolag.agents import config as agent_config
 from zerolag.agents.app import create_agent_app

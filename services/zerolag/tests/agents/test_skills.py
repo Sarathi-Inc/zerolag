@@ -3,7 +3,8 @@ files, never through Zerolag's gateway. Ported from templates/{chat,io}/tests/te
 (the same file in both); the SKILLS_DIR override is gone (nothing is read from disk)."""
 
 import pytest
-from fakes import TOOLS, FakeGateway, tool_use, wants
+
+from agents.fakes import TOOLS, FakeGateway, tool_use, wants
 
 pytestmark = pytest.mark.parametrize("template_name", ["chat", "io"])
 

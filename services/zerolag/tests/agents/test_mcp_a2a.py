@@ -6,7 +6,8 @@ import dataclasses
 import json
 
 import pytest
-from fakes import TOOLS, a2a_message, tool_use, wants
+
+from agents.fakes import TOOLS, a2a_message, tool_use, wants
 
 UNEXPECTED = "Something went wrong running the agent."
 TOO_LONG = "The input is too long (max 100,000 characters)."
