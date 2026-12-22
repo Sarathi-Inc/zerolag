@@ -140,6 +140,11 @@ class NativeFeedback(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+def _json() -> JSON:
+    """Task data as the template stored it: a None value is SQL NULL, not JSON `null`."""
+    return JSON(none_as_null=True)
+
+
 def _task_fk() -> Mapped[int]:
     return mapped_column(ForeignKey("native_tasks.seq", ondelete="CASCADE"), index=True)
 
@@ -164,9 +169,9 @@ class NativeTask(Base):
     id: Mapped[str] = mapped_column(String(40))
     shape: Mapped[str] = mapped_column(String(16))  # research | batch
     status: Mapped[str] = mapped_column(String(16), index=True, default="queued")
-    input: Mapped[Any] = mapped_column(JSON, nullable=True)
+    input: Mapped[Any] = mapped_column(_json(), nullable=True)
     instruction: Mapped[str | None] = mapped_column(Text, default=None)
-    limits: Mapped[Any] = mapped_column(JSON, nullable=True)
+    limits: Mapped[Any] = mapped_column(_json(), nullable=True)
     tokens_in: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     tokens_out: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"))
@@ -175,14 +180,14 @@ class NativeTask(Base):
     # the end (epoch seconds) of the running time counted so far
     counted_until: Mapped[float | None] = mapped_column(Float, default=None)
     event_seq: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-    result: Mapped[Any] = mapped_column(JSON, nullable=True)
+    result: Mapped[Any] = mapped_column(_json(), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, default=None)
     workflow_id: Mapped[str | None] = mapped_column(String(200), default=None)
     app_version: Mapped[str | None] = mapped_column(String(200), default=None)
     webhook_url: Mapped[str | None] = mapped_column(Text, default=None)
     idempotency_key: Mapped[str | None] = mapped_column(String(255), default=None)
     # prompt text, shape, tool names, limits, output schema: taken at creation
-    plan_snapshot: Mapped[Any] = mapped_column(JSON, nullable=True)
+    plan_snapshot: Mapped[Any] = mapped_column(_json(), nullable=True)
     build_id: Mapped[str | None] = mapped_column(String, default=None)
     runtime_version: Mapped[str] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -202,7 +207,7 @@ class NativeTaskEvent(Base):
     seq: Mapped[int] = mapped_column(Integer)  # per task, from 1, gapless
     type: Mapped[str] = mapped_column(String(16))
     key: Mapped[str | None] = mapped_column(String(200), default=None)  # dedupes replays
-    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    data: Mapped[Any] = mapped_column(_json(), nullable=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -213,11 +218,11 @@ class NativeTaskItem(Base):
         ForeignKey("native_tasks.seq", ondelete="CASCADE"), primary_key=True
     )
     index: Mapped[int] = mapped_column(Integer, primary_key=True)
-    input: Mapped[Any] = mapped_column(JSON, nullable=True)
+    input: Mapped[Any] = mapped_column(_json(), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="queued")
-    result: Mapped[Any] = mapped_column(JSON, nullable=True)
+    result: Mapped[Any] = mapped_column(_json(), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, default=None)
-    usage: Mapped[Any] = mapped_column(JSON, nullable=True)
+    usage: Mapped[Any] = mapped_column(_json(), nullable=True)
 
 
 class NativeTaskTurn(Base):
@@ -227,7 +232,7 @@ class NativeTaskTurn(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     task_pk: Mapped[int] = _task_fk()
     step_key: Mapped[str] = mapped_column(String(200))
-    messages: Mapped[Any] = mapped_column(JSON, nullable=True)
+    messages: Mapped[Any] = mapped_column(_json(), nullable=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -241,7 +246,7 @@ class NativeTaskNote(Base):
     kind: Mapped[str] = mapped_column(String(8), default="note")  # note | plan
     text: Mapped[str] = mapped_column(Text)
     status: Mapped[str | None] = mapped_column(String(16), default=None)  # plan items
-    sources: Mapped[Any] = mapped_column(JSON, nullable=True)
+    sources: Mapped[Any] = mapped_column(_json(), nullable=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
