@@ -31,6 +31,9 @@ import { SharedRosterRow } from "@/components/studio/agent-row";
 import { FeedbackList, stepText, whoText, type FeedbackListProps } from "@/components/studio/project-feedback";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
+// Make a copy moves to the copy once made
+vi.mock("next/navigation", async (original) => ({ ...(await original<object>()), useRouter: () => ({ push: vi.fn() }) }));
+
 /** As the HTML has it: apostrophes escaped. */
 const html = (t: string) => t.replace(/'/g, "&#x27;");
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -151,6 +154,9 @@ describe("A shared AI employee, for a person with use access", () => {
     const h = render(SharedEmployeeFrame, { detail: detail(), chat: null, side: null });
     expect(h).toContain("Inbox helper");
     expect(h).toContain(sharedBanner("priya@x.io"));
+    // and the person may make their own copy of it
+    expect(h).not.toContain("Make a copy");
+    expect(render(SharedEmployeeFrame, { detail: detail(), chat: null, side: null, projectId: "prj_1" })).toContain("Make a copy");
   });
 
   it("has no owner-only tabs", () => {

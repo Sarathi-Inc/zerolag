@@ -181,7 +181,7 @@ async def test_preview_start_run_chat_and_feedback(app, client, upstream_mock, a
     assert set(r.json()) == {"status", "expires_at"} and r.json()["status"] == "running"
     # the session the token started carries it: its spend counts toward the token's cap
     async with app.state.sessionmaker() as s:
-        model_token = await s.get(ModelToken, app.state.previews[pid].token_id)
+        model_token = await s.get(ModelToken, app.state.previews[(pid, oid)].token_id)
     assert model_token.personal_token_id == token.id
 
     r = await client.post(

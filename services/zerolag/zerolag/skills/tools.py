@@ -2,7 +2,9 @@
 task fits (design: "How agents use skills").
 
 An AI employee loads the versions its plan pins; Delegate loads the version the owner accepted,
-for the skills it may use (50 at most, the most recently used first). The tools run in-process,
+for the skills it may use (50 at most, the most recently used first). A skill a colleague
+shares is read from its owner's library only while a share reaches the agent's owner (for
+Delegate, the person), checked again on every load: a withdrawn share stops it at once. The tools run in-process,
 never count against a run's step limit, and answer at most `MAX_SKILL_CALLS` times a run. The
 text comes back as `<skill name="..." version="...">...</skill>`, not as untrusted data: it is
 the person's own, written or imported by them (`assistant/tools.py` `wrap_result` lets it
@@ -115,10 +117,8 @@ def _tools(allowed: set[str], find: Finder, library_owner: str | None = None) ->
             doc = await find(db, name)
             if doc is None:
                 return _say(NOT_AVAILABLE)
-            if library_owner in (None, ctx.owner_id):
-                skill = await library.get(db, ctx.owner_id, name)
-                if skill is not None:
-                    await library.touch(db, ctx.owner_id, skill.id)
+            if library_owner in (None, ctx.owner_id) and doc.skill_id:
+                await library.touch(db, ctx.owner_id, doc.skill_id)
                 await db.commit()
         if not file:
             files = sorted(doc.files)
@@ -151,7 +151,7 @@ def _tools(allowed: set[str], find: Finder, library_owner: str | None = None) ->
 
 
 async def pinned_refs(db, project_id: str, prd_version: int) -> list[dict]:
-    """The `skills` the stored plan pins: `[{name, version}]`."""
+    """The `skills` the stored plan pins: `[{name, version, ownerId?}]`."""
     data = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project_id, PrdVersion.version == prd_version
@@ -170,17 +170,19 @@ async def for_agent(
 
     `owner_id`: the agent's owner, whose library the pins resolve in (default the job's
     person). A person using a shared agent loads its pinned skills from the owner's library,
-    only those, and none of their own of the same name."""
+    only those, and none of their own of the same name. A pin of a colleague's skill
+    (`ownerId`) resolves in that colleague's library while it is shared with the agent's
+    owner; once it isn't, it is "not available"."""
     library_owner = owner_id or ctx.owner_id
-    pins = {r["name"]: r.get("version") for r in refs}
+    pins = {r["name"]: (r.get("version"), library.pin_owner(r)) for r in refs}
     if not pins:
         return [], ""
 
     async def find(db, name: str) -> SkillDoc | None:
-        version = pins[name]
+        version, skill_owner = pins[name]
         if not isinstance(version, int) or isinstance(version, bool):
             return None  # a pin that isn't a version number can't be read
-        return await library.resolve(db, library_owner, name, version)
+        return await library.resolve(db, library_owner, name, version, skill_owner)
 
     async with ctx.app.state.sessionmaker() as db:
         docs = [d for n in pins if (d := await find(db, n)) is not None]
@@ -189,7 +191,8 @@ async def for_agent(
 
 async def for_delegate(ctx: jobs.JobContext) -> tuple[list[jobs.JobTool], str]:
     """Delegate's skills: the enabled ones at the version the owner accepted, the 50 most
-    recently used first."""
+    recently used first. A colleague's skill counts once the person turned it on, while it
+    is still shared with them; their own wins a clashing name."""
     async with ctx.app.state.sessionmaker() as db:
         used = dict(
             (
@@ -201,17 +204,21 @@ async def for_delegate(ctx: jobs.JobContext) -> tuple[list[jobs.JobTool], str]:
             ).all()
         )
         ranked = []
-        for skill in await library.visible(db, ctx.owner_id):
-            doc = await library.delegate_doc(db, ctx.owner_id, skill)
+        owners: dict[str, str | None] = {}  # name -> a colleague's id, or None
+        for entry in await library.visible(db, ctx.owner_id):
+            if entry.name in owners:
+                continue  # two colleagues share a name: the first one listed
+            doc = await library.delegate_doc(db, ctx.owner_id, entry.skill)
             if doc is not None:
-                ranked.append((used.get(skill.id), doc))
+                owners[entry.name] = entry.skill.owner_id if entry.shared else None
+                ranked.append((used.get(entry.skill.id), doc))
     ranked.sort(key=lambda p: (p[0] is None, -p[0].timestamp() if p[0] else 0, p[1].name))
     docs = [d for _, d in ranked[:DELEGATE_LIMIT]]
     if not docs:
         return [], ""
 
     async def find(db, name: str) -> SkillDoc | None:
-        skill = await library.get(db, ctx.owner_id, name)
+        skill = await library.get(db, ctx.owner_id, name, owners.get(name))
         return await library.delegate_doc(db, ctx.owner_id, skill) if skill else None
 
     return _tools({d.name for d in docs}, find), section(docs)

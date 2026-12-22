@@ -251,6 +251,7 @@ async def _session(ctx: Ctx, project_id: str) -> AgentAccess:
     # spending refusals, as the Studio's preview routes do for them
     ctx.request.state.collaborator = not_owner(access)
     ctx.request.state.payer = payer_id_of(access) or access.project.owner_id
+    ctx.request.state.own_session = ctx.request.state.payer != access.project.owner_id
     await ctx.db.commit()
     return access
 

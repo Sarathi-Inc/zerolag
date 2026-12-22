@@ -35,17 +35,15 @@ register(replace(knowledge_local.TOOL, run=_not_wired, timeout_s=20))
 
 
 async def project_id_for(db: AsyncSession, owner_id: str, agent_id: str) -> str | None:
-    """Deploy and preview tokens carry the AgentRuntime id (agt_...); resolve it to its
-    project, checking the owner. Failing that, a project id counts if it is the owner's, or an
-    agent they reach: shared with them for use, or a member of a lead shared with them (a
-    person's run of a shared AI employee: the agent's own permissions and knowledge, through
-    the agent)."""
-    runtime = await db.scalar(
-        select(AgentRuntime).where(AgentRuntime.id == agent_id, AgentRuntime.owner_id == owner_id)
+    """Deploy and preview tokens carry the AgentRuntime id (agt_...), a person's preview of a
+    shared agent the project id: either resolves to its project, which counts when the
+    token's owner (`owner_id`) reaches it: their own, shared with them (for use or edit), or
+    a member of a lead shared with them (a person's run of a shared AI employee: the agent's
+    own permissions and knowledge, through the agent)."""
+    runtime_project = await db.scalar(
+        select(AgentRuntime.project_id).where(AgentRuntime.id == agent_id)
     )
-    if runtime is not None:
-        return runtime.project_id
-    project = await db.scalar(select(Project).where(Project.id == agent_id))
+    project = await db.scalar(select(Project).where(Project.id == (runtime_project or agent_id)))
     if project is None:
         return None
     from zerolag.employees.who import reaches

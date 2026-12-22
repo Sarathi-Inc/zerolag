@@ -29,6 +29,8 @@ NO_FILE = "Choose a SKILL.md or a zip to upload."
 UPLOAD_LIMIT = 5 * MAX_TOTAL_BYTES
 TOO_LARGE_UPLOAD = "This upload is too large."
 EXISTS = "You already have a skill with that name."
+USE_ONLY = "This skill is shared with you to use. Only its owner or an editor can change it."
+OWNER_ONLY = "Only the skill's owner can do that."
 
 
 class SkillIn(BaseModel):
@@ -100,15 +102,20 @@ def parse_upload(data: bytes, filename: str | None) -> ParsedSkill:
     return parse_folder({"SKILL.md": data})
 
 
-async def own(db: AsyncSession, owner_id: str, name: str) -> Skill:
-    """The owner's skill of that name for changing; a missing one is NO_SKILL, a starter is
-    locked (both as SkillError carrying the status)."""
-    skill = await library.get(db, owner_id, name)
-    if skill is None:
+async def editable(
+    db: AsyncSession, person_id: str, name: str, skill_owner: str | None = None
+) -> Skill:
+    """The skill of that name the person may change: their own, or a colleague's shared with
+    them at edit level now. A missing one is NO_SKILL; a starter, or a skill shared only for
+    use, is locked."""
+    entry = await library.find(db, person_id, name, skill_owner)
+    if entry is None:
         raise SkillMissing(NO_SKILL)
-    if skill.owner_id is None:
+    if entry.level == "zerolag":
         raise SkillLocked(STARTER_LOCKED)
-    return skill
+    if entry.level == "use":
+        raise SkillLocked(USE_ONLY)
+    return entry.skill
 
 
 class SkillMissing(SkillError):
@@ -130,11 +137,23 @@ async def create(
 
 
 async def edit(
-    db: AsyncSession, owner_id: str, name: str, body: SkillEdit, *, token_id: str | None = None
+    db: AsyncSession,
+    owner_id: str,
+    name: str,
+    body: SkillEdit,
+    *,
+    token_id: str | None = None,
+    skill_owner: str | None = None,
 ) -> SkillDoc:
-    skill = await own(db, owner_id, name)
+    """A new version of a skill `owner_id` (the person saving) may change: their own, or a
+    colleague's shared with them at edit level (saved in that colleague's library, marked
+    as the person's)."""
+    skill = await editable(db, owner_id, name, skill_owner)
     parsed = build_parsed(skill.name, body.description, body.body, body.files, body.license)
-    return await library.save(db, owner_id, parsed, source=skill.source, token_id=token_id)
+    assert skill.owner_id is not None  # `editable` refuses Zerolag's
+    return await library.save(
+        db, skill.owner_id, parsed, source=skill.source, token_id=token_id, editor_id=owner_id
+    )
 
 
 async def upload(

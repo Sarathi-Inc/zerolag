@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { CloudOff, Link2, Plus, Upload, Layers } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { groupBySource, listSkills, uploadSkill, usedByLine, type SkillSummary } from "@/lib/skills";
+import { groupBySource, levelLabel, listSkills, sharedByLine, skillHref, uploadSkill, usedByLine, type SkillSummary } from "@/lib/skills";
 import { PageHeader } from "@/components/studio/page-header";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
@@ -14,11 +14,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ImportDialog } from "./import-dialog";
 import { NewSkillDialog } from "./new-skill-dialog";
 
+/** The right-hand line of a row: who shared it and how, or how many of the person's agents use it. */
+export function rowAside(s: SkillSummary): string {
+  const by = sharedByLine(s);
+  if (by) return [by, levelLabel(s.level)].filter(Boolean).join(" · ");
+  return s.source === "zerolag" ? "" : usedByLine(s.used_by);
+}
+
 function Row({ s }: { s: SkillSummary }) {
   return (
     <li>
       <Link
-        href={`/skills/${encodeURIComponent(s.name)}`}
+        href={skillHref(s)}
         className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 rounded-card border border-border bg-surface px-4 py-3 transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
       >
         <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -28,7 +35,7 @@ function Row({ s }: { s: SkillSummary }) {
             <span className="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning">New version waiting</span>
           ) : null}
         </span>
-        <span className="self-center text-[13px] text-muted">{s.source === "zerolag" ? "" : usedByLine(s.used_by)}</span>
+        <span className="self-center text-[13px] text-muted">{rowAside(s)}</span>
         <span className="col-span-2 truncate text-[14px] text-muted">{s.description}</span>
       </Link>
     </li>
@@ -137,7 +144,7 @@ export function SkillList() {
               </h2>
               <ul className="flex flex-col gap-2">
                 {g.skills.map((s) => (
-                  <Row key={s.name} s={s} />
+                  <Row key={`${s.owner_id ?? ""}/${s.name}`} s={s} />
                 ))}
               </ul>
             </section>

@@ -376,7 +376,9 @@ async def _add_for_owner(
                 item.source if item.source in ("collaborator", "token") else "feedback",
                 draft,
                 ADDED_SUMMARY,
-                actor=item.source,  # the owner, the collaborator or the token that rated it
+                # the owner, the collaborator or the token that rated it; a co-editor's
+                # rating (also through their personal token) is theirs on the Changes line
+                actor="editor" if item.source == "token" and item.rater_id else item.source,
                 actor_id=item.rater_id,  # a co-editor's item: the one who rated it
             )
     except saved.CaseRefused as e:

@@ -48,14 +48,27 @@ class AgentRuntime(Base):
     )
     deployed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     last_error: Mapped[str | None] = mapped_column(String, default=None)
-    preview_container: Mapped[str | None] = mapped_column(String, default=None)
-    preview_started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), default=None
-    )
-    preview_last_used_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), default=None
-    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class PreviewRecord(Base):
+    """A running test session of a project, one per person trying it (`runtime/preview`):
+    its container and when it started and was last used, for the reaper. The session's keys
+    live in memory only."""
+
+    __tablename__ = "preview_sessions"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Whose session: the account it spends on (the owner's, a co-editor's or a person's the
+    # agent is shared with for use).
+    person_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    container: Mapped[str] = mapped_column(String)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 def slugify(name: str, taken: set[str]) -> str:

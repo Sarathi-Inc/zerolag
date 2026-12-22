@@ -29,6 +29,9 @@ const lib = (name: string, version: number, over: Partial<SkillSummary> = {}): S
   delegate_enabled: true,
   used_by: 0,
   pending_token_version: null,
+  level: "owner",
+  owner_id: null,
+  shared_by: null,
   ...over,
 });
 

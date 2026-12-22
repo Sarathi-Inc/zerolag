@@ -38,10 +38,16 @@ def _tools(data: dict[str, Any] | None) -> set[str]:
     return {t for t in tools if isinstance(t, str)} if isinstance(tools, list) else set()
 
 
-def _skills(data: dict[str, Any] | None) -> list[str]:
+def _skills(data: dict[str, Any] | None) -> list[tuple[str, str | None]]:
+    """The plan's pins as (name, whose skill: a colleague's id, or None for the owner's own),
+    so moving a pin to another person's skill of the same name counts as adding it."""
     refs = (data or {}).get("skills")
-    names = [r.get("name") for r in refs if isinstance(r, dict)] if isinstance(refs, list) else []
-    return [n for n in names if isinstance(n, str)]
+    pins = [r for r in refs if isinstance(r, dict)] if isinstance(refs, list) else []
+    return [
+        (r["name"], r["ownerId"] if isinstance(r.get("ownerId"), str) else None)
+        for r in pins
+        if isinstance(r.get("name"), str)
+    ]
 
 
 def risky_additions(previous: dict[str, Any] | None, latest: dict[str, Any]) -> list[str]:
@@ -73,7 +79,8 @@ def risky_additions(previous: dict[str, Any] | None, latest: dict[str, Any]) -> 
     if added & set(BROWSER_TOOLS):
         add(BROWSER)
     had_skills = set(_skills(previous))
-    for name in _skills(latest):
-        if name not in had_skills:
+    for pin in _skills(latest):
+        name = pin[0]
+        if pin not in had_skills:
             add(f'the skill "{name}"')
     return phrases

@@ -45,7 +45,22 @@ export interface InvitePreview {
  *  has the full list row; `use` (shared with the person's organisation or department) has only
  *  id, title, status and the person's own runs this week. */
 export type SharedProject = Omit<ProjectSummary, "updatedAt" | "messageCount"> &
-  Partial<Pick<ProjectSummary, "updatedAt" | "messageCount">> & { ownerEmail: string; isEmployee: boolean; access?: "use" | "edit" | "collaborator" };
+  Partial<Pick<ProjectSummary, "updatedAt" | "messageCount">> & {
+    ownerEmail: string;
+    isEmployee: boolean;
+    access?: "use" | "edit" | "collaborator";
+    /** a chat or io agent shared for use: what its Try page needs, or null while it can't be tried */
+    tryPage?: SharedTryPage | null;
+  };
+
+/** The Try page of a chat or io agent shared with the person for use. */
+export interface SharedTryPage {
+  template: "chat" | "io";
+  hasMemory: boolean;
+}
+
+/** The banner on the Try page of an agent shared with the person: the session is theirs. */
+export const SHARED_TRY_BANNER = "Your own test session. It runs on your account.";
 
 /** The Share dialog's line for an AI employee: collaborators test it in helper mode. */
 export const SHARE_NOTE_EMPLOYEE =
@@ -55,11 +70,14 @@ export const SHARE_NOTE_EMPLOYEE =
 export const outsideNote = (employee: boolean) =>
   employee ? SHARE_NOTE_EMPLOYEE : "They can test, change and improve this agent with you. Its costs stay on your account.";
 
-/** Under the Share dialog's title. */
-export const shareDescription = (employee: boolean) =>
+/** Under the Share dialog's title; `usable`: a built chat or io agent, which can also be shared
+ *  for people to try. */
+export const shareDescription = (employee: boolean, usable = false) =>
   employee
     ? "Share this AI employee with your organisation, and add colleagues who can change it with you."
-    : "Add colleagues from your organisation who can change this agent with you.";
+    : usable
+      ? "Share this agent with your organisation to try, and add colleagues who can change it with you."
+      : "Add colleagues from your organisation who can change this agent with you.";
 
 export const ALLOWANCE_ERROR = "The helper allowance must be between $0 and $1,000.";
 
@@ -93,6 +111,12 @@ export const acceptInvite = (token: string) =>
 
 /** Agents other people shared with me, newest first. */
 export const listSharedProjects = () => api<SharedProject[]>("/api/projects/shared");
+
+/** A chat or io agent shared with the person for use only (its Try page is theirs), or null. */
+export async function loadSharedAgent(projectId: string): Promise<SharedProject | null> {
+  const rows = await listSharedProjects();
+  return rows.find((r) => r.id === projectId && r.access === "use" && !r.isEmployee) ?? null;
+}
 
 type WithAccess = { access?: ProjectAccess } | null | undefined;
 
@@ -169,6 +193,9 @@ export interface Shares {
 export const ONLY_YOU = "Only you";
 export const everyoneIn = (organisation: string) => `Everyone in ${organisation}`;
 export const LEVEL_LINE = "They can use it on their own apps. Only you can change it.";
+/** The same line for a chat or io agent: people it reaches try it on its Try page. */
+export const AGENT_LEVEL_LINE = "They can try it in their own test session, on their own account. Only you can change it.";
+export const levelLine = (employee: boolean) => (employee ? LEVEL_LINE : AGENT_LEVEL_LINE);
 
 /** A choice's value: "only_me", "organisation" or "dep:<department id>". */
 export type AudienceValue = string;
@@ -203,9 +230,10 @@ function list(names: string[]): string {
 
 /** What people it is shared with can search through it: the company knowledge it searches, then
  *  its own documents; null when it searches no knowledge. */
-export function knowledgeLine(names: string[], ownDocuments = false): string | null {
+export function knowledgeLine(names: string[], ownDocuments = false, employee = true): string | null {
   const all = ownDocuments ? [...names, "its own documents"] : names;
-  return all.length ? `People you share with can search ${list(all)} through this AI employee.` : null;
+  const through = employee ? "this AI employee" : "this agent";
+  return all.length ? `People you share with can search ${list(all)} through ${through}.` : null;
 }
 
 const agentShares = (id: string) => `/api/agents/${encodeURIComponent(id)}/shares`;
@@ -214,3 +242,42 @@ export const getShares = (projectId: string) => api<Shares>(agentShares(projectI
 export const setShareAudience = (projectId: string, v: AudienceValue) =>
   api<Shares>(agentShares(projectId), { method: "PUT", body: { audience: audienceBody(v) } });
 export const withdrawShare = (shareId: string) => api<void>(`/api/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
+
+// --- Make a copy (Level 10, 2c): your own copy of an agent you own or that is shared with you ---
+
+export const MAKE_A_COPY = "Make a copy";
+export const COPY_FAILED = "Zerolag couldn't make a copy — try again.";
+
+/** The sentence after a copy: what it left behind, if anything. */
+export const copiedMessage = (notCopied: string[]) => (notCopied.length ? `Copied. Not copied: ${notCopied.join(", ")}.` : "Copied.");
+
+/** POST /api/agents/{id}/copy: the new agent (the person's own) and what wasn't copied. */
+export const copyAgent = (projectId: string) =>
+  api<{ id: string; notCopied: string[] }>(`/api/agents/${encodeURIComponent(projectId)}/copy`, { method: "POST", body: {} });
+
+/** Who may copy it: the owner, a co-editor, or someone it is shared with for use (not an outside
+ *  collaborator: a copy would take it out of the organisation). */
+export const canCopy = (role: ProjectAccess["role"] | "use") => role !== "collaborator";
+
+/** A copier that makes one copy: a second call while one is on its way, or after it was made
+ *  (the page is moving to the copy), does nothing; a double click must not make, and pay for,
+ *  two copies. After a failure it may be tried again. `done` gets the new agent's id and the
+ *  sentence to show; `failed` the error. */
+export function oneCopyAtATime(
+  copy: (projectId: string) => Promise<{ id: string; notCopied: string[] }>,
+  done: (id: string, message: string) => void,
+  failed: (e: unknown) => void,
+): (projectId: string) => Promise<void> {
+  let busy = false;
+  return async (projectId) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await copy(projectId);
+      done(r.id, copiedMessage(r.notCopied));
+    } catch (e) {
+      busy = false;
+      failed(e);
+    }
+  };
+}

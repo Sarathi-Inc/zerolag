@@ -1,7 +1,15 @@
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from zerolag.employees.plan import EmployeePlan
@@ -263,10 +271,27 @@ MAX_SKILLS = 20
 class SkillRef(_Strict):
     """A skill the agent can load when it needs it: a name from the owner's library (or
     Zerolag's) and the version pinned. The builder leaves the version out; storing the plan
-    fills it with the latest."""
+    fills it with the latest. `owner_id` (stored `ownerId`) names a colleague whose skill it
+    is, shared with the agent's owner; without it the pin means the owner's own or Zerolag's."""
 
     name: Annotated[str, Field(min_length=1, max_length=64)]
     version: Annotated[int, Field(ge=1)] | None = None
+    owner_id: Annotated[
+        str | None,
+        Field(
+            max_length=64,
+            description="Only for a skill a colleague shares: its ownerId from list_skills.",
+        ),
+    ] = None
+
+    @model_serializer(mode="wrap")
+    def _without_owner(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A pin of the owner's own skill (or Zerolag's) is stored as before: no owner."""
+        out = handler(self)
+        if self.owner_id is None:
+            out.pop("ownerId", None)
+            out.pop("owner_id", None)
+        return out
 
 
 class Prd(_Strict):

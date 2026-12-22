@@ -56,9 +56,17 @@ async def _live_prd_version(db: AsyncSession, project_id: str, employee: bool) -
     return None if build is None else build.prd_version
 
 
-async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: list[SkillRef]) -> int:
+async def set_skills(
+    app: FastAPI,
+    db: AsyncSession,
+    project: Project,
+    refs: list[SkillRef],
+    payer_id: str | None = None,
+) -> int:
     """Store a new plan version whose skills are `refs` and put it live. Returns the new plan
-    version. Raises `AttachError` with a plain sentence."""
+    version. `payer_id`: the co-editor who set them: the build (or an AI employee's tests)
+    that follows is on their account, kept on the plan version and the build (None: the
+    owner's). Raises `AttachError` with a plain sentence."""
     if turn_running(project.id) or build_mod.build_running(project.id):
         raise AttachError(409, BUSY)
     employee = await is_employee(db, project.id)
@@ -109,13 +117,23 @@ async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: lis
     row = await latest_version(db, project.id)
     assert row is not None and row.version == version
     row.approved_at = datetime.now(UTC)
+    row.payer_id = payer_id
 
     if employee:
         await _activate(app, db, project, row)
     else:
         try:  # sets the build, commits, then builds in the background (the live version stays)
             await build_mod.start_build(
-                app, db, project, version, slots, actor="owner", keep_status=True
+                app,
+                db,
+                project,
+                version,
+                slots,
+                # only a co-editor has a payer today: their change is named on them
+                actor="owner" if payer_id is None else "editor",
+                keep_status=True,
+                actor_id=payer_id,
+                payer_id=payer_id,
             )
         except build_mod.BuildConflict as exc:
             await db.rollback()
@@ -125,7 +143,14 @@ async def set_skills(app: FastAPI, db: AsyncSession, project: Project, refs: lis
 
 async def _activate(app: Any, db: AsyncSession, project: Project, row: PrdVersion) -> None:
     before = await current_version(db, project.id)
-    await activate(db, project, row.version, actor="owner")
+    payer_id = row.payer_id  # only a co-editor has a payer today: their change is named on them
+    await activate(
+        db,
+        project,
+        row.version,
+        actor="owner" if payer_id is None else "editor",
+        actor_id=payer_id,
+    )
     after = await current_version(db, project.id)
     project.status = "ready"
     await db.commit()
@@ -134,4 +159,6 @@ async def _activate(app: Any, db: AsyncSession, project: Project, row: PrdVersio
     if after is not None and (before is None or after.id != before.id):
         from zerolag.autonomy import pools  # pools run agents, which import this module
 
-        pools.after_plan_version(app, project.id, project.owner_id)
+        pools.after_plan_version(
+            app, project.id, project.owner_id, **({"payer_id": payer_id} if payer_id else {})
+        )

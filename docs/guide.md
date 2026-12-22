@@ -459,9 +459,9 @@ you any more."; a run already going stops and the approvals it waits on expire, 
 routines turn off (they turn them on again if you share it again). The same happens when someone
 leaves the organisation, and they then find nothing at all. Anyone can always stop their own run.
 
-**Not in this release yet:** making your own copy of one, sharing chat or io agents for use,
-and sharing skills from your library. Outside access (REST, MCP, A2A) stays yours and runs as
-you. To change an agent together, make a colleague a co-editor (below).
+Outside access (REST, MCP, A2A) stays yours and runs as you. To change an agent together, make a
+colleague a co-editor (below). Since plan 2c people can also make their own copy of it, you can
+share a built chat or io agent for people to try, and you can share skills (all below).
 
 ### Co-editors (Level 10, plan 2b)
 
@@ -513,13 +513,61 @@ a co-editor stops being a collaborator then (their helper jobs stop), so removin
 co-editor leaves them no access. No new invite links can be made ("Invite colleagues from
 your organisation as co-editors instead."), and open, unused links stopped working.
 
-Known trade-off: the Test tab's session is one per agent, so you and a co-editor testing at
-once share it.
+Each person has their own test session (plan 2c, below), so you and a co-editor testing at once
+never stop or read each other's.
 
 In code, a co-editor is a share with `audience_kind = 'person'` and `level = 'edit'`
 (`orgs/shares.py`, routes in `orgs/share_routes.py`); on agent routes `AgentAccess.role` is
 `editor`. `tests/test_route_sweep.py` sweeps every route as a co-editor (`EDITOR_ALLOWED` lists
 the ones they reach, each with its reason) and through a co-editor's personal token.
+
+### Making a copy (Level 10, plan 2c)
+
+Anyone who can use an agent or AI employee (its owner, a co-editor, or someone it is shared with
+for use) can press **Make a copy**: on the shared AI employee's page, its row under "Shared with
+me", the shared agent's Try page, or the agent's header. The copy is yours: a new agent with a
+fresh address, keys and webhook secret, owned and paid for by you. A collaborator from outside
+your organisation can't copy (a copy would take the agent out of it).
+
+**What it carries:** the title, the plan it runs now (instructions, prompt, its routines as
+definitions, the apps the plan grants), the skills it pins that you can use (shared with you,
+Zerolag's, or your own), and the saved tests the build wrote.
+
+**What it never carries:** the builder conversation, feedback and the saved tests made from it,
+memory, approvals and "Always allow" rules, connections, runs, version history, autonomy settings,
+outside access, Can ask lists, team members, the agent's own documents and the company knowledge
+it searches. Zerolag says what was left behind in one line: `Copied. Not copied: its own
+documents, the owner's knowledge, 2 skills not shared with you, team members.`, or `Copied.` when
+nothing was. The button is disabled while the copy is made, so a double click makes one copy.
+
+**Nothing acts before you say so.** A copied AI employee's routines start off, and its apps use
+your own connections, so nothing runs until you turn routines on and connect your apps. A copied
+chat, io or task agent is built again on your account (you pay for the build), then opens in
+your list like any agent of yours.
+
+In code: `POST /api/agents/{id}/copy` (`sharing/copy.py`) answers `201 {id, notCopied}`; anyone
+who can't use the agent gets "not found".
+
+### Trying a shared agent (Level 10, plan 2c)
+
+You can share a built chat or io agent with your organisation or a department, the same way as
+an AI employee (**Share**, **Who can use it**): "Build the agent before you share it." until it is
+built. Task agents can't be shared for use yet ("Task agents can't be shared for use yet."). It
+shows under "Shared with me" for the people it reaches, and opens on its Try page only, with
+"Shared by <your email>" and the banner `Your own test session. It runs on your account.`
+
+**Everyone has their own session.** Each person (you, each co-editor, each person it is shared
+with) gets their own test session: their own container, key, model token and memory, at most one
+per person per agent. Sessions never stop, read or bill each other. Their runs count on *their*
+account and daily limit, and a refusal shows their own limit, never yours. An approval in their
+session waits on *their* Approvals page ("This step needs an approval in your Approvals page.").
+They never see the agent's build, runs, learning or sharing.
+
+**Stopping.** Withdraw the share (**Only you**) and their session ends on their next request, or
+within a minute. Someone who leaves the organisation loses it at once.
+
+In code, sessions are keyed (project, person) in `runtime/preview.py` (table `preview_sessions`);
+the shared row's `tryPage` tells the Studio the template and whether it remembers.
 
 ## Sharing an agent
 
@@ -817,6 +865,33 @@ A version saved by a token is not used by Delegate until you press "Use this ver
 skill. Turning the switch on for a skill with only token versions accepts its latest one.
 
 **From a token.** See "Skills from a token" under Your own AI tools below.
+
+### Sharing skills (Level 10, plan 2c)
+
+You can share a skill from your library like an AI employee. Open it and click **Share**: under
+**Who can use it** choose **Only you**, **Everyone in** your organisation, or one department, and
+whether they **Can use** or **Can edit** it. Add **Co-editors** by email for single colleagues who
+may change it (10 at most). Only you share it, change who it reaches, and delete it.
+
+**For the people it reaches** it shows on their Skills page under "Shared with you", with
+`Shared by <your email>` and their level. They can read it, copy it into their own library
+("Copy and edit"), attach it to their agents and turn it on for their Delegate (a colleague's
+skill starts with Delegate off). With **Can edit** they also save new versions; it stays your
+skill, and your Delegate keeps the version it has until you accept theirs: the skill shows "New
+version from <their email>" with **Use this version**, and its versions list who wrote each. When
+they have a skill of their own with the same name, both are listed, and yours carries the
+"Shared by" line.
+
+**Agents that use a shared skill** pin it with its owner. Each run checks again that the agent's
+owner (or, for Delegate, the person) can still use it; once you withdraw it, it is skipped from
+their next run, like a skill that isn't available. A deployed agent keeps the skill text it was
+built with until it is built again. Using an agent that pins one of your skills never shows its
+text to someone it isn't shared with.
+
+In code, a skill share is a `Share` with `kind = 'skill'` (routes `GET/PUT /api/skills/{name}/shares`
+and `POST/DELETE /api/skills/{name}/coeditors[/…|/me]` in `orgs/share_routes.py`); the list and
+the skill carry `level`, `owner_id` and `shared_by`, and `?owner=` picks a colleague's skill whose
+name clashes. Personal tokens see shared skills at the person's level.
 
 ---
 

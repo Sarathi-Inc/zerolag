@@ -23,7 +23,8 @@ from zerolag.orgs.access import can, is_collaborator, share_level
 from zerolag.scoped import OwnerScope
 
 # "user": someone the agent is shared with for use, through their personal token's `/v1`
-# calls that need only use (seeing the agent); never on the Studio's agent routes.
+# calls that need only use (seeing the agent), and on the Try page of a shared chat or io
+# agent (`usable_access`); never on the Studio's other agent routes.
 Role = Literal["owner", "editor", "collaborator", "user"]
 OWNER_ONLY = "Only the agent's owner can do that."
 
@@ -76,6 +77,28 @@ async def agent_access(
     return AgentAccess(OwnerScope(db, owner.id), project, user, role, owner)
 
 
+async def usable_access(
+    project_id: str, db: Db, user: Annotated[User, Depends(current_user)]
+) -> AgentAccess:
+    """`agent_access`, and also someone the agent is shared with for use only (role "user",
+    acting as themselves). For the few routes opened for use (a shared chat or io agent's
+    Try page); everyone else still gets 404."""
+    try:
+        return await agent_access(project_id, db, user)
+    except HTTPException as e:
+        if e.status_code != 404:
+            raise
+    project = await db.scalar(
+        select(Project).where(Project.id == project_id, Project.kind == "agent")
+    )
+    if project is None or not await can(db, user, "use", "agent", project.owner_id, project.id):
+        raise HTTPException(status_code=404, detail="Not found")
+    owner = await db.get(User, project.owner_id)
+    if owner is None or owner.disabled_at is not None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return AgentAccess(OwnerScope(db, owner.id), project, user, "user", owner)
+
+
 async def owner_only_access(access: Annotated[AgentAccess, Depends(agent_access)]) -> AgentAccess:
     if access.role == "editor":  # owner-only things aren't there for a co-editor
         raise HTTPException(status_code=404, detail="Not found")
@@ -123,6 +146,7 @@ def actor_of(access: AgentAccess) -> str:
 
 
 Agent = Annotated[AgentAccess, Depends(agent_access)]
+Usable = Annotated[AgentAccess, Depends(usable_access)]
 OwnerAgent = Annotated[AgentAccess, Depends(owner_only_access)]
 
 

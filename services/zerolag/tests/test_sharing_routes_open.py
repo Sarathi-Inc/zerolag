@@ -484,6 +484,10 @@ SHARING = [
     ("DELETE", "/api/projects/{pid}/invite-links/lnk_x", None),
     ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
 ]
+# The owner, and anyone a share reaches (use or edit), make their own copy of it (plan 2c;
+# tested in test_copy_agent.py): the copy is theirs, so it is not the owner's agent route.
+# A collaborator (helper mode) is refused in `sharing.copy.copy_agent`: 404, nothing made.
+COPY = [("POST", "/api/agents/{pid}/copy", {})]
 # Never shared: the agent's app permissions key on the signed-in person (the owner's apps),
 # an AI employee's outside access and its Can ask list (owner-only in helper mode).
 OUTSIDE = [
@@ -746,7 +750,7 @@ async def test_every_agent_route_is_classified(app):
     }
     seed = {k: f"x_{k}" for k in ("pid", "case", "fid", "iid", "run", "kb")}
     classified = {_resolve(app, m, f"/api/projects/p1{p}") for m, p, _ in ROUTES}
-    for listed in (ALLOWED, OWNER_ONLY, SHARING, NOT_SHARED, HELPER):
+    for listed in (ALLOWED, OWNER_ONLY, SHARING, NOT_SHARED, HELPER, COPY):
         classified |= {_resolve(app, m, _fill(p, seed)) for m, p, _ in listed}
     unclassified = sorted(agent_routes - classified)
     assert not unclassified, f"classify these for collaborators: {unclassified}"
