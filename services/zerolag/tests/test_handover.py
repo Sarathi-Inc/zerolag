@@ -15,15 +15,19 @@ from pydantic import SecretStr
 from sqlalchemy import func, select, text
 from test_employees import _plan
 from test_runtime_deploy import (  # noqa: F401 - fixtures used by name
+    _close_native,
     _no_deploy_outlives_its_test,
     agents,
     bearer,
     deployed,
+    native_name,
+    opened,
     public_client,
     settle_all,
 )
 
 from zerolag.accounts.models import User
+from zerolag.agents.models import NativeRun
 from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.autonomy.models import AgentAutonomy, DeployEvent, Notice, ReleaseWatch
 from zerolag.builder.models import BuilderTurn, PrdVersion, Project
@@ -48,7 +52,7 @@ from zerolag.orgs.models import Share
 from zerolag.orgs.service import OrgError
 from zerolag.outside.models import EmployeeKey, PersonalToken
 from zerolag.proxy.metering import UsageEvent
-from zerolag.proxy.tokens import ModelToken
+from zerolag.proxy.tokens import ModelToken, hash_token
 from zerolag.runtime.models import AgentRuntime
 from zerolag.skills import library
 from zerolag.skills.format import ParsedSkill
@@ -422,20 +426,33 @@ async def test_handover_deployed_agent_bills_new_owner(app, upstream_mock, fake_
     _, receiver = await _signup(app, f"{uuid4().hex}@x.com")
     await _join(app, owner, receiver)
     await _share(app, owner, "agent", pid)
+    async with public_client(app) as pub:  # one of the agent's own end users
+        alice = {**bearer(out["apiKey"]), "X-User-Id": "alice"}
+        ran = await pub.post("/agents/refund-helper/v1/runs", json={"input": "hi"}, headers=alice)
+    assert ran.status_code == 200, ran.text
+    async with app.state.sessionmaker() as db:
+        before = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
     r = await c.post(
         f"/api/organisation/members/{owner}/handover",
         json={"to_user_id": receiver, "project_ids": [pid], "skill_ids": []},
     )
     assert r.status_code == 200, r.text
-    await settle_all(app)  # the redeploy that relabels the container
+    await settle_all(app)  # the redeploy on the build it runs
     async with app.state.sessionmaker() as db:
         runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
         assert runtime.owner_id == receiver and runtime.deployed_status == "running"
         token = await db.get(ModelToken, runtime.agent_token_id)
         assert token.owner_id == receiver and token.revoked_at is None
-    container = fake_target.containers["zl-deployed-refund-helper"]
-    assert container.labels["zerolag.owner"] == receiver
-    assert container.env["AGENT_API_KEY"] == out["apiKey"]  # the same key and address
+    # Runs inside Zerolag: the sealed model token is the same token (only its owner changed),
+    # and the key and address stay.
+    assert runtime.deployed_container == native_name(pid) and fake_target.containers == {}
+    assert runtime.agent_token_id == before.agent_token_id
+    assert opened(app, runtime.agent_token_sealed) == opened(app, before.agent_token_sealed)
+    assert hash_token(opened(app, runtime.agent_token_sealed)) == token.token_hash
+    assert opened(app, runtime.agent_key_sealed) == out["apiKey"]
+    async with app.state.sessionmaker() as db:  # its history follows it, end users untouched
+        runs = (await db.execute(select(NativeRun.project_id, NativeRun.user_id))).all()
+    assert runs == [(pid, "alice")]
 
     async with public_client(app) as pub:
         ok = await pub.post(
@@ -614,10 +631,13 @@ def test_every_owned_agent_table_moves_or_stays():
         "skill_prefs",
     ):
         assert name in found, name
-    unlisted = found - set(handover.MOVES) - set(handover.STAYS)
+    for name in ("native_runs", "native_conversations", "native_memories", "native_feedback"):
+        assert name in found and name in handover.FOLLOWS, name
+    unlisted = found - set(handover.MOVES) - set(handover.STAYS) - set(handover.FOLLOWS)
     assert not unlisted, f"say whether a handover moves these: {sorted(unlisted)}"
-    assert not set(handover.MOVES) & set(handover.STAYS)
-    assert all(reason.strip() for reason in handover.STAYS.values())
+    moves, stays, follows = set(handover.MOVES), set(handover.STAYS), set(handover.FOLLOWS)
+    assert not (moves & stays or moves & follows or stays & follows)
+    assert all(r.strip() for r in (*handover.STAYS.values(), *handover.FOLLOWS.values()))
 
 
 async def test_handover_is_one_transaction(app):

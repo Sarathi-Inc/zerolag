@@ -9,7 +9,8 @@ a current, enabled member who isn't the giver. What: a thing the giver owns with
 this organisation; a lead AI employee brings its team members (the giver's).
 
 What moves is the agent itself: its plan, builds, versions, tests, feedback, improvements,
-autonomy, notices, runtime, its own knowledge base and its shares (`MOVES`). What is the
+autonomy, notices, runtime, its own knowledge base and its shares (`MOVES`); what it ran and
+remembered inside Zerolag goes with it untouched (`FOLLOWS`). What is the
 giver's own stays theirs: their threads, jobs, hand-offs, memory, approvals, standing
 permissions, app connections and usage (`STAYS`). One transaction per handover, under the
 organisation's lock and both people's handover locks. Functions flush but never commit."""
@@ -63,8 +64,8 @@ def handed_over(email: str) -> str:
     return f"Handed over to {email}."
 
 
-# Every table with an owner and an agent column is in one of these two (a test checks it, so
-# a new table can't be missed). MOVES: rewritten to the receiver for the moved agents.
+# Every table with an owner and an agent column is in one of these three (a test checks it,
+# so a new table can't be missed). MOVES: rewritten to the receiver for the moved agents.
 MOVES: tuple[str, ...] = (
     "projects",
     "prd_versions",
@@ -112,6 +113,14 @@ STAYS: dict[str, str] = {
     "project_collaborators": "helper-mode collaborators keep their row; the receiver's goes",
     "project_invite_links": "the giver's unused invite links to a moved agent are revoked",
     "skill_prefs": "each person's own Delegate choice for a skill, the giver's included",
+}
+# FOLLOWS: keyed by the agent alone, so they go with it untouched. Their `user_id` is the
+# deployed agent's own end user (X-User-Id), not a Zerolag person: never rewritten.
+FOLLOWS: dict[str, str] = {
+    "native_runs": "the agent's runs inside Zerolag; user_id is its own end user",
+    "native_conversations": "the agent's conversations; user_id is its own end user",
+    "native_memories": "what the agent remembers of its end users; user_id is theirs",
+    "native_feedback": "its end users' feedback; user_id is theirs",
 }
 
 _GIVER_LOCK = "handover:"
