@@ -412,6 +412,17 @@ sign-up, a new person also needs the usual sign-up invite; an organisation invit
 **Leaving and removal.** Someone who leaves, or is removed, gets an organisation of their own and
 keeps their things.
 
+**Handing over.** An admin can hand the agents, AI employees and skills a person shared with the
+organisation (a member about to be removed, or someone who already left) to a current member, who
+owns and pays for them from then on. A lead AI employee brings its team. The agent's plan, versions,
+tests, feedback, runtime, its own knowledge base and its shares move; the previous owner's
+conversations, jobs, hand-off traces, memory, approvals and app connections stay theirs (the
+receiver gets a fresh chat thread, and routines are off until they turn them on). A deployed agent
+keeps its key and address and is redeployed on the same build. A skill whose name the receiver
+already uses becomes `<name>-from-<person>`; colleagues' agents that pinned it keep finding it. Known
+limit: the agent's knowledge graph rows (graph mode, off by default) keep the previous account, so
+its documents keep working in text search only. Code: `orgs/handover.py`.
+
 **Departments.** Admins create, rename and remove departments and choose who is in each. **Everyone**
 always includes the whole organisation and can't be renamed or removed. You share an AI employee
 with your whole organisation or with one department.

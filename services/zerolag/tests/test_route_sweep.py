@@ -827,6 +827,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"name": "B's key"}}
     if path.startswith("/api/organisation/members/") and path.endswith("/share"):
         return {"json": {"daily_cap_usd": "1.00"}}
+    if path.startswith("/api/organisation/members/") and path.endswith("/handover"):
+        return {"json": {"to_user_id": "usr_x", "project_ids": ["prj_x"], "skill_ids": []}}
     if path.startswith("/api/organisation/members/") and method == "PATCH":
         return {"json": {"role": "member"}}
     if path.startswith("/api/organisation/departments/") and path.endswith("/members"):
@@ -849,6 +851,8 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("PATCH", "/api/organisation/members/{user_id}"): _org_member,
     ("DELETE", "/api/organisation/members/{user_id}"): _org_member,
     ("PUT", "/api/organisation/members/{user_id}/share"): _org_share,
+    ("GET", "/api/organisation/members/{user_id}/handover"): _org_member,
+    ("POST", "/api/organisation/members/{user_id}/handover"): _org_member,
     ("PATCH", "/api/organisation/departments/{department_id}"): _org_department,
     ("DELETE", "/api/organisation/departments/{department_id}"): _org_department,
     ("PUT", "/api/organisation/departments/{department_id}/members"): _org_department,
@@ -1079,6 +1083,14 @@ SAME_ORG_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ("PUT", "/api/organisation/members/{user_id}/share"): (
         ADMIN_ONLY,
         "setting a colleague's share is admin-only",
+    ),
+    ("GET", "/api/organisation/members/{user_id}/handover"): (
+        ADMIN_ONLY,
+        "seeing what a colleague could hand over is admin-only",
+    ),
+    ("POST", "/api/organisation/members/{user_id}/handover"): (
+        ADMIN_ONLY,
+        "handing over a colleague's things is admin-only",
     ),
     ("PATCH", "/api/organisation/departments/{department_id}"): (
         ADMIN_ONLY,

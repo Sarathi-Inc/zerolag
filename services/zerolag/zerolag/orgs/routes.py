@@ -6,6 +6,7 @@ information), never anyone's agents, memory, knowledge or connections. Admins al
 organisation's budget and each person's share and today's spend total: never a breakdown by
 agent, thread or tool. Writes are committed before the response is sent."""
 
+import logging
 from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -22,10 +23,12 @@ from zerolag.accounts.routes import valid_email
 from zerolag.assistant.routes import session_only
 from zerolag.config import Settings
 from zerolag.http import require_json
-from zerolag.orgs import service
+from zerolag.orgs import handover, service
 from zerolag.orgs.models import Department, DepartmentMember, Organisation, OrgInvite, OrgMember
 from zerolag.orgs.service import OrgError
 from zerolag.proxy.limits import effective_cap, org_spent_this_month, org_spent_today, spent_today
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/organisation", tags=["organisation"], dependencies=[Depends(session_only)]
@@ -55,6 +58,12 @@ class RoleIn(BaseModel):
 
 class UserIdsIn(BaseModel):
     user_ids: list[str]
+
+
+class HandoverIn(BaseModel):
+    to_user_id: str
+    project_ids: list[str] = Field(default_factory=list, max_length=100)
+    skill_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 # A person's daily share: dollars with two decimals, the same range the platform admin sets.
@@ -327,3 +336,81 @@ async def set_department_members(department_id: str, body: UserIdsIn, db: Db, us
     out = {"id": d.id, "name": d.name, "is_default": d.is_default, "member_ids": sorted(ids)}
     await db.commit()
     return out
+
+
+@router.get("/former-members")
+async def former_members(db: Db, user: Person) -> list[dict]:
+    """People who left the organisation and still own things shared with it (admins only)."""
+    try:
+        out = await handover.former_members(db, user)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()  # release the organisation lock
+    return out
+
+
+@router.get("/members/{user_id}/handover")
+async def handover_candidates(user_id: str, db: Db, user: Person) -> dict:
+    """What of this person's (a member, or someone who left) can be handed over: the agents,
+    AI employees (with their team members) and skills shared with the organisation."""
+    try:
+        out = await handover.handover_candidates(db, user, user_id)
+    except OrgError as e:
+        raise _refuse(e) from None
+    await db.commit()  # release the organisation lock
+    return out
+
+
+@router.post("/members/{user_id}/handover", dependencies=[Json])
+async def hand_over(user_id: str, body: HandoverIn, request: Request, db: Db, user: Person) -> dict:
+    app = request.app
+    try:
+        done = await handover.hand_over(
+            db,
+            user,
+            user_id,
+            body.to_user_id,
+            body.project_ids,
+            body.skill_ids,
+            deploying=frozenset(app.state.deploys),
+        )
+    except OrgError as e:
+        raise _refuse(e) from None
+    out = {
+        "message": handover.handed_over(done.receiver_email),
+        "project_ids": done.project_ids,
+        "skill_ids": done.skill_ids,
+    }
+    await db.commit()
+    await _after_handover(app, user_id, done.project_ids)
+    return out
+
+
+async def _after_handover(app, giver_id: str, project_ids: list[str]) -> None:
+    """After the commit: the giver's previews of the moved agents stop, and each deployed one
+    is redeployed on the build it runs (same key, same address) so its container carries the
+    receiver's label. Its traffic already bills the receiver (the runtime's owner); a redeploy
+    that can't start now (Docker down, a deploy in flight) leaves that for the next deploy."""
+    from zerolag.runtime import deploy, preview
+    from zerolag.runtime.models import AgentRuntime
+
+    for pid in project_ids:
+        try:
+            await preview.stop_preview(app, pid, person_id=giver_id)
+        except Exception:
+            log.exception("could not stop the giver's preview of %s", pid)
+    async with app.state.sessionmaker() as s:
+        running = (
+            await s.execute(
+                select(AgentRuntime.project_id, AgentRuntime.deployed_build_id).where(
+                    AgentRuntime.project_id.in_(project_ids),
+                    AgentRuntime.deployed_status == "running",
+                    AgentRuntime.deployed_build_id.is_not(None),
+                )
+            )
+        ).all()
+    for pid, build_id in running:
+        try:
+            await deploy._start_deploy(app, pid, False, build_id=build_id)
+        except Exception as e:  # noqa: BLE001 - the handover is done; the label can wait
+            log.warning("could not relabel deployed agent %s after a handover: %r", pid, e)

@@ -56,6 +56,7 @@ BUILD_TIMEOUT_S = 300
 CAP_DROP = ["ALL"]
 SECURITY_OPT = ["no-new-privileges"]
 REQUIRED_LABELS = ("zerolag.owner", "zerolag.project")
+PROJECT_LABEL = "zerolag.project"
 # A deployed agent's run history lives on a named volume of its own, kept across redeploys
 # and undeploys (Level 1 never removes one). A chat or io preview gets none: its history is
 # ephemeral. A `task` preview gets one (`zl-pdata-<slug or project>`), so its tasks survive
@@ -163,8 +164,10 @@ def _volume_labels(labels: dict[str, str]) -> dict[str, str]:
 
 def _volume_mismatch(have: dict[str, str], want: dict[str, str]) -> bool:
     """Another agent's volume, or one of another role. A volume made before roles were
-    labelled (a deployed agent's) has none: it may still be used as a deployed one."""
-    if any(have.get(k) != want[k] for k in REQUIRED_LABELS):
+    labelled (a deployed agent's) has none: it may still be used as a deployed one. The agent
+    is its project: a volume keeps the owner label it was made with (Docker can't relabel
+    one), and an agent handed over to a colleague (`orgs.handover`) keeps its run history."""
+    if have.get(PROJECT_LABEL) != want[PROJECT_LABEL]:
         return True
     return have.get(ROLE, "deployed") != want[ROLE]
 
