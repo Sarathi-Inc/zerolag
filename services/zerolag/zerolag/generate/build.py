@@ -1014,8 +1014,16 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.set(RUN, "in_progress")
         await _save(app, state)
 
+    def shown(result: CaseResult) -> CaseResult:
+        """A co-editor's run: a spending refusal in a case reads only the plain co-editor
+        sentence, for them and for the owner (and the builder)."""
+        if state.payer_id is None:
+            return result
+        failures = [for_coeditor(f) or "" for f in result.failures]
+        return dataclasses.replace(result, failures=failures)
+
     async def on_case(result: CaseResult) -> None:
-        result = dataclasses.replace(result, index=positions[result.index])
+        result = dataclasses.replace(shown(result), index=positions[result.index])
         state.cases = sorted([*state.cases, result.to_dict()], key=lambda c: c["index"])
         await _save(app, state)
 
@@ -1041,7 +1049,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.checks = [str(e)]  # already a plain sentence
         return await _failed(app, state, CHECKS_FAIL_MESSAGE, "The agent didn't start:", [f"- {e}"])
     state.set(START, "completed")
-    failing = [r for r in results if not r.passed]
+    failing = [shown(r) for r in results if not r.passed]
     if failing:
         state.set(RUN, "failed")
         lines = [

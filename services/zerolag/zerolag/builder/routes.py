@@ -51,7 +51,7 @@ from zerolag.http import require_json
 from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.orgs.access import visible_ids
-from zerolag.proxy.limits import for_collaborator, is_limit_refusal
+from zerolag.proxy.limits import for_collaborator, is_limit_refusal, json_for_collaborator
 from zerolag.proxy.tokens import token_kw
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
@@ -169,6 +169,9 @@ async def _draft(
     change = await change_view(db, project, settings)
     if collaborator and build is not None:
         build["error"] = for_collaborator(build["error"])
+        # each case's and check's text too (an owner's case refused for the owner's spending)
+        build["cases"] = json_for_collaborator(build["cases"])
+        build["checks"] = json_for_collaborator(build["checks"])
     if collaborator and change is not None:
         change["error"] = for_collaborator(change["error"])
     return {

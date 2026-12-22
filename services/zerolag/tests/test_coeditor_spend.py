@@ -397,3 +397,68 @@ async def test_editor_rebuild_check_and_test_writing_charged_to_editor(app, kdb,
         issued = [t for t in await s.scalars(select(ModelToken)) if t.id not in before]
     assert issued, "the test writer issued no token"
     assert {t.owner_id for t in issued} == {eid}
+
+
+async def test_editor_case_results_never_show_a_limit_amount(app, kdb, upstream_mock, monkeypatch):
+    """A test case refused for spending in a co-editor's build reads only the plain co-editor
+    sentence, in the stored results and in what the builder is told."""
+    from test_generate_build import CASES, GOOD_PROMPT, done, settle, write
+    from test_generate_build import Upstream as BuildUpstream
+
+    from zerolag.generate import build as build_mod
+    from zerolag.generate.runner import CaseResult
+
+    upstream = BuildUpstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES)]),
+        _msg([done()]),
+    )
+    refused = "The agent's model call failed: You've reached your daily spending limit of $5.00"
+
+    async def fake(app_, payer, files, cases, on_case, on_started=None, **k):
+        if on_started is not None:
+            await on_started()
+        out = [
+            CaseResult(index=i, input="x", passed=False, failures=[refused])
+            for i in range(len(cases))
+        ]
+        for r in out:
+            await on_case(r)
+        return out
+
+    monkeypatch.setattr(build_mod, "run_cases", fake)
+    owner, oid = await _login(app)
+    pid = await _project(app, oid)
+    editor, _eid = await _coedit(app, owner, pid)
+    r = await editor.post(f"/api/projects/{pid}/approve", json={})
+    assert r.status_code == 200, r.text
+    await settle()
+    async with app.state.sessionmaker() as s:
+        build = await s.scalar(select(Build).where(Build.project_id == pid))
+    stored = json.dumps(build.cases)
+    assert build.cases and "$5.00" not in stored
+    assert COEDITOR_LIMIT_MESSAGE in stored
+    told = json.dumps(upstream.builder_bodies)
+    assert "Some test cases failed" in told and "$5.00" not in told
+    for who in (owner, editor):
+        assert "$5.00" not in json.dumps((await who.get(f"/api/projects/{pid}")).json())
+
+
+async def test_owners_case_results_never_show_their_limit_to_an_editor(app, kdb):
+    """The other way: a case in the owner's build refused for the owner's spending reads, to
+    a co-editor, only the plain sentence that the owner's limit was reached."""
+    from test_runtime_preview import _ready_project
+
+    owner, oid = await _login(app)
+    pid, bid = await _ready_project(app, oid, status="ready")
+    editor, _eid = await _coedit(app, owner, pid)
+    refused = "The agent's model call failed: You've reached your daily spending limit of $5.00"
+    async with app.state.sessionmaker() as s:
+        build = await s.get(Build, bid)
+        build.cases = [{"index": 0, "input": "x", "passed": False, "failures": [refused]}]
+        build.checks = [refused]
+        await s.commit()
+    mine = json.dumps((await owner.get(f"/api/projects/{pid}")).json()["build"])
+    assert "$5.00" in mine
+    theirs = json.dumps((await editor.get(f"/api/projects/{pid}")).json()["build"])
+    assert "$5.00" not in theirs and "x" in theirs
