@@ -2435,3 +2435,259 @@ async def test_route_sweep_isolation_shared_chat_agent(
     finally:
         await a.aclose()
         await b.aclose()
+
+
+# --- shared memory facts and app connections (Level 10 plan 4, Task 6) -------------------------
+# A shares a fact and a Gmail connection (at `act`, approved by C) with A's Sales department, B
+# in it. B's AI employee sends with it (a card for C) and drafts with it (a card for B). Each of
+# a stranger, a colleague outside Sales (W), B and the approver C tries every memory, connection
+# and approval route on A's things: memory and connection routes are A's alone (404, also for
+# B and C); a card answers its requester and its approver only, as SHARED_CARD_ALLOWED says.
+# No answer to anyone but A carries A's secrets, provider id, config, unshared facts or other
+# connection; the approver never sees what the action returned, or B's draft; A, who shared
+# the connection but doesn't approve it, sees neither B's arguments nor the result.
+SECRET_REF = "ref-secret-7f3"
+SECRET_CONFIG = "cfg-secret-7f3"
+SHARED_FACT = "Invoices go out on the first Monday 7f3."
+PRIVATE_FACT = "A-private-fact-7f3"
+SENSITIVE_FACT = "A-sensitive-fact-7f3"
+SHARED_CONN = "Team Gmail 7f3"
+PRIVATE_CONN = "A-private-conn-7f3"
+SEND_ARGS = {"recipient_email": "b-args-7f3@x.test", "body": "B-body-7f3"}
+DRAFT_ARGS = {"to": "b-draft-7f3@x.test"}
+SEND_RESULT = "B-result-7f3"
+SHARED_CARD_ALLOWED: dict[str, dict[tuple[str, str, str], int | None]] = {
+    # (method, path, which card) -> status; None: not tried (it would answer the card)
+    "member": {
+        ("GET", "/api/approvals/{approval_id}", "send"): 200,  # B's own AI employee asked
+        ("POST", "/api/approvals/{approval_id}/decision", "send"): 403,  # C answers it
+        ("GET", "/api/approvals/{approval_id}", "draft"): 200,  # a draft asks B
+        ("POST", "/api/approvals/{approval_id}/decision", "draft"): None,  # B's own to answer
+    },
+    "approver": {
+        ("GET", "/api/approvals/{approval_id}", "send"): 200,  # the arguments, to decide
+        ("POST", "/api/approvals/{approval_id}/decision", "send"): None,  # answered below
+    },
+}
+
+
+async def _shared_fact_and_connection(app, a, people: dict) -> dict:
+    """A's shared fact and connection, A's private ones, and B's two cards on it."""
+    from sqlalchemy import select
+    from test_shared_connections import CREATE_DRAFT, SEND, _agent, _connect, _run, _token
+
+    from zerolag.connections import crypto
+    from zerolag.connections.models import ApprovalItem
+    from zerolag.memory import checks
+    from zerolag.memory.models import Memory
+
+    ids = {k: (await c.get("/api/auth/me")).json()["id"] for k, c in people.items()}
+    owner = (await a.get("/api/auth/me")).json()["id"]
+    r = await a.post("/api/organisation/departments", json={"name": "Sales"})
+    assert r.status_code == 201, r.text
+    sales = r.json()["id"]
+    r = await a.put(
+        f"/api/organisation/departments/{sales}/members", json={"user_ids": [ids["member"]]}
+    )
+    assert r.status_code == 200, r.text
+    facts = {}
+    async with app.state.sessionmaker() as s:
+        for key, text, sensitive in (
+            ("shared", SHARED_FACT, False),
+            ("private", PRIVATE_FACT, False),
+            ("sensitive", SENSITIVE_FACT, True),
+        ):
+            row = Memory(
+                owner_id=owner,
+                text=text,
+                kind="fact",
+                basis="stated",
+                applies_to="always",
+                source_kind="chat",
+                status="active",
+                sensitive=sensitive,
+                text_hash=checks.text_hash(text),
+            )
+            s.add(row)
+            await s.flush()
+            facts[key] = row.id
+        await s.commit()
+    r = await a.put(
+        f"/api/memory/{facts['shared']}/shares", json={"audience": {"department_id": sales}}
+    )
+    assert r.status_code == 200, r.text
+    conn = await _connect(
+        app,
+        owner,
+        "gmail",
+        SHARED_CONN,
+        provider_ref=SECRET_REF,
+        config={"auth_header": SECRET_CONFIG},
+        secret_ciphertext=crypto.encrypt("sk-secret-7f3", app.state.settings),
+    )
+    other = await _connect(app, owner, "slack", PRIVATE_CONN, provider_ref="ref-other-7f3")
+    r = await a.put(
+        f"/api/connections/{conn.id}/shares",
+        json={
+            "audience": {"department_id": sales},
+            "level": "act",
+            "approver_id": ids["approver"],
+        },
+    )
+    assert r.status_code == 200, r.text
+    agent = await _agent(app, ids["member"], {"gmail": None})
+    plain = await _token(app, ids["member"], "employee", agent_id=agent)
+    cards = {}
+    for key, action, args in (("send", SEND, SEND_ARGS), ("draft", CREATE_DRAFT, DRAFT_ARGS)):
+        out = await _run(app, plain, action, args)
+        assert out["status"] == "approval_required", out
+        cards[key] = out["approval_id"]
+    async with app.state.sessionmaker() as s:
+        items = {
+            k: await s.scalar(select(ApprovalItem.id).where(ApprovalItem.approval_id == v))
+            for k, v in cards.items()
+        }
+    return {
+        "facts": facts,
+        "connections": {"shared": conn.id, "private": other.id},
+        "cards": cards,
+        "items": items,
+        "sales": sales,
+    }
+
+
+async def _shared_things_intact(a, setup: dict) -> None:
+    """A's facts, connections and shares are as A left them."""
+    facts = {m["id"]: m["text"] for m in (await a.get("/api/memory")).json()["memories"]}
+    assert facts == {
+        setup["facts"]["shared"]: SHARED_FACT,
+        setup["facts"]["private"]: PRIVATE_FACT,
+        setup["facts"]["sensitive"]: SENSITIVE_FACT,
+    }
+    held = (await a.get(f"/api/memory/{setup['facts']['shared']}/shares")).json()["shares"]
+    assert [s["audience_id"] for s in held] == [setup["sales"]]
+    listed = (await a.get("/api/connections")).json()["connections"]
+    assert {c["id"] for c in listed} == set(setup["connections"].values())
+    held = (await a.get(f"/api/connections/{setup['connections']['shared']}/shares")).json()
+    assert [(s["audience_id"], s["level"]) for s in held["shares"]] == [(setup["sales"], "act")]
+
+
+async def test_route_sweep_isolation_shared_memory_and_connections(app, kdb):
+    from test_shared_connections import CREATE_DRAFT, FETCH, SEND
+
+    from zerolag.connections.fake import FakeProvider
+    from zerolag.connections.provider import ActionInfo, AppInfo
+
+    fake = FakeProvider()
+    fake.apps = [AppInfo("gmail", "Gmail"), AppInfo("slack", "Slack")]
+    fake.actions["gmail"] = [
+        ActionInfo(FETCH, "Fetch emails", {"type": "object"}),
+        ActionInfo(SEND, "Send an email"),
+        ActionInfo(CREATE_DRAFT, "Create a draft"),
+    ]
+    fake.results[("gmail", SEND)] = {"sent": SEND_RESULT}
+    app.state.connection_providers = {"composio": fake}
+    a = await _user_client(app, "a@example.com")
+    emails = {
+        "stranger": "s@example.com",
+        "colleague": "w@example.com",  # in A's organisation, not in Sales
+        "member": "b@example.com",  # in Sales: the fact and the connection are shared with B
+        "approver": "c@example.com",  # in A's organisation, not in Sales; approves its actions
+    }
+    people = {who: await _user_client(app, email) for who, email in emails.items()}
+    wrong: list[str] = []
+    base_never = {
+        "provider id": SECRET_REF,
+        "config": SECRET_CONFIG,
+        "secret": "sk-secret-7f3",
+        "unshared fact": PRIVATE_FACT,
+        "sensitive fact": SENSITIVE_FACT,
+        "unshared connection": PRIVATE_CONN,
+        "other provider id": "ref-other-7f3",
+    }
+    never = {
+        "stranger": base_never
+        | {
+            "shared fact": SHARED_FACT,
+            "shared connection": SHARED_CONN,
+            "B's arguments": SEND_ARGS["body"],
+            "B's draft": DRAFT_ARGS["to"],
+        },
+        "member": base_never,
+        "approver": base_never
+        | {"shared fact": SHARED_FACT, "B's draft": DRAFT_ARGS["to"], "the result": SEND_RESULT},
+    }
+    never["colleague"] = never["stranger"]
+    # A shared it and is not its approver: neither B's arguments nor what came back
+    owner_never = {
+        "B's arguments": SEND_ARGS["body"],
+        "B's draft": DRAFT_ARGS["to"],
+        "the result": SEND_RESULT,
+    }
+
+    async def lists(who: str, c: httpx.AsyncClient, avoid: dict[str, str]) -> None:
+        for method, path in _api_routes(app):
+            if method == "GET" and "{" not in path and not path.startswith("/api/admin/"):
+                r = await c.get(path)
+                leaked = [k for k, v in avoid.items() if v in r.text]
+                if leaked:
+                    wrong.append(f"{who}: GET {path} shows {leaked}")
+
+    try:
+        for key in ("colleague", "member", "approver"):
+            await _join_org(a, people[key], emails[key])
+        setup = await _shared_fact_and_connection(app, a, people)
+        routes = [
+            k
+            for k in ISOLATION_CASES
+            if k[1].startswith(("/api/memory/{", "/api/connections/{", "/api/approvals/{"))
+        ]
+        assert ("PUT", "/api/connections/{connection_id}/shares") in routes
+        assert ("PUT", "/api/memory/{memory_id}/shares") in routes
+        assert all(k[:2] in routes for v in SHARED_CARD_ALLOWED.values() for k in v)
+        for who, c in people.items():
+            for method, path in routes:
+                for which in ("shared", "private", "send", "draft"):
+                    if "{approval_id}" in path and which in ("shared", "private"):
+                        continue
+                    if "{approval_id}" not in path and which in ("send", "draft"):
+                        continue
+                    values = {
+                        "memory_id": setup["facts"].get(which, ""),
+                        "connection_id": setup["connections"].get(which, ""),
+                        "approval_id": setup["cards"].get(which, ""),
+                        "item_id": setup["items"].get(which, ""),
+                    }
+                    want = SHARED_CARD_ALLOWED.get(who, {}).get((method, path, which), 404)
+                    if want is None:
+                        continue
+                    url = _fill(path, values)
+                    r = await c.request(method, url, **_attempt(method, path))
+                    if r.status_code != want:
+                        wrong.append(f"{who}: {method} {url} -> {r.status_code}, not {want}")
+                    leaked = [k for k, v in never[who].items() if v in r.text]
+                    if r.is_success and leaked:
+                        wrong.append(f"{who}: {method} {url} shows {leaked}")
+                    await _shared_things_intact(a, setup)
+            await lists(who, c, never[who])
+        await lists("owner", a, owner_never)
+        # The approver answers B's send; it runs as A, and only B sees what it returned.
+        card = setup["cards"]["send"]
+        r = await people["approver"].post(f"/api/approvals/{card}/decision", json={"approve": True})
+        assert r.status_code == 200, r.text
+        assert [call[0] for call in fake.calls] == [(await a.get("/api/auth/me")).json()["id"]]
+        assert SEND_RESULT in (await people["member"].get(f"/api/approvals/{card}")).text
+        seen = (await people["approver"].get(f"/api/approvals/{card}")).json()
+        assert seen["status"] != "pending" and SEND_RESULT not in str(seen)
+        for who, c in people.items():
+            await lists(who, c, never[who])
+            r = await c.get(f"/api/approvals/{card}")
+            if who in ("stranger", "colleague") and r.status_code != 404:
+                wrong.append(f"{who}: GET the answered card -> {r.status_code}")
+        await lists("owner", a, owner_never)
+        await _shared_things_intact(a, setup)
+        assert not wrong, "\n".join(wrong)
+    finally:
+        await a.aclose()
+        for c in people.values():
+            await c.aclose()

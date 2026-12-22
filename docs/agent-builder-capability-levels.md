@@ -395,7 +395,7 @@ autonomy, outside access, Can ask, team builds and revert stay the owner's. Coll
 owner's organisation became co-editors; those outside it keep helper mode; no new invite links.
 Personal tokens reach agents shared with their person at that person's level (an explicit list
 reaches only what it names; outside addresses stay the owner's). Plan 2c (copies, sharing skills,
-shared chat and io agents on the Try page) built 2026-12-22, not merged yet: anyone who can use an
+shared chat and io agents on the Try page) deployed: anyone who can use an
 agent or AI employee makes their own copy (Make a copy), which carries its plan, the skills they can
 use and its build tests, never the owner's private things (conversation, feedback, memory,
 approvals, connections, runs, history, outside access, team, its documents and knowledge), and
@@ -404,8 +404,19 @@ organisation or a department (use or edit) and with co-editors; deleting and sha
 owner's; a co-editor's version waits for the owner's Delegate; agents pinning a withdrawn skill
 skip it from their next run. A built chat or io agent can be shared for use (task agents not yet),
 and each person tries it in their own test session, on their own account. Follow-up work (rebuild
-checks, test writing, team builds, skills attach) bills whoever started it. Plan 3 (wikis) is in
-progress separately. Budget and platform admin come in a later plan.
+checks, test writing, team builds, skills attach) bills whoever started it. Plan 3 (wikis:
+collections of your own, a department's and the company's, each search reading only what the
+person may see) deployed. Plan 4 (sharing memory facts and app connections) built 2026-12-22, not
+merged yet: an owner shares a fact they stated (active, not sensitive, always applies) with their
+organisation or a department, read-only, in its own labelled and capped section of colleagues'
+Delegate and AI employee memory, never on helper, outside or private threads, the builder or
+deployed agents; and shares an app connection at Read only, Draft or Act (each action approved),
+with an approver in the organisation. A person's own connection wins; only their Delegate and AI
+employees use a shared one, called as its owner, never with "Always allow" or the auto-limit;
+drafts ask the person, act cards go to the approver, who never sees the results; withdrawing
+expires waiting cards and stops waiting work; secrets and config never show in shared views,
+`/v1` or `/mcp`. Plan 5 is in progress separately. Budget and platform admin come in a later
+plan.
 
 **Decisions so far (owner, 2026-12-17)**
 - People belong to an organisation, which has departments. Every organisation gets a default
