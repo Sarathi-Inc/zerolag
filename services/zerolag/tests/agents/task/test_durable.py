@@ -263,6 +263,18 @@ async def test_cancel_after_a_restart_cancels_the_items(running):
     assert await _status(f"{task.id}:item0") == "CANCELLED"
 
 
+async def test_an_ended_task_is_never_started(running):
+    """Cancelled between admission's choice and its start: no workflow, no slot."""
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 1})
+    ctx = await durable.task_ctx(app, task.id)
+    await store.set_status(task.id, "cancelled", error=messages.CANCELLED)
+    assert await durable.start(app, ctx, task.id, NOOP) == ""
+    assert (await store.get(task.id)).workflow_id is None
+    assert await _status(task.id) is None
+
+
 async def _is(wid, status):
     return await _status(wid) == status
 

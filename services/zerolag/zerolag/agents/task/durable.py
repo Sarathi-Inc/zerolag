@@ -429,7 +429,8 @@ async def _start_workflow(task_id: str, name: str) -> None:
 async def start(app: Any, ctx: TaskCtx, task_id: str, workflow_name: str) -> str:
     """Start the named workflow for the task (admission decided it may run). Its id (the task
     id) is stored first, so the task counts as running at once; a stop before the start is
-    finished by `recover`. A task started already is never started a second time.
+    finished by `recover`. A task started already is never started a second time; a task
+    that has ended (cancelled since admission chose it) is never started: "" is returned.
 
     Raises NotRunning while DBOS isn't running (the task stays queued: its slot is given
     back). Any other failure to start ends the task `failed` (UNEXPECTED) and re-raises."""
@@ -439,6 +440,8 @@ async def start(app: Any, ctx: TaskCtx, task_id: str, workflow_name: str) -> str
         raise LookupError(messages.TASK_NOT_FOUND)
     if task.workflow_id:
         return task.workflow_id
+    if task.status in TERMINAL:  # ended (a cancel) after admission chose it: nothing starts
+        return ""
     await ctx.store.set_workflow(task_id, task_id, jobs.APP_VERSION)
     try:
         await _start_workflow(task_id, workflow_name)
@@ -551,10 +554,25 @@ async def cancel(app: Any, task_id: str) -> None:
     wid = found[0].workflow_id
     if await DBOS.get_workflow_status_async(wid) is not None:
         await DBOS.cancel_workflow_async(wid, cancel_children=True)
-    # After a restart the items stay children of the first workflow, not of the fork:
-    # found by their ids instead.
-    for child in await _unfinished_items(task_id, WAITING):
+    await cancel_items(app, task_id)
+
+
+async def cancel_items(app: Any, task_id: str) -> int:
+    """Cancel a batch task's item workflows that haven't ended, found by their ids (after a
+    restart the items stay children of the first workflow, not of the fork the task names
+    now). Its parent is left running: it waits for its items (a cancelled one counts as
+    ended), skips the unfinished ones and writes the result. As with `cancel`, a step
+    already running finishes but no further one starts, and callers set the task's final
+    status first. Returns how many were cancelled."""
+    from dbos import DBOS
+
+    found = await _row(app, task_id)
+    if found is None or not found[0].workflow_id:
+        return 0
+    items = await _unfinished_items(task_id, WAITING)
+    for child in items:
         await DBOS.cancel_workflow_async(child)
+    return len(items)
 
 
 # --- restart from checkpoint ----------------------------------------------------------------

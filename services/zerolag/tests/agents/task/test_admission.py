@@ -275,3 +275,44 @@ async def test_a_start_cut_off_by_dbos_stopping_leaves_the_task_queued(running, 
     assert await admission.admit(app) == 0
     got = await store.get(task.id)
     assert got.status == "queued" and got.workflow_id is None and got.error is None
+
+
+@pytest.mark.parametrize("now", ["batch", "research"])
+async def test_a_queued_task_of_an_agent_redeployed_as_the_other_shape_is_interrupted(running, now):
+    """The template's startup rule (`start_orphans`): a queued task whose agent now runs the
+    other shape ends `interrupted` with INTERRUPTED_UPDATE; of the same shape, it starts (on
+    the build it was made with)."""
+    from agents.fakes import TOOLS
+    from agents.task.native_agent import agent_config
+    from zerolag.generate.models import Build
+    from zerolag.runtime.models import AgentRuntime
+
+    app = running
+    project, owner = await make_project(app)
+    async with app.state.sessionmaker.begin() as db:
+        build = Build(project_id=project, owner_id=owner, prd_version=1, status="ready")
+        db.add(build)
+        await db.flush()
+        db.add(
+            AgentRuntime(
+                project_id=project,
+                owner_id=owner,
+                slug=f"s-{project[:8]}",
+                deployed_build_id=build.id,
+            )
+        )
+        build_id = build.id
+    # the redeployed build's config (as `config.for_build` would read it)
+    app.state.__dict__.setdefault("agent_configs", {})[build_id] = agent_config(
+        TOOLS, task={"shape": now}
+    )
+    store = store_for(app, project)
+    task = await new_task(store, LONG)  # research, made on an earlier build
+    started = await admission.admit(app)
+    after = await store.get(task.id)
+    if now == "batch":
+        assert started == 0 and not after.workflow_id
+        assert after.status == "interrupted" and after.error == messages.INTERRUPTED_UPDATE
+        assert await store.event_seq(task.id, "status:end")
+    else:
+        assert started == 1 and after.workflow_id == task.id

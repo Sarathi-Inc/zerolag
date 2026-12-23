@@ -171,15 +171,40 @@ def _candidates(per_owner_max: int, free: int) -> Any:
     )
 
 
+async def _redeployed_as_another_shape(app: Any, task: NativeTask) -> bool:
+    """The template's startup rule for a queued task: its agent was redeployed since as the
+    other shape (research <-> batch), so the task can't run as asked. Only deployed agents
+    are redeployed; a build that can't be read decides nothing here."""
+    from zerolag.agents import config as agent_config
+    from zerolag.runtime.models import AgentRuntime
+
+    if task.env != "deployed":
+        return False
+    async with app.state.sessionmaker() as db:
+        current = await db.scalar(
+            select(AgentRuntime.deployed_build_id).where(AgentRuntime.project_id == task.project_id)
+        )
+    if not current or current == task.build_id:
+        return False
+    try:
+        config = await agent_config.for_build(app, current)
+    except Exception:  # noqa: BLE001  (an unreadable build decides nothing here)
+        return False
+    return config.task is not None and config.task.shape != task.shape
+
+
 async def _start(app: Any, task: NativeTask) -> bool:
     """Start one admitted task; a task that can't start ends `failed` with a plain
-    sentence (it would otherwise wait for good)."""
+    sentence (it would otherwise wait for good), and one whose agent was redeployed as the
+    other shape since ends `interrupted` (INTERRUPTED_UPDATE), as the template's startup did."""
     from zerolag.agents.router import UNREADABLE_MESSAGE, Unreadable
 
     try:
+        if await _redeployed_as_another_shape(app, task):
+            await durable.end_outside(app, task, "interrupted", messages.INTERRUPTED_UPDATE)
+            return False
         ctx = await durable.task_ctx(app, task.id)
-        await durable.start(app, ctx, task.id, durable.SHAPE_WORKFLOWS[task.shape])
-        return True
+        return bool(await durable.start(app, ctx, task.id, durable.SHAPE_WORKFLOWS[task.shape]))
     except durable.NotRunning:
         return False  # DBOS is stopping: it stays queued for the next start
     except Unreadable:

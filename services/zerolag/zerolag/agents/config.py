@@ -59,7 +59,10 @@ def from_files(files: Mapping[str, str]) -> AgentConfig:
     if template not in NATIVE_TEMPLATES:
         raise ValueError("This kind of agent doesn't run inside Zerolag.")
     # A task section out of bounds says what is wrong, as the template's settings did.
-    task = task_spec(spec) if template == "task" else None
+    try:
+        task = task_spec(spec) if template == "task" else None
+    except (TypeError, AttributeError, KeyError):  # task_spec's own are plain sentences
+        raise ValueError("This agent's package can't be read.") from None
     try:
         memory = json.loads(files["memory.json"]) if "memory.json" in files else None
     except ValueError:

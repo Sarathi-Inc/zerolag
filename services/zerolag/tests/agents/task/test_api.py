@@ -375,6 +375,60 @@ async def test_cancel_sets_the_status_before_the_workflow_is_cancelled(running, 
         assert seen == ["cancelled"]
 
 
+def _has_tool_result(body) -> bool:
+    return any(
+        isinstance(m.get("content"), list)
+        and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in m["content"])
+        for m in body["messages"]
+    )
+
+
+async def test_cancel_a_batch_after_a_restart_cancels_its_items(running):
+    """Through the REST route: after a restart the resumed items are children of the first
+    workflow, not of the fork. A cancel ends their workflows CANCELLED at once and no model
+    call starts after it; the parent still sweeps the items and writes the result."""
+    from dbos import DBOS
+
+    async with served(running, task={"shape": "batch", "item_concurrency": 2}) as s:
+
+        def respond(body):
+            if _has_tool_result(body):  # the second turn: slow, so the cancel lands in it
+                return {**wants(tool_use("finish", {"result": "r"})), "delay": 3.0}
+            return {**search("q"), "delay": 0.6}
+
+        s.model.respond = respond
+        task = await s.create({"items": ["a", "b", "c"]})
+        while s.model.in_flight < 1:
+            await asyncio.sleep(0.02)
+        assert await durable.restart_task(running, task["id"])
+        while (await s.store.get(task["id"])).workflow_id != f"{task['id']}@r1" or (
+            task["id"] in durable._restarting
+        ):
+            await asyncio.sleep(0.02)
+        resumed = await DBOS.list_workflows_async(
+            workflow_id_prefix=f"{task['id']}:item",
+            status=["PENDING", "ENQUEUED"],
+            load_input=False,
+            load_output=False,
+        )
+        assert resumed  # items waiting, children of the first workflow
+        r = await s.client.post(f"/v1/tasks/{task['id']}/cancel")
+        assert r.status_code == 200 and r.json()["status"] == "cancelled"
+        asked = len(s.model.requests)
+        for w in resumed:
+            status = await DBOS.get_workflow_status_async(w.workflow_id)
+            assert status.status == "CANCELLED", w.workflow_id
+        await s.done(task["id"], timeout=30)
+        deadline = asyncio.get_running_loop().time() + 30
+        while (done := await s.get(task["id"]))["result"] is None:  # the parent's sweep
+            assert asyncio.get_running_loop().time() < deadline, "no result"
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(1.0)
+        assert len(s.model.requests) == asked  # nothing ran after the cancel
+        assert done["status"] == "cancelled" and done["error"] == s.messages.CANCELLED
+        assert done["result"]["items"] == 3 and done["result"]["succeeded"] == 0
+
+
 # ---- events
 
 

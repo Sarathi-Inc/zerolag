@@ -25,20 +25,38 @@ class TaskSpec:
     prices: dict | None = None
 
 
+UNREADABLE = "This agent's package can't be read."
+
+
+def _whole(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise TypeError
+    return int(value)
+
+
 def task_spec(spec: dict[str, Any]) -> TaskSpec:
     """The task section of agent.yaml (`spec`, the whole file), checked as the template
     checks it: ValueError (a plain sentence) for limits above the ceilings or not above
-    zero, a concurrency out of range, or an unknown shape or output."""
+    zero, a concurrency out of range, or an unknown shape or output; "This agent's package
+    can't be read." for a section of the wrong kind (not a mapping, not a number)."""
     t = spec.get("task") or {}
-    limits = Limits.from_spec(t.get("limits") or {})
+    out = spec.get("output") or {}
+    if not isinstance(t, dict) or not isinstance(out, dict):
+        raise ValueError(UNREADABLE)  # noqa: TRY004  (callers catch ValueError: a sentence)
+    try:
+        given = t.get("limits") or {}
+        if not isinstance(given, dict):
+            raise TypeError
+        limits = Limits.from_spec(given)
+        concurrency = _whole(t.get("concurrency", 3))
+        item_concurrency = _whole(t.get("item_concurrency", 4))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(UNREADABLE) from None
     limits.check_ceiling()
-    concurrency = int(t.get("concurrency", 3))
-    item_concurrency = int(t.get("item_concurrency", 4))
     if not 1 <= concurrency <= 10:
         raise ValueError("The agent's concurrency must be between 1 and 10.")
     if not 1 <= item_concurrency <= 8:
         raise ValueError("The agent's item concurrency must be between 1 and 8.")
-    out = spec.get("output") or {}
     shape = t.get("shape", "research")
     output = t.get("output", out.get("format", "text"))
     if shape not in ("research", "batch"):

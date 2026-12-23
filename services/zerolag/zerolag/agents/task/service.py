@@ -249,7 +249,8 @@ async def cancel_task(state: TaskAgent, task_id: str) -> Task:
     cancelled: a stop in between never leaves `recover` a running task to fork); its
     workflow stops at its next step (each step checks the status first, so a queued task
     never starts). A batch's parent is left to sweep its items and write the result; its
-    running items skip themselves at their next step.
+    items' workflows that haven't ended are cancelled (by id: after a restart they aren't
+    the current workflow's children), so none starts another step.
     Asked again (or after a stop between the status and its event), it writes whatever
     of the ending is missing: the final `status` event, a never-started batch's items."""
     store, host = state.store, state.host
@@ -263,11 +264,13 @@ async def cancel_task(state: TaskAgent, task_id: str) -> Task:
         await store.append_event(task_id, "status", data, key="status:end")
         if task.shape == "batch" and task.started_at is None:
             await store.end_batch_items(task_id)  # its workflow stops before batch_end
-        if changed and task.shape != "batch":
-            try:
+        try:
+            if changed and task.shape != "batch":
                 await durable.cancel(host, task_id)
-            except Exception:  # DBOS is stopping: its next step sees the status and stops
-                log.exception("could not cancel a task's workflow")
+            elif changed:  # its parent sweeps the items and writes the result
+                await durable.cancel_items(host, task_id)
+        except Exception:  # DBOS is stopping: their next step sees the status and stops
+            log.exception("could not cancel a task's workflows")
         ctx = durable.TaskCtx(task.id, state.scope, "", task.build_id, store)
         try:
             await durable.start_webhook(host, ctx, task_id, "cancelled")

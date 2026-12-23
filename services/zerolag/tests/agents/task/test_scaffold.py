@@ -119,3 +119,26 @@ async def test_renders_and_serves_health(running):
             r = await bare.get("/health")
         assert r.status_code == 200
         assert r.json() == {"status": "ok"}
+
+
+def test_a_task_section_of_the_wrong_kind_is_unreadable():
+    """Never a Python message (or an AttributeError the callers don't catch)."""
+    unreadable = "This agent's package can't be read."
+    base = yaml.safe_load(files()["agent.yaml"])
+    for task in (
+        "not a mapping",
+        ["a"],
+        {"concurrency": "abc"},
+        {"limits": [1]},
+        {"limits": {"time_minutes": "abc"}},
+        {"item_concurrency": [2]},
+        {"concurrency": True},
+    ):
+        spec = {**base, "task": task}
+        with pytest.raises(ValueError) as e:
+            cfg.from_files({**files(), "agent.yaml": yaml.safe_dump(spec)})
+        assert str(e.value) == unreadable, task
+    spec = {**base, "output": "text"}
+    with pytest.raises(ValueError) as e:
+        cfg.from_files({**files(), "agent.yaml": yaml.safe_dump(spec)})
+    assert str(e.value) == unreadable
