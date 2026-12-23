@@ -8,15 +8,20 @@ from typing import Any, Literal
 
 import yaml
 
+from zerolag.agents.task.settings import TaskSpec, task_spec
 from zerolag.runtime import images
 
-NATIVE_TEMPLATES = ("chat", "io")
+# The kinds of agent whose packages run inside Zerolag (`from_files` reads them).
+NATIVE_TEMPLATES = ("chat", "io", "task")
+# The kinds whose deploys, Try sessions and build checks take the native path today: task
+# agents join as plan 2's Tasks 9-11 switch each of them over.
+ROUTED_NATIVE = ("chat", "io")
 CACHE_SIZE = 256
 
 
 @dataclass(frozen=True)
 class AgentConfig:
-    template: Literal["chat", "io"]
+    template: Literal["chat", "io", "task"]
     name: str
     model: str
     prompt: str
@@ -33,12 +38,13 @@ class AgentConfig:
     skill_index: tuple[dict, ...] = field(
         default=()
     )  # agent.yaml `skills`: name, description, version
-    # A task agent's task section (`agents.task.settings.TaskSpec`); None for chat and io.
-    task: Any = None
+    # A task agent's task section, from agent.yaml; None for chat and io.
+    task: TaskSpec | None = None
 
 
 def is_native_template(template: str) -> bool:
-    return template in NATIVE_TEMPLATES
+    """Whether builds of this kind are deployed, tried and checked inside Zerolag."""
+    return template in ROUTED_NATIVE
 
 
 def from_files(files: Mapping[str, str]) -> AgentConfig:
@@ -50,8 +56,10 @@ def from_files(files: Mapping[str, str]) -> AgentConfig:
     if not isinstance(spec, dict):
         raise ValueError("This agent's package can't be read.")  # noqa: TRY004
     template = str(spec.get("template") or "").split("@")[0]
-    if not is_native_template(template):
+    if template not in NATIVE_TEMPLATES:
         raise ValueError("This kind of agent doesn't run inside Zerolag.")
+    # A task section out of bounds says what is wrong, as the template's settings did.
+    task = task_spec(spec) if template == "task" else None
     try:
         memory = json.loads(files["memory.json"]) if "memory.json" in files else None
     except ValueError:
@@ -79,6 +87,7 @@ def from_files(files: Mapping[str, str]) -> AgentConfig:
             out_of_scope=tuple(spec.get("out_of_scope") or ()),
             tone=str(spec.get("tone") or ""),
             skill_index=tuple(spec.get("skills") or ()),
+            task=task,
         )
     except (KeyError, TypeError, ValueError):
         raise ValueError("This agent's package can't be read.") from None

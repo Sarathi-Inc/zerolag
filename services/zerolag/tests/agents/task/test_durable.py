@@ -246,6 +246,23 @@ async def test_cancel_is_idempotent(running):
     await durable.cancel(app, (await new_task(store, None)).id)  # never started
 
 
+async def test_cancel_after_a_restart_cancels_the_items(running):
+    """After a restart the items resumed are children of the first workflow, not of the fork
+    the task now names: cancel finds them by their ids and cancels them too. (Here an item
+    waits that the task's current workflow isn't the parent of.)"""
+    from dbos import SetWorkflowID
+
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"delay": 30}, items=[0])
+    await store.set_workflow(task.id, f"{task.id}@r1", jobs.APP_VERSION)
+    with SetWorkflowID(f"{task.id}:item0"):
+        await DBOS.start_workflow_async(jobs.live("agents.task.probe_batch_item"), task.id, 0)
+    await wait_for(lambda: _is(f"{task.id}:item0", "PENDING"))
+    await durable.cancel(app, task.id)
+    assert await _status(f"{task.id}:item0") == "CANCELLED"
+
+
 async def _is(wid, status):
     return await _status(wid) == status
 

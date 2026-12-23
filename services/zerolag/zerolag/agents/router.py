@@ -284,6 +284,7 @@ async def _make(app: FastAPI, r: Resolved) -> _Entry:
         build_id=r.build_id,
         public_url=r.public_url,
         run_slot=_run_slot(app, r.payer_id),
+        host=app,
     )
     return await _open_app(agent)
 

@@ -2,7 +2,7 @@
 plan snapshot each task keeps (`Settings.plan_snapshot`).
 
 A task agent's `AgentConfig.task` holds its `TaskSpec` (filled from agent.yaml by
-`config.from_files` once task builds run inside Zerolag); the steps of a running task read
+`config.from_files`); the steps of a running task read
 everything else from the task's own snapshot, so a redeploy never changes it halfway.
 """
 

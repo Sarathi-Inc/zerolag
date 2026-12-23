@@ -372,6 +372,26 @@ async def delivery_ctx(app: Any, task_id: str) -> TaskCtx:
     return ctx
 
 
+async def has_webhook_secret(app: Any, scope: AgentScope) -> bool:
+    """Whether the agent at `scope` has a webhook secret to sign with (a task with a webhook
+    URL needs one): a deployed agent's sealed on its runtime record, a check scope's as it
+    registered. A Try session has none, as a preview container had none."""
+    from zerolag.runtime.models import AgentRuntime
+
+    if scope.env == "deployed":
+        async with app.state.sessionmaker() as db:
+            sealed = await db.scalar(
+                select(AgentRuntime.webhook_secret_sealed).where(
+                    AgentRuntime.project_id == scope.project_id
+                )
+            )
+        return bool(sealed)
+    if scope.env == "check":
+        secrets = app.state.__dict__.get("native_task_checks", {}).get(scope.name())
+        return secrets is not None and bool(secrets.webhook_secret)
+    return False
+
+
 def item_window(task: Task) -> int:
     """How many of a batch task's items run at once: its agent's `item_concurrency` (1-8),
     as taken when the task was made."""
@@ -529,9 +549,12 @@ async def cancel(app: Any, task_id: str) -> None:
     if found is None or not found[0].workflow_id:
         return
     wid = found[0].workflow_id
-    if await DBOS.get_workflow_status_async(wid) is None:
-        return
-    await DBOS.cancel_workflow_async(wid, cancel_children=True)
+    if await DBOS.get_workflow_status_async(wid) is not None:
+        await DBOS.cancel_workflow_async(wid, cancel_children=True)
+    # After a restart the items stay children of the first workflow, not of the fork:
+    # found by their ids instead.
+    for child in await _unfinished_items(task_id, WAITING):
+        await DBOS.cancel_workflow_async(child)
 
 
 # --- restart from checkpoint ----------------------------------------------------------------

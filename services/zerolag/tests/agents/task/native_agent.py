@@ -95,7 +95,7 @@ def agent_config(
     skills: dict[str, str] | None = None,
     skill_index: tuple[dict, ...] = (),
 ) -> AgentConfig:
-    """A task agent's config, as Task 7's `config.from_files` will read it from agent.yaml."""
+    """A task agent's config, as `config.from_files` reads it from agent.yaml."""
     out = output or {}
     spec = task_settings.task_spec(
         {"model": "anthropic/claude-haiku-5-5", "task": task or {}, "output": out}
@@ -128,12 +128,16 @@ async def make_native_task_agent(
     task: dict[str, Any] | None = None,
     output: dict[str, Any] | None = None,
     webhook_secret: str | None = None,
+    config: AgentConfig | None = None,
 ) -> AsyncIterator[NativeTaskAgent]:
+    """`config` replaces the one made from `tools`, `task` and `output` (a rendered
+    package read with `config.from_files`, say)."""
     fake = FakeModel(replies=list(replies))
     gw = gateway or FakeGateway()
     project_id, owner_id = await make_project(app)
     build_id = f"bld_{uuid.uuid4().hex[:12]}"
-    config = agent_config(TOOLS if tools is None else tools, task=task, output=output)
+    if config is None:
+        config = agent_config(TOOLS if tools is None else tools, task=task, output=output)
     app.state.__dict__.setdefault("agent_configs", {})[build_id] = config
     model_http = httpx2.AsyncClient(
         transport=httpx2.MockTransport(fake.handler), base_url=MODEL_URL

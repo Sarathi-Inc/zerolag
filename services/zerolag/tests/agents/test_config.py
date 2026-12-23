@@ -55,9 +55,9 @@ def test_from_rendered_io_json():
     assert c.memory is None
 
 
-def test_task_package_refused():
+def test_unknown_template_refused():
     files = _files()
-    files["agent.yaml"] = files["agent.yaml"].replace("template: chat@", "template: task@")
+    files["agent.yaml"] = files["agent.yaml"].replace("template: chat@", "template: other@")
     with pytest.raises(ValueError):
         cfg.from_files(files)
     with pytest.raises(ValueError):

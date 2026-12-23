@@ -3,9 +3,9 @@ Webhooks signing and verifying, the destination checks, and delivery with retrie
 (`workflows.deliver_webhook`) of research tasks run in-process on Zerolag's DBOS
 (`make_native_task_agent`).
 
-The template's `test_secret_required_for_webhook_tasks` (the task API's 400) and
-`test_malformed_webhook_secret_fails_at_startup` (the container's settings) belong to the task
-API and the deploy (Tasks 7 and 9). Added: Review Focus 5 (a private address or a redirect is
+The template's `test_secret_required_for_webhook_tasks` (the task API's 400) is in
+test_api.py; `test_malformed_webhook_secret_fails_at_startup` (the container's settings)
+belongs to the deploy (Task 9). Added: Review Focus 5 (a private address or a redirect is
 refused exactly as the template does), an API restart during a delivery, a secret that is
 missing, malformed or unreadable, and ending idempotency (a stop between a task's terminal
 status and its `status:end` event).
