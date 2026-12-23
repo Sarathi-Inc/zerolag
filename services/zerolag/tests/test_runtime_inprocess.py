@@ -214,7 +214,7 @@ async def test_only_one_task_agent_runs_dbos_at_a_time(caplog):
     shows `exited`) instead of failing with "DBOS is already running in this process."."""
     import asyncio
 
-    from test_generate_task_runner import cases, task_package
+    from task_build_support import cases, task_package
 
     t = InProcessTarget()
     files, _ = task_package(cases())
@@ -243,7 +243,7 @@ async def test_the_loop_executor_is_restored_before_a_task_agent_stops():
     its shutdown: other work in the process must already be back on the old executor."""
     import asyncio
 
-    from test_generate_task_runner import cases, task_package
+    from task_build_support import cases, task_package
 
     t = InProcessTarget()
     files, _ = task_package(cases())

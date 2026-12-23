@@ -13,9 +13,9 @@ from zerolag.runtime import images
 
 # The kinds of agent whose packages run inside Zerolag (`from_files` reads them).
 NATIVE_TEMPLATES = ("chat", "io", "task")
-# The kinds whose build checks (and `versions.runs.runtime_of`) take the native path today:
-# task agents join when plan 2's Task 11 switches the checks over.
-ROUTED_NATIVE = ("chat", "io")
+# The kinds whose build checks (and `versions.runs.runtime_of`) take the native path: every
+# kind, since plan 2 (task agents too: `generate.runner.run_task_cases`).
+ROUTED_NATIVE = ("chat", "io", "task")
 # The kinds whose Try sessions run inside Zerolag: every kind, since plan 2 (task agents too).
 TRIED_NATIVE = ("chat", "io", "task")
 # The kinds deployed inside Zerolag: every kind, since plan 2 (task agents too).

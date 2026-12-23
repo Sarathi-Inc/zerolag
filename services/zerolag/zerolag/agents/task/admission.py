@@ -8,7 +8,10 @@ oldest first, when its agent (scope) runs fewer than its `concurrency`, its owne
 is never refused here). "Owner" is whoever pays (`_payer`): the project's owner for a deployed
 agent or a build check, the session's person for a Try session (Level 10: a co-editor's
 session spends on their own account). Candidates are chosen fairly in SQL (`_candidates`): an agent or
-owner at its limit contributes none, so one backlog never hides another owner's task.
+owner at its limit contributes none, so one backlog never hides another owner's task. A build
+check's tasks (`check` scopes) are the owner's metered test work, exempt from the owner's and
+Zerolag's task ceilings as check runs are from the run ceilings: they neither wait for nor take
+those slots (`_check_candidates`), but their agent's own `concurrency` still holds.
 `run_admission` admits every 2 s while DBOS runs; a request that
 creates a task admits at once. Batch items have their own ceiling (`durable.run_children`).
 """
@@ -61,11 +64,15 @@ def _scope_key(t: Any) -> tuple[Any, Any, Any]:
     return (t.project_id, t.env, t.session)
 
 
+_CHECK = "check"  # a build check's scopes: outside the owner's and Zerolag's ceilings
+
+
 async def _admit(app: Any) -> int:
     settings = app.state.settings
     per_owner_max = settings.agent_tasks_per_owner_max
     total_max = settings.agent_tasks_max
     active = (NativeTask.status.notin_(TERMINAL), NativeTask.workflow_id.is_not(None))
+    counted = (*active, NativeTask.env != _CHECK)
     scope_cols = (NativeTask.project_id, NativeTask.env, NativeTask.session)
     async with app.state.sessionmaker() as db:
         by_scope = {
@@ -86,17 +93,25 @@ async def _admit(app: Any) -> int:
                         .select_from(NativeTask)
                         .join(Project, Project.id == NativeTask.project_id)
                         .outerjoin(ModelToken, _TOKEN_OF_SESSION)
-                        .where(*active)
+                        .where(*counted)
                         .group_by(payer)
                     )
                 ).all()
             }
         )
-        total = sum(by_scope.values())
+        total = sum(n for (_p, env, _s), n in by_scope.items() if env != _CHECK)
         free = total_max - total
         queued = (await db.execute(_candidates(per_owner_max, free))).all() if free > 0 else []
+        checks = (await db.scalars(_check_candidates())).all()
     scopes = Counter(by_scope)
     started = 0
+    for task in checks:  # only their agent's concurrency holds them
+        key = _scope_key(task)
+        if scopes[key] >= durable.concurrency(task):
+            continue
+        if await _start(app, task):
+            started += 1
+            scopes[key] += 1
     for task, owner in queued:
         if total >= total_max:
             break
@@ -118,7 +133,11 @@ def _candidates(per_owner_max: int, free: int) -> Any:
     what is left. An owner or agent at its limit contributes nothing, so a long backlog never
     hides another owner's task."""
     scope_cols = (NativeTask.project_id, NativeTask.env, NativeTask.session)
-    running = (NativeTask.status.notin_(TERMINAL), NativeTask.workflow_id.is_not(None))
+    running = (
+        NativeTask.status.notin_(TERMINAL),
+        NativeTask.workflow_id.is_not(None),
+        NativeTask.env != _CHECK,
+    )
     by_scope = (
         select(*scope_cols, func.count().label("n"))
         .where(*running)
@@ -135,15 +154,7 @@ def _candidates(per_owner_max: int, free: int) -> Any:
         .group_by(payer)
         .subquery()
     )
-    wanted = func.least(
-        func.greatest(
-            func.coalesce(
-                NativeTask.plan_snapshot["concurrency"].as_integer(), durable.DEFAULT_CONCURRENCY
-            ),
-            1,
-        ),
-        10,
-    )
+    wanted = _wanted_concurrency()
     scope_n = func.coalesce(by_scope.c.n, 0)
     owner_n = func.coalesce(by_owner.c.n, 0)
     per_scope = (
@@ -166,6 +177,7 @@ def _candidates(per_owner_max: int, free: int) -> Any:
         .where(
             NativeTask.status.notin_(TERMINAL),
             NativeTask.workflow_id.is_(None),
+            NativeTask.env != _CHECK,
             owner_n < per_owner_max,
         )
         .subquery()
@@ -188,6 +200,61 @@ def _candidates(per_owner_max: int, free: int) -> Any:
         .where(per_owner.c.rn_owner <= per_owner_max - per_owner.c.owner_n)
         .order_by(NativeTask.seq)
         .limit(free)
+    )
+
+
+def _wanted_concurrency() -> Any:
+    """A task's agent `concurrency` (1-10) in SQL, as `durable.concurrency` reads it."""
+    return func.least(
+        func.greatest(
+            func.coalesce(
+                NativeTask.plan_snapshot["concurrency"].as_integer(), durable.DEFAULT_CONCURRENCY
+            ),
+            1,
+        ),
+        10,
+    )
+
+
+def _check_candidates() -> Any:
+    """The queued tasks of build checks that may start now: of each check scope only as many
+    of its oldest as it has free slots (its `concurrency` less what it runs). No owner or
+    global ceiling applies to them."""
+    scope_cols = (NativeTask.project_id, NativeTask.env, NativeTask.session)
+    by_scope = (
+        select(*scope_cols, func.count().label("n"))
+        .where(
+            NativeTask.status.notin_(TERMINAL),
+            NativeTask.workflow_id.is_not(None),
+            NativeTask.env == _CHECK,
+        )
+        .group_by(*scope_cols)
+        .subquery()
+    )
+    ranked = (
+        select(
+            NativeTask.seq,
+            func.row_number().over(partition_by=scope_cols, order_by=NativeTask.seq).label("rn"),
+            (_wanted_concurrency() - func.coalesce(by_scope.c.n, 0)).label("scope_free"),
+        )
+        .outerjoin(
+            by_scope,
+            (by_scope.c.project_id == NativeTask.project_id)
+            & (by_scope.c.env == NativeTask.env)
+            & (by_scope.c.session == NativeTask.session),
+        )
+        .where(
+            NativeTask.status.notin_(TERMINAL),
+            NativeTask.workflow_id.is_(None),
+            NativeTask.env == _CHECK,
+        )
+        .subquery()
+    )
+    return (
+        select(NativeTask)
+        .join(ranked, ranked.c.seq == NativeTask.seq)
+        .where(ranked.c.rn <= ranked.c.scope_free)
+        .order_by(NativeTask.seq)
     )
 
 

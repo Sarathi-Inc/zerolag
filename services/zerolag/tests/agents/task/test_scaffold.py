@@ -102,11 +102,12 @@ def test_task_limits_and_concurrency_are_checked():
             cfg.from_files(with_task(files(), **{key: value}))
 
 
-def test_task_runs_inside_zerolag_but_is_not_routed_there_yet():
-    """Task packages are read (`NATIVE_TEMPLATES`); deploys, Try and build checks still take
-    the container path until Tasks 9-11 switch them (`is_native_template`)."""
+def test_task_runs_inside_zerolag_everywhere():
+    """Task packages are read (`NATIVE_TEMPLATES`), and deployed, tried and checked inside
+    Zerolag since plan 2 (Tasks 9-11)."""
     assert cfg.NATIVE_TEMPLATES == ("chat", "io", "task")
-    assert not cfg.is_native_template("task")
+    assert cfg.is_native_template("task")
+    assert cfg.tried_natively("task") and cfg.deploys_natively("task")
 
 
 async def test_renders_and_serves_health(running):

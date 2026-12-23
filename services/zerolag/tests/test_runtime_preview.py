@@ -707,7 +707,7 @@ class StubTaskAgent:
 async def _ready_task_project(
     app, owner_id: str, task: dict[str, Any] | None = None
 ) -> tuple[str, str]:
-    from test_generate_task_runner import TASK, cases, task_package
+    from task_build_support import TASK, cases, task_package
 
     files, _ = task_package(cases())
     data = PrdView.model_validate(
@@ -810,7 +810,7 @@ async def test_a_missing_time_limit_follows_a_plan_under_fifteen_minutes(
 ):
     """The plan allows 10 minutes: a task that names no time gets 10, not the 15-minute
     cap the agent would refuse as raising its limit."""
-    from test_generate_task_runner import TASK
+    from task_build_support import TASK
 
     c, owner = await _login(app)
     task = {**TASK, "limits": {**TASK["limits"], "timeMinutes": 10}}
@@ -1111,7 +1111,7 @@ async def test_a_task_survives_a_simulated_restart(
 ):
     """The real task agent, in-process: a task made before /preview/restart is still there
     after it, because the agent's data lives on the preview's volume."""
-    from test_generate_task_runner import Script
+    from task_build_support import Script
 
     from zerolag.runtime.inprocess import InProcessTarget
 

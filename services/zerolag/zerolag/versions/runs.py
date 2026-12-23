@@ -50,9 +50,8 @@ RUN_MAX = timedelta(hours=6)
 
 
 async def runtime_of(db: Any, build_id: str | None) -> str | None:
-    """The runtime a version's saved cases run on: a chat or io build runs inside Zerolag
-    (`RUNTIME_VERSION`); a task build (a subprocess or container still) and an AI employee's
-    version (no build) record none."""
+    """The runtime a version's saved cases run on: a build of every kind runs inside Zerolag
+    (`RUNTIME_VERSION`); an AI employee's version (no build) records none."""
     if build_id is None:
         return None
     build = await db.get(Build, build_id)

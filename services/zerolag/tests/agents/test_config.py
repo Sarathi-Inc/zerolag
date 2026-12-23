@@ -62,7 +62,7 @@ def test_unknown_template_refused():
         cfg.from_files(files)
     with pytest.raises(ValueError):
         cfg.from_files({"prompt.md": "x"})
-    assert cfg.is_native_template("io") and not cfg.is_native_template("task")
+    assert cfg.is_native_template("io") and cfg.is_native_template("task")
 
 
 async def test_for_build_is_cached(app, monkeypatch):

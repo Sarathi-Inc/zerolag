@@ -264,10 +264,13 @@ class TaskCtx:
 
 @dataclass(frozen=True)
 class CheckSecrets:
-    """A build check's task scope: what `task_ctx` reads for it (no row holds them)."""
+    """A build check's task scope: what `task_ctx` reads for it (no row holds them). `config`:
+    the checked package's, for its tasks stored without a build (a build's files are stored
+    only once its checks end, and each round checks other files)."""
 
     model_token: str | None = field(default=None, repr=False)
     webhook_secret: str | None = field(default=None, repr=False)
+    config: Any = None
 
 
 def register_check(app: Any, scope: AgentScope, secrets: CheckSecrets) -> None:
@@ -338,6 +341,8 @@ async def task_ctx(app: Any, task_id: str) -> TaskCtx:
         if secrets is not None:
             ctx.model_token = secrets.model_token
             ctx.webhook_secret = secrets.webhook_secret
+            if ctx.config is None:
+                ctx.config = secrets.config
     return ctx
 
 

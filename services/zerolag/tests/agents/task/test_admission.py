@@ -316,3 +316,25 @@ async def test_a_queued_task_of_an_agent_redeployed_as_the_other_shape_is_interr
         assert await store.event_seq(task.id, "status:end")
     else:
         assert started == 1 and after.workflow_id == task.id
+
+
+async def test_check_tasks_skip_the_owner_and_global_ceilings_but_keep_concurrency(running):
+    """A build check's tasks are the owner's metered work, like check runs (exempt from the
+    run ceilings): they never wait for, or take, an owner's or Zerolag's task slots, but
+    their agent's own `concurrency` still holds."""
+    app = running
+    _limits(app, agent_tasks_per_owner_max=1, agent_tasks_max=1)
+    project, owner = await make_project(app)
+    deployed = await new_task(store_for(app, project), LONG)
+    assert await admission.admit(app) == 1  # the owner's and Zerolag's one slot, taken
+    check = store_for(app, project, "check", "chk1")
+    first = await new_task(check, LONG, concurrency=1)
+    second = await new_task(check, LONG, concurrency=1)
+    other, _ = await make_project(app, owner)
+    waiting = await new_task(store_for(app, other), LONG)
+    assert await admission.admit(app) == 1  # the check's one, past both ceilings
+    started = set(await _started(app))
+    assert started == {deployed.id, first.id}
+    assert second.id not in started  # its agent's concurrency of 1
+    assert waiting.id not in started  # the check took no deployed slot, nor freed one
+    assert await admission.admit(app) == 0
