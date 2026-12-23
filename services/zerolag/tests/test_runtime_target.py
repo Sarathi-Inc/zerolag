@@ -359,6 +359,18 @@ async def test_local_refuses_another_agents_volume() -> None:
     assert client.containers.run_kwargs == {}
 
 
+async def test_local_reuses_the_volume_of_an_agent_handed_over() -> None:
+    """The agent is its project: a volume made under its previous owner (an organisation
+    admin handed the agent to a colleague) keeps serving it, run history included."""
+    client = StubClient()
+    before = {**VOLUME_LABELS, "zerolag.owner": "usr_previous"}
+    client.volumes.items["zl-data-a"] = StubVolume("zl-data-a", before)
+    await local(client).run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)
+    assert client.containers.run_kwargs["volumes"] == {
+        "zl-data-a": {"bind": "/agent/data", "mode": "rw"}
+    }
+
+
 @pytest.mark.parametrize(
     ("role", "volumes"),
     [

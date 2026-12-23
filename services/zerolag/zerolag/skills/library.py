@@ -126,20 +126,35 @@ async def find(
         skill = (
             await db.execute(select(Skill).where(Skill.owner_id == skill_owner, Skill.name == name))
         ).scalar_one_or_none()
+        if skill is None:  # handed over since the pin was made: it follows the skill
+            skill = await _handed_over(db, skill_owner, name)
         person = await db.get(User, person_id)
-        if skill is None or person is None:
+        if skill is None or person is None or skill.owner_id is None:
             return None
-        level = await share_level(db, person, "skill", skill_owner, skill.id)
+        if skill.owner_id == person_id:  # handed over to the person themselves
+            return Entry(skill, "owner")
+        level = await share_level(db, person, "skill", skill.owner_id, skill.id)
         if level not in ("use", "edit"):
             return None
         return Entry(
-            skill, level, await db.scalar(select(User.email).where(User.id == skill_owner))
+            skill, level, await db.scalar(select(User.email).where(User.id == skill.owner_id))
         )
     skill = await get(db, person_id, name)
     if skill is not None:
         return Entry(skill, "owner" if skill.owner_id else "zerolag")
     shared = await _shared(db, person_id, name)
     return shared[0] if shared else None
+
+
+async def _handed_over(db: AsyncSession, previous_owner: str, name: str) -> Skill | None:
+    """The skill `previous_owner` had under `name` and an organisation admin handed to a
+    colleague (`orgs.handover`), the latest one when that happened more than once."""
+    return await db.scalar(
+        select(Skill)
+        .where(Skill.previous_owner_id == previous_owner, Skill.previous_name == name)
+        .order_by(Skill.updated_at.desc(), Skill.id)
+        .limit(1)
+    )
 
 
 async def shared_named(db: AsyncSession, person_id: str, name: str) -> list[Entry]:

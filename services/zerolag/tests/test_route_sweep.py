@@ -621,6 +621,25 @@ async def _org_member(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _org_share(client: httpx.AsyncClient):
+    """A's own share, which B (another organisation's admin, or A's colleague) can't change."""
+    rid, verify_member = await _org_member(client)
+
+    async def share(c: httpx.AsyncClient) -> tuple[str, bool]:
+        me = next(
+            m for m in (await c.get("/api/organisation")).json()["members"] if m["user_id"] == rid
+        )
+        return me["share_usd"], me["share_is_default"]
+
+    before = await share(client)
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await verify_member(client_a)
+        assert await share(client_a) == before
+
+    return rid, verify
+
+
 async def _org_department(client: httpx.AsyncClient):
     deps = (await client.get("/api/organisation")).json()["departments"]
     name = f"Sales {len(deps)}"  # each setup call needs a new name
@@ -806,6 +825,10 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"start_url": "https://example.com/login"}}
     if path.endswith("/outside/keys") and method == "POST":
         return {"json": {"name": "B's key"}}
+    if path.startswith("/api/organisation/members/") and path.endswith("/share"):
+        return {"json": {"daily_cap_usd": "1.00"}}
+    if path.startswith("/api/organisation/members/") and path.endswith("/handover"):
+        return {"json": {"to_user_id": "usr_x", "project_ids": ["prj_x"], "skill_ids": []}}
     if path.startswith("/api/organisation/members/") and method == "PATCH":
         return {"json": {"role": "member"}}
     if path.startswith("/api/organisation/departments/") and path.endswith("/members"):
@@ -827,6 +850,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/organisation/invites/{invite_id}/decline"): _create_org_invite,
     ("PATCH", "/api/organisation/members/{user_id}"): _org_member,
     ("DELETE", "/api/organisation/members/{user_id}"): _org_member,
+    ("PUT", "/api/organisation/members/{user_id}/share"): _org_share,
+    ("GET", "/api/organisation/members/{user_id}/handover"): _org_member,
+    ("POST", "/api/organisation/members/{user_id}/handover"): _org_member,
     ("PATCH", "/api/organisation/departments/{department_id}"): _org_department,
     ("DELETE", "/api/organisation/departments/{department_id}"): _org_department,
     ("PUT", "/api/organisation/departments/{department_id}/members"): _org_department,
@@ -1056,6 +1082,18 @@ SAME_ORG_ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ("DELETE", "/api/organisation/members/{user_id}"): (
         ADMIN_ONLY,
         "removing a colleague is admin-only",
+    ),
+    ("PUT", "/api/organisation/members/{user_id}/share"): (
+        ADMIN_ONLY,
+        "setting a colleague's share is admin-only",
+    ),
+    ("GET", "/api/organisation/members/{user_id}/handover"): (
+        ADMIN_ONLY,
+        "seeing what a colleague could hand over is admin-only",
+    ),
+    ("POST", "/api/organisation/members/{user_id}/handover"): (
+        ADMIN_ONLY,
+        "handing over a colleague's things is admin-only",
     ),
     ("PATCH", "/api/organisation/departments/{department_id}"): (
         ADMIN_ONLY,

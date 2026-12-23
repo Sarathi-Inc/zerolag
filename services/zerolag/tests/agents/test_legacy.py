@@ -655,9 +655,11 @@ async def test_fake_target_reads_only_deployed_volumes(fake_target: FakeTarget):
         await read("zl-data-x", "/agent/data/none", "zerolag-agent/x:b", **OURS)
     with pytest.raises(ValueError):
         await read("zl-pdata-x", DB_PATH, "zerolag-agent/x:b", **OURS)
-    for other in ({"owner_id": "v", "project_id": "p"}, {"owner_id": "u", "project_id": "q"}):
-        with pytest.raises(VolumeNotTheAgents):
-            await read("zl-data-x", DB_PATH, "zerolag-agent/x:b", **other)
+    with pytest.raises(VolumeNotTheAgents):  # another project
+        await read("zl-data-x", DB_PATH, "zerolag-agent/x:b", owner_id="u", project_id="q")
+    # The agent is its project: a handed-over agent's volume keeps its giver's owner label.
+    handed = await read("zl-data-x", DB_PATH, "zerolag-agent/x:b", owner_id="v", project_id="p")
+    assert handed == b"data"
 
 
 async def test_local_docker_reads_a_volume_through_a_container_it_never_starts():
@@ -717,11 +719,15 @@ async def test_local_docker_reads_a_volume_through_a_container_it_never_starts()
     assert started == [] and client.containers.items == []  # never started, removed
     assert await read("zl-data-b", DB_PATH, "zerolag-agent/a:b", **OURS) is None
     assert await read("zl-data-c", DB_PATH, "zerolag-agent/a:b", **OURS) is None
-    with pytest.raises(VolumeNotTheAgents):  # another owner's agent
-        await read("zl-data-a", DB_PATH, "zerolag-agent/a:b", owner_id="v", project_id="p")
     with pytest.raises(VolumeNotTheAgents):  # another project
         await read("zl-data-a", DB_PATH, "zerolag-agent/a:b", owner_id="u", project_id="q")
-    assert len(made) == 1  # none of those made a container
+    assert len(made) == 1  # that made no container
+    # A handed-over agent's volume keeps its giver's owner label: still the agent's.
+    assert (
+        await read("zl-data-a", DB_PATH, "zerolag-agent/a:b", owner_id="v", project_id="p")
+        == b"history"
+    )
+    assert len(made) == 2 and client.containers.items == []
     with pytest.raises(ImageMissing):
         await read("zl-data-a", DB_PATH, "zerolag-agent/a:gone", **OURS)
     with pytest.raises(VolumeFileMissing):
@@ -764,14 +770,14 @@ async def test_the_configured_api_image_reads_the_volume(app, upstream_mock, fak
 
 
 async def test_another_agents_volume_is_never_read(app, upstream_mock, fake_target):
-    """A volume under the agent's name whose labels name another owner or project: the deploy
-    is refused with the move sentence and nothing is copied."""
+    """A volume under the agent's name whose labels name another project: the deploy is
+    refused with the move sentence and nothing is copied."""
     Upstream(upstream_mock)
     a = await legacy_agent(app, fake_target, runs_db())
     c, pid = a["c"], a["pid"]
     assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
     fake_target.images[image_of(a)] = {}
-    fake_target.volumes[VOLUME] = {**fake_target.volumes[VOLUME], "zerolag.owner": "someone"}
+    fake_target.volumes[VOLUME] = {**fake_target.volumes[VOLUME], "zerolag.project": "prj_other"}
     r = await c.post(f"/api/projects/{pid}/deploy", json={})
     assert r.status_code == 503 and r.json() == {"detail": MOVE_FAILED}, r.text
     assert await counts(app, pid) == {"runs": 0, "conversations": 0, "memories": 0, "feedback": 0}
@@ -824,3 +830,44 @@ async def test_local_docker_own_image_ignores_a_container_named_like_the_hostnam
     assert await local(client).own_image() is None
     monkeypatch.setattr(socket, "gethostname", lambda: "f00df00d")
     assert await local(client).own_image() == "sha256:theirs"  # a real id prefix
+
+
+@pytest.mark.usefixtures("kdb")
+async def test_a_handed_over_agents_history_moves_on_redeploy(app, upstream_mock, fake_target):
+    """A container agent handed over to a colleague (`orgs.handover`): its volume keeps the
+    giver's owner label (Docker can't relabel one), and the receiver's redeploy still moves
+    its history from it."""
+    from zerolag.accounts.models import User
+    from zerolag.orgs import service as orgs
+    from zerolag.orgs import shares
+
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    c, giver, pid = a["c"], a["owner"], a["pid"]
+    assert (await c.post(f"/api/projects/{pid}/undeploy", json={})).status_code == 200
+    assert NAME not in fake_target.containers and VOLUME in fake_target.volumes
+    fake_target.images[image_of(a)] = {}
+    receiver_c, receiver = await login(app)
+    async with app.state.sessionmaker() as db:
+        admin, user = await db.get(User, giver), await db.get(User, receiver)
+        invite = await orgs.invite(db, admin, user.email, "member")
+        await orgs.accept(db, user, invite.id)
+        org_id = (await orgs.membership(db, giver)).org_id
+        await shares.share(db, admin, "agent", pid, "organisation", org_id)
+        await db.commit()
+    r = await c.post(
+        f"/api/organisation/members/{giver}/handover",
+        json={"to_user_id": receiver, "project_ids": [pid], "skill_ids": []},
+    )
+    assert r.status_code == 200, r.text
+    assert fake_target.volumes[VOLUME]["zerolag.owner"] == giver  # the giver's label stays
+
+    r = await receiver_c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200, r.text
+    await deploy.settle(app, pid)
+    rt = await runtime(app, pid)
+    assert rt.owner_id == receiver and rt.deployed_status == "running"
+    assert rt.legacy_copied_at is not None
+    assert await counts(app, pid) == {"runs": 3, "conversations": 1, "memories": 3, "feedback": 1}
+    await c.aclose()
+    await receiver_c.aclose()

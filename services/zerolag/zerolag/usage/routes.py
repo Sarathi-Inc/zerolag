@@ -47,6 +47,8 @@ async def usage_today(
     refusal = await limit_refusal(db, user, settings, now)
     agent_spent = await agent_spent_today(db, user.id, now, tz=tz)
     remaining = max(cap - spent, Decimal(0))
+    if refusal is not None and refusal.code in ("org_daily_limit", "org_monthly_limit"):
+        remaining = Decimal(0)  # the organisation's total stops spending before the share does
     resets = day_bounds(now, tz)[1]
     return {
         "spent_usd": f"{spent:.6f}",

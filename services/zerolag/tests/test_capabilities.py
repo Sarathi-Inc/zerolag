@@ -1,7 +1,6 @@
 from zerolag.builder.capabilities import Capabilities, capabilities, capability_text
 
 NOT_YET = [
-    ("Organisations, departments and sharing", "Level 10"),
     ("Teams with agents outside Zerolag", "a later release"),
     ("Finding new skills on its own", "a later release"),
     ("Voice agents", "a later release"),

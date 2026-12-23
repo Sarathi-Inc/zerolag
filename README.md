@@ -164,12 +164,11 @@ Ask for more and the builder says "I can't build that yet". Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Organisations, departments and sharing | Level 10 |
 | Teams with agents outside Zerolag | a later release |
 | Finding new skills on its own | a later release |
 | Voice agents | a later release |
 
-Levels 1–9 are built; the order and status of every level is in
+Levels 1–10 are built; the order and status of every level is in
 [docs/agent-builder-capability-levels.md](docs/agent-builder-capability-levels.md).
 
 ## More

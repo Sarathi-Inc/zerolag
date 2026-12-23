@@ -50,6 +50,10 @@ class Skill(Base):
     description: Mapped[str] = mapped_column(String)
     source: Mapped[str] = mapped_column(String)
     source_url: Mapped[str | None] = mapped_column(String, default=None)
+    # Handed over by an organisation admin (`orgs.handover`): who had it, and its name then.
+    # A colleague's pin of it by that owner and name still finds it (`library.find`).
+    previous_owner_id: Mapped[str | None] = mapped_column(String, index=True, default=None)
+    previous_name: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now

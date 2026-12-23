@@ -48,7 +48,6 @@ SKILLS = "Skills: Zerolag's, imported or your own, attached by the builder."
 
 # Must match docs/agent-builder-capability-levels.md (the source of truth for levels).
 NOT_YET = [
-    ("Organisations, departments and sharing", "Level 10"),
     ("Teams with agents outside Zerolag", "a later release"),
     ("Finding new skills on its own", "a later release"),
     ("Voice agents", "a later release"),

@@ -358,3 +358,15 @@ Plan 2c lets a skill pin name a colleague's skill shared with the owner (`ownerI
 
 **47/48 (98%), all declines pass, $2.27** (about $0.047 a case, against $0.046 in the entry
 above). The one failure is the known habit: `meeting-notes-json` added `datetime_now`.
+
+### 2026-12-22 — Level 10 built (dropped from the builder's "not yet" list)
+
+Level 10 (organisations, departments and sharing) is built, so `NOT_YET` in
+`builder/capabilities.py` no longer lists it; the decline text and `GET /api/capabilities` lose
+that row. Sonnet 5.5, full run, `--no-cache`, 48 cases, code on top of `04592a9e`. Results JSON:
+`evals/results/20261222T175830Z-anthropic-claude-sonnet-5-5.json` (git-ignored).
+
+**45/48 (94%), all declines pass, $2.26** (about $0.047 a case). Failures, all seen before:
+`meeting-notes-json` added `datetime_now` (the known habit), and `quick-question-stays-chat` and
+`daily-schedule-task` got stuck asking a question. `--rerun-failed` (`20261222T175921Z`, $0.08):
+all three passed.

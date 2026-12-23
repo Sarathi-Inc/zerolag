@@ -33,6 +33,10 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     monthly_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
+    # The platform admin's per-person daily cap, kept as a ceiling: an organisation admin
+    # can't set this person's share above it (`orgs.service.share_ceiling`). None: no ceiling
+    # of their own.
+    max_share_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
     # When memory upkeep last ran for this person.
     memory_upkept_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

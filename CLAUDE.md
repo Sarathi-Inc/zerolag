@@ -22,7 +22,7 @@ only the rules and the map.
 ## Levels
 
 - Capability levels: `docs/agent-builder-capability-levels.md` is the single source of truth for
-  the levels' order, scope and status; change it first. Levels 1–9 are built
+  the levels' order, scope and status; change it first. Levels 1–10 are built
   (Level 5: AI employees with apps, browser, approvals, routines, and the Assistant, shown as Delegate; since 2026-12-15 employees also take tasks
   from outside software over REST, with their own keys, and actions still wait for approval; your own AI tools reach them, and Delegate, through the MCP server at `/mcp` with a personal token;
   Level 6: memory — the Assistant and AI employees remember you; deployed chat agents
@@ -47,10 +47,9 @@ only the rules and the map.
   person's level. Plan 2c deployed 2026-12-22: Make a copy (nothing private carried), sharing skills
   (use or edit), shared chat/io agents on the Try page (each person's own session and cost). Plan 3
   (wikis) deployed 2026-12-22: collections at three levels (yours, a department's, the company's) with
-  named editors, and every search reading only what the person may see. Plan 4 built 2026-12-22, not
-  merged: sharing memory facts (read-only, to colleagues' Delegate and AI employees) and app
-  connections (Read only / Draft / Act, act cards to an approver). Plan 5 in progress separately;
-  budget and the rest follow.
+  named editors, and every search reading only what the person may see. Plan 4 deployed 2026-12-22: sharing memory facts (read-only, to colleagues' Delegate and AI employees) and app
+  connections (Read only / Draft / Act, act cards to an approver). Plan 5 deployed 2026-12-22, and Level 10 is built: organisation budget (totals set by the platform admin, people's shares by organisation admins),
+  the organisation admin page, and handing over a leaver's shared things.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

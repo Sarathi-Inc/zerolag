@@ -20,7 +20,18 @@ step() {
 # from other work trees or sessions can go at once, and another branch's schema never lingers.
 TREE_ID="$(pwd -P | shasum | cut -c1-10)"
 TEST_DB_URL="postgresql+asyncpg://zerolag:zerolag@localhost:5433/zerolag_test_${TREE_ID}"
+# Test databases of work trees that no longer exist are dropped first (each tree's id is the
+# shasum of its path, as above); a run's own side databases are dropped by tests/conftest.py.
+prune_test_dbs() {
+  local ids
+  ids="$(git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r p; do
+    (cd "$p" 2>/dev/null && pwd -P | shasum | cut -c1-10)
+  done)"
+  # shellcheck disable=SC2086
+  (cd services/zerolag && uv run python ../../scripts/prune_test_dbs.py $ids) || true
+}
 service_tests() {
+  prune_test_dbs
   (cd services/zerolag &&
     ZEROLAG_TEST_DATABASE_URL="$TEST_DB_URL" uv run pytest -q -n 8 --dist loadfile --timeout 120)
 }

@@ -5,15 +5,15 @@ task agent's webhooks. Partial index on the preview and check tasks (the startup
 
 The downgrade drops the tables and the column.
 
-Revision ID: 0083
-Revises: 0082
+Revision ID: 0086
+Revises: 0085
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0083"
-down_revision = "0082"
+revision = "0086"
+down_revision = "0085"
 branch_labels = None
 depends_on = None
 

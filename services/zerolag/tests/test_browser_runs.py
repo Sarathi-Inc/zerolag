@@ -1141,7 +1141,8 @@ MAIN_PROMPT_SHA = "ee66a6493f743477e034ae77799e49388eb387957818ce28dc19d706a33fa
 # Level 10 plan 2c Task 2 (2026-12-22): a plan's skill gained an optional `ownerId` (a skill a
 # colleague shares), and the SkillRef description says so. The prompt is unchanged.
 # Level 10 plan 3 Task 5 (2026-12-22): list_knowledge's description names levels.
-MAIN_TOOLS_SHA = "8a0c76ffb839c3d43f26b480e3bbeb00a9488063b2a00af5534cbaf3e6d9ed42"
+# Level 10 built (2026-12-23, 8f54f910): the decline enum lost its Level 10 entry.
+MAIN_TOOLS_SHA = "e3dd23a2a55aaea15c57237a128046cb670a9266c10f638a8c3d810c7291db1e"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):
