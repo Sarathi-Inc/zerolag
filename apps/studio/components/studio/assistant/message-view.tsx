@@ -13,6 +13,7 @@ import {
   currentStep,
   employeeButton,
   finalAnswerJob,
+  planFinished,
   planSteps,
   projectHref,
   str,
@@ -28,10 +29,12 @@ import { RunDetail } from "@/components/studio/browser/run-detail";
 import { RateRun } from "@/components/studio/rate-run";
 import { cn } from "@/lib/utils";
 
-export function PlanCard({ steps, current }: { steps: string[]; current: number }) {
+/** `finished`: the plan's job gave its answer, so every step shows done and none as current. */
+export function PlanCard({ steps, current: marked, finished = false }: { steps: string[]; current: number; finished?: boolean }) {
+  const current = finished ? steps.length + 1 : marked;
   return (
-    <div className="rounded-card border border-border bg-surface p-4">
-      <p className="text-[13px] font-medium text-muted">Plan</p>
+    <div className="rounded-card border border-border bg-surface p-4" data-finished={finished ? "true" : undefined}>
+      <p className="text-[13px] font-medium text-muted">{finished ? "Plan · Done" : "Plan"}</p>
       <ol className="mt-2 flex flex-col gap-1.5">
         {steps.map((s, i) => (
           <li
@@ -159,7 +162,7 @@ export function HeldForOwner({ text }: { text: string }) {
 export function MessageView({ msg, all, rate, ownerApproves = false }: { msg: Msg; all: Msg[]; rate?: RateTarget; ownerApproves?: boolean }) {
   switch (msg.kind) {
     case "plan":
-      return <PlanCard steps={planSteps(msg)} current={currentStep(all, msg)} />;
+      return <PlanCard steps={planSteps(msg)} current={currentStep(all, msg)} finished={planFinished(all, msg)} />;
     case "progress":
       return <p className="px-1 text-[13px] text-muted">{str(msg.body.text)}</p>;
     case "approval":
