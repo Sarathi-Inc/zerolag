@@ -148,9 +148,8 @@ def test_capabilities_build_employees_and_later_levels_still_decline(app):
     assert c.employees == EMPLOYEES
     assert all(n.level != "Level 5" for n in c.not_yet)
     assert all("App integrations" not in n.feature for n in c.not_yet)
-    # Teams were built in Level 9 plan 2: only Level 10 and later releases are left.
+    # Teams were built in Level 9 plan 2 and Level 10 on 2026-12-23: only later releases are left.
     assert [n.level for n in c.not_yet] == [
-        "Level 10",
         "a later release",
         "a later release",
         "a later release",
