@@ -430,16 +430,16 @@ async def _not_restarting(task_id):
 async def test_a_restart_whose_fork_fails_is_tried_again(running, monkeypatch):
     app = running
     monkeypatch.setattr(durable, "RESTART_RETRY_S", (0.01, 0.01, 0.01))
-    real = durable._fork
+    real = durable._first_unfinished_step
     calls = []
 
     async def flaky(*args):
         calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("the system database blinked")
-        await real(*args)
+        return await real(*args)
 
-    monkeypatch.setattr(durable, "_fork", flaky)
+    monkeypatch.setattr(durable, "_first_unfinished_step", flaky)
     store = await _store(app)
     task = await new_task(store, {"steps": 3, "delay": 0.3})
     await _start(app, store, task.id)
@@ -455,12 +455,12 @@ async def test_a_restart_that_keeps_failing_leaves_a_note_and_recover_finishes_i
 ):
     app = running
     monkeypatch.setattr(durable, "RESTART_RETRY_S", (0.01, 0.01))
-    real = durable._fork
+    real = durable._first_unfinished_step
 
     async def broken(*args):
         raise RuntimeError("down")
 
-    monkeypatch.setattr(durable, "_fork", broken)
+    monkeypatch.setattr(durable, "_first_unfinished_step", broken)
     store = await _store(app)
     task = await new_task(store, {"steps": 3, "delay": 0.3})
     old = await _start(app, store, task.id)
@@ -472,8 +472,71 @@ async def test_a_restart_that_keeps_failing_leaves_a_note_and_recover_finishes_i
         {"text": messages.RESTART_FAILED, "sources": []}
     ]
     assert await _status(old) == "CANCELLED"
-    monkeypatch.setattr(durable, "_fork", real)
+    monkeypatch.setattr(durable, "_first_unfinished_step", real)
     assert (await durable.recover(app)).restarted == 1  # the next start finishes it
     done = await finished(store, task.id)
     assert done.status == "succeeded" and done.workflow_id == f"{task.id}@r1"
     assert await steps_of(store, task.id) == [0, 1, 2]
+
+
+async def test_a_retry_after_a_fork_that_half_finished_never_cuts_the_fork(running, monkeypatch):
+    """The fork exists (and its items are resumed) when storing it fails once: the retry
+    doesn't stop the fork or its items; it only stores it. Nothing runs twice."""
+    from zerolag.agents.task.store import TaskStore
+
+    app = running
+    monkeypatch.setattr(durable, "RESTART_RETRY_S", (0.3, 0.3))
+    real = TaskStore.set_workflow
+    failures = []
+
+    async def once(self, task_id, workflow_id, version):
+        if workflow_id.endswith("@r1") and not failures:
+            failures.append(workflow_id)
+            await asyncio.sleep(1.5)  # time for the fork and its items to get going
+            raise RuntimeError("the database blinked")
+        return await real(self, task_id, workflow_id, version)
+
+    monkeypatch.setattr(TaskStore, "set_workflow", once)
+    store = await _store(app)
+    task = await new_task(
+        store, {"window": 2, "delays": [0.4, 0.4, 1.0, 1.0, 1.0]}, items=list(range(5))
+    )
+    await _start(app, store, task.id, BATCH)
+
+    async def both_running():
+        return PROBE.items[task.id] == 2
+
+    await wait_for(both_running)
+    assert await durable.restart_task(app, task.id)
+    done = await finished(store, task.id)
+    assert failures == [f"{task.id}@r1"]  # it failed once, after the fork
+    assert done.status == "succeeded" and done.workflow_id == f"{task.id}@r1"
+    assert await _status(f"{task.id}@r1") == "SUCCESS"
+    assert PROBE.item_runs == {f"{task.id}:{i}": 1 for i in range(5)}, PROBE.item_runs
+    _nothing_left_of(task.id)
+
+
+async def test_a_cancel_landing_between_the_check_and_the_fork_stops_the_fork(running, monkeypatch):
+    from zerolag.agents.task.store import TaskStore
+
+    app = running
+    real = TaskStore.set_workflow
+    store = await _store(app)
+
+    async def cancelled_meanwhile(self, task_id, workflow_id, version):
+        if workflow_id.endswith("@r1"):
+            await store.set_status(task_id, "cancelled")  # the person's cancel lands here
+            await durable.cancel(app, task_id)
+        return await real(self, task_id, workflow_id, version)
+
+    monkeypatch.setattr(TaskStore, "set_workflow", cancelled_meanwhile)
+    task = await new_task(store, {"steps": 4, "delay": 0.4})
+    await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 1))
+    assert await durable.restart_task(app, task.id)
+    await wait_for(lambda: _not_restarting(task.id))
+    await wait_for(lambda: _is(f"{task.id}@r1", "CANCELLED"))
+    await asyncio.sleep(0.6)
+    assert await steps_of(store, task.id) == [0]  # nothing ran for the ended task
+    assert (await store.get(task.id)).status == "cancelled"
+    _nothing_left_of(task.id)

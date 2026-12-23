@@ -65,6 +65,7 @@ _running: dict[str, asyncio.Task[Any]] = {}  # workflow id -> its task, in this 
 _item_slots: set[str] = set()  # batch items started and not yet seen to end
 _restarting: set[str] = set()  # tasks whose restart is under way
 _stopping: set[str] = set()  # tasks whose workflows start no new step (a restart waits)
+_released: dict[str, asyncio.Event] = {}  # set when a task's hold ends
 _in_flight: Counter[str] = Counter()  # steps running now, per task
 
 
@@ -144,9 +145,7 @@ def step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
         if _in_step():  # a step inside a step runs inline: never parked
             return await live(*args, **kwargs)
         task_id = _base_id(wid)
-        if task_id in _stopping:
-            # A restart is under way: start no new step; the restart cancels this one.
-            await asyncio.get_running_loop().create_future()
+        await _while_held(task_id)  # a restart is under way: start no new step
         _in_flight[task_id] += 1
         try:
             return await live(*args, **kwargs)
@@ -164,6 +163,24 @@ def jobs_workflow_id() -> str | None:
     from dbos import DBOS
 
     return DBOS.workflow_id
+
+
+async def _while_held(task_id: str) -> None:
+    """Wait while a restart holds the task. The old workflow is cancelled here while it
+    waits; the fork's workflows (started during the hold) go on once it ends."""
+    while task_id in _stopping:
+        await _released.setdefault(task_id, asyncio.Event()).wait()
+
+
+def _hold(task_id: str) -> None:
+    _stopping.add(task_id)
+
+
+def _release(task_id: str) -> None:
+    _stopping.discard(task_id)
+    event = _released.pop(task_id, None)
+    if event is not None:
+        event.set()
 
 
 def _done_in_flight(task_id: str) -> None:
@@ -419,10 +436,7 @@ async def run_children(workflow_name: str, task_id: str, count: int, window: int
             child = f"{task_id}:item{i}"
             while len(_item_slots) >= cap and child not in _item_slots:
                 await asyncio.sleep(0.05)  # not journaled: the order of steps stays the same
-            if task_id in _stopping:
-                # A restart is under way: start no new item (like a step); the restart
-                # cancels this workflow here.
-                await asyncio.get_running_loop().create_future()
+            await _while_held(task_id)  # a restart is under way: start no new item
             _item_slots.add(child)
             ids.append(child)
             _in_flight[task_id] += 1  # the restart waits for a start under way, too
@@ -576,7 +590,7 @@ async def restart_task(app: Any, task_id: str) -> bool:
     if status is None or status.status not in WAITING:
         return False
     _restarting.add(task_id)
-    _stopping.add(task_id)
+    _hold(task_id)
     jobs.run_detached(_finish_restart(app, task, task.workflow_id))
     return True
 
@@ -584,13 +598,22 @@ async def restart_task(app: Any, task_id: str) -> bool:
 RESTART_RETRY_S = (1.0, 4.0, 16.0)  # waits between attempts when a restart's step fails
 
 
+@dataclass
+class _Restart:
+    """What a restart has done so far: each retry finishes only what is missing."""
+
+    items: list[str] | None = None  # the items to resume (listed once, before the fork)
+    resumed: set[str] = field(default_factory=set)
+
+
 async def _finish_restart(app: Any, task: Task, old: str) -> None:
+    progress = _Restart()
     try:
         while _in_flight.get(task.id):
             await asyncio.sleep(0.05)
         for attempt, wait_s in enumerate((*RESTART_RETRY_S, None)):
             try:
-                await _cancel_and_fork(app, task, old)
+                await _cancel_and_fork(app, task, old, progress)
                 return
             except asyncio.CancelledError:
                 raise
@@ -602,31 +625,59 @@ async def _finish_restart(app: Any, task: Task, old: str) -> None:
                 log.warning("a task's restart failed; trying again", exc_info=True)
                 await asyncio.sleep(wait_s)
     finally:
-        _stopping.discard(task.id)
+        _release(task.id)
         _restarting.discard(task.id)
 
 
-async def _cancel_and_fork(app: Any, task: Task, old: str) -> None:
-    """Nothing of the task is in flight and nothing new starts (`_stopping`): cancel its
-    workflow and items in DBOS, stop every parked workflow of it here, then fork it, unless
-    it ended meanwhile (a user's cancel): then it stays cancelled."""
-    from dbos import DBOS
+def _is_item_of(task_id: str, wid: str) -> bool:
+    return wid.startswith(f"{task_id}:item")
 
-    await DBOS.cancel_workflow_async(old, cancel_children=True)
-    for wid in [w for w in _running if _base_id(w) == task.id]:
-        await _stopped(wid)
-    found = await _row(app, task.id)
-    if found is None or found[0].status in TERMINAL:
-        return
-    items = []
-    for wid in await _unfinished_items(task.id, (*WAITING, "CANCELLED")):
-        status = await DBOS.get_workflow_status_async(wid)
-        if status is not None and status.status in WAITING:
-            await DBOS.cancel_workflow_async(wid)  # not one of old's children: cancel it too
-            await _stopped(wid)
-        items.append(wid)
-    _stopping.discard(task.id)
-    await _fork(store_of(app, task), task.id, old, items)
+
+async def _cancel_and_fork(app: Any, task: Task, old: str, progress: _Restart) -> None:
+    """Nothing of the task is in flight and nothing new starts (the hold): cancel `old` and
+    its items in DBOS, stop them here, fork, resume the items, store the fork; unless the
+    task ended meanwhile (a user's cancel): then nothing runs for it again. Run again after a
+    failure, it never stops the fork or an item it already resumed: once the fork exists it
+    only finishes what is missing. The hold lasts until all of it is done, so the fork's
+    workflows wait (they never start a step) until then."""
+    from dbos import DBOS, SetWorkflowID
+
+    new = _restart_id(task.id, old)
+    if await DBOS.get_workflow_status_async(new) is None:
+        await DBOS.cancel_workflow_async(old, cancel_children=True)
+        for wid in [w for w in _running if w == old or _is_item_of(task.id, w)]:
+            if wid not in progress.resumed:
+                await _stopped(wid)
+        if await _ended(app, task.id):
+            return
+        items = []
+        for wid in await _unfinished_items(task.id, (*WAITING, "CANCELLED")):
+            status = await DBOS.get_workflow_status_async(wid)
+            if status is not None and status.status in WAITING:
+                await DBOS.cancel_workflow_async(wid)  # not one of old's children: cancel it
+                await _stopped(wid)
+            items.append(wid)
+        progress.items = items
+        start_step = await _first_unfinished_step(old)
+        with SetWorkflowID(new):
+            await DBOS.fork_workflow_async(old, start_step, application_version=jobs.APP_VERSION)
+    elif progress.items is None:  # forked by an earlier restart this process didn't track
+        progress.items = await _unfinished_items(task.id, ("CANCELLED",))
+    for child in progress.items or []:
+        if child not in progress.resumed:
+            await DBOS.resume_workflow_async(child)
+            progress.resumed.add(child)
+    await store_of(app, task).set_workflow(task.id, new, jobs.APP_VERSION)
+    if await _ended(app, task.id):
+        # ended between the check and the fork (a user's cancel reached the old workflow)
+        await DBOS.cancel_workflow_async(new, cancel_children=True)
+        for child in progress.resumed:  # old's children: not new's, so cancelled here
+            await DBOS.cancel_workflow_async(child)
+
+
+async def _ended(app: Any, task_id: str) -> bool:
+    found = await _row(app, task_id)
+    return found is None or found[0].status in TERMINAL
 
 
 async def _restart_failed(app: Any, task: Task, old: str) -> None:
