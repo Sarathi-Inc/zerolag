@@ -14,6 +14,7 @@ from zerolag.accounts.admin_routes import router as admin_router
 from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
 from zerolag.agents import router as native_router
+from zerolag.agents.streaming import StreamingASGITransport
 from zerolag.agents.target import NativeAwareTarget
 from zerolag.agents.task import admission as task_admission
 from zerolag.agents.task import durable as task_durable
@@ -301,7 +302,7 @@ def create_app(
     # The native router: every chat and io agent served inside this process, in-process only.
     native_router.init_state(app)
     app.state.native_http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=native_router.build_router(app)),
+        transport=StreamingASGITransport(native_router.build_router(app)),
         base_url=native_router.NATIVE_BASE,
         cookies=agent_proxy.no_cookies(),
         trust_env=False,

@@ -1,7 +1,9 @@
 """The REST tasks API of a task agent inside Zerolag, end to end: a port of
 `templates/task/tests/test_tasks_api.py` (plus the template's
 `test_webhooks.py::test_secret_required_for_webhook_tasks`). The agent app is served by uvicorn
-on the test's loop (`served`), so SSE streams for real; tasks run on Zerolag's DBOS.
+on the test's loop (`served`), so SSE streams for real; tasks run on Zerolag's DBOS. The event
+stream tests go through the public proxy and the native router (`proxied`); the first event
+arriving before the task ends is `tests/agents/test_streaming.py`'s.
 
 Not ported here: `start_orphans` (the template's startup pass) is `durable.recover` inside
 Zerolag (tests/agents/task/test_durable.py); the SIGTERM test is Task 12's drain test. The kill
@@ -16,7 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from agents.fakes import tool_use, wants
-from agents.task.served import BATCH, PUBLIC, bare_task, served
+from agents.task.served import BATCH, PUBLIC, bare_task, proxied, served
 from agents.task.test_research import finish, search
 from zerolag.agents.models import NativeTask
 from zerolag.agents.task import durable, service, workflows
@@ -429,12 +431,12 @@ async def test_cancel_a_batch_after_a_restart_cancels_its_items(running):
         assert done["result"]["items"] == 3 and done["result"]["succeeded"] == 0
 
 
-# ---- events
+# ---- events (through the public proxy and the native router: `proxied`)
 
 
 async def test_events_stream_and_resume(running):
     replies = [search("a"), search("b"), search("c"), {**finish(), "delay": 0.5}]
-    async with served(running, replies) as s:
+    async with proxied(running, replies) as s:
         task = await s.create({"input": "q"})
         head, closed = await read_events(s.client, task["id"], count=3)
         assert ids(head) == [1, 2, 3] and not closed
@@ -449,19 +451,8 @@ async def test_events_stream_and_resume(running):
         assert r.status_code == 400
 
 
-async def test_events_arrive_while_the_task_runs(running):
-    """The first events reach the client before the task ends (served directly; Task 8 does
-    the same through the router)."""
-    replies = [search("a"), {**finish(), "delay": 2.0}]
-    async with served(running, replies) as s:
-        task = await s.create({"input": "q"})
-        head, _ = await read_events(s.client, task["id"], count=1)
-        assert ids(head) == [1]
-        assert (await s.store.get(task["id"])).status == "running"
-
-
 async def test_events_hide_markers_and_keep_alive(running):
-    async with served(running) as s:
+    async with proxied(running) as s:
         s.state.keepalive_s, s.state.poll_s = 0.1, 0.05
         task = await bare_task(s.store)
         await s.store.append_event(task.id, "status", {"status": "running"})
@@ -489,7 +480,7 @@ def test_event_constants_are_the_templates():
 async def test_events_resume_across_an_api_restart(running):
     """The template's kill -9 test, as an API restart in-process: connect, stop DBOS, launch
     it again, reconnect with the last id: no gaps."""
-    async with served(running) as s:
+    async with proxied(running) as s:
         task, _ = await s.store.create(
             input={"steps": 6, "delay": 0.4},
             items=None,
@@ -511,7 +502,7 @@ async def test_events_resume_across_an_api_restart(running):
 
 
 async def test_events_end_when_the_api_drains(running):
-    async with served(running) as s:
+    async with proxied(running) as s:
         s.state.poll_s = 0.05
         task = await bare_task(s.store)
         await s.store.append_event(task.id, "status", {"status": "running"})
@@ -528,7 +519,7 @@ async def test_events_end_when_the_api_drains(running):
 
 async def test_events_close_when_the_final_event_is_missing(running):
     """A stop between a terminal status and its event: the stream still ends."""
-    async with served(running) as s:
+    async with proxied(running) as s:
         s.state.poll_s = 0.05
         task = await bare_task(s.store)
         await s.store.append_event(task.id, "status", {"status": "running"})

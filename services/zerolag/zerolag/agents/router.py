@@ -1,5 +1,5 @@
-"""The native router: one ASGI app, never mounted publicly, that serves every chat and io
-agent running inside Zerolag. It is reached in-process only (`app.state.native_http`), by
+"""The native router: one ASGI app, never mounted publicly, that serves every chat, io and
+task agent running inside Zerolag. It is reached in-process only (`app.state.native_http`), by
 the public proxy and by Zerolag's own readers, at `http://native.zerolag.internal/<name>`,
 where `<name>` is the agent's scope name (`native/<project_id>/<env>/<session>`) followed by
 the agent's own path (`…/deployed/` + `/v1/runs`: a deployed scope's session is empty).
@@ -14,12 +14,15 @@ the agent's own path (`…/deployed/` + `/v1/runs`: a deployed scope's session i
   so a redeploy never changes the app a request is already on. Each app's lifespan runs in a
   task of its own for as long as the app is cached; an app that is replaced or pushed out
   of the cache is closed once its last request ends, and every app at shutdown.
-- Ceilings: `POST` runs, conversation messages and MCP calls (the requests that may run the
-  model) count against `agent_runs_per_owner_max` per owner (whoever pays: the agent's
+- Ceilings: a chat or io agent's `POST` runs, conversation messages and MCP calls (the
+  requests that may run the model) count against `agent_runs_per_owner_max` per owner (whoever pays: the agent's
   owner, or the person running a Try session) and `agent_runs_max` in all; past either, a
   429. An A2A message's run counts from start to end in the agent's A2A executor (the SDK
   may run it after the HTTP answer); past a ceiling it fails with the same sentence as a
-  JSON-RPC error. Check scopes are exempt.
+  JSON-RPC error. Check scopes are exempt, and so are task agents (REST, MCP and A2A
+  alike): their tasks count in the task admission's own ceilings.
+- The router is reached through `streaming.StreamingASGITransport`, so an answer (a task's
+  event stream) reaches the caller as the agent sends it; a caller that goes cancels it.
 - The agents' model and tool calls go to this process's own gateway through in-process
   clients (`app.state.native_model_http`, `native_tools_http`).
 """
@@ -477,6 +480,16 @@ def build_router(app: FastAPI) -> ASGIApp:
     return router
 
 
+async def _is_task_agent(app: FastAPI, r: Resolved) -> bool:
+    """A task agent's requests never count against the run ceilings: its tasks count in
+    their own admission (`agents.task.admission`), however they arrive (REST, MCP, A2A)."""
+    try:
+        config = await agent_config.for_build(app, r.build_id)
+    except ValueError:
+        return False  # unreadable: `_app_for` answers 409
+    return config.template == "task"
+
+
 async def _serve(
     app: FastAPI,
     agent_scope: AgentScope,
@@ -494,7 +507,11 @@ async def _serve(
         await _answer(send, 404, NOT_DEPLOYED_MESSAGE)
         return
     release: Callable[[], None] | None = None
-    if _counted(inner["method"], agent_path) and _holds_key(inner, resolved.key_hash):
+    if (
+        _counted(inner["method"], agent_path)
+        and _holds_key(inner, resolved.key_hash)
+        and not await _is_task_agent(app, resolved)
+    ):
         settings = app.state.settings
         release = app.state.native_runs.take(
             resolved.payer_id, settings.agent_runs_per_owner_max, settings.agent_runs_max

@@ -1,5 +1,6 @@
 """The MCP and A2A task surfaces of a task agent inside Zerolag: a port of
-`templates/task/tests/test_mcp_a2a.py`, through the served app (as test_api). They share the
+`templates/task/tests/test_mcp_a2a.py`, through the served app (as test_api); the A2A streams go through the public proxy and the
+native router (`proxied`). They share the
 REST layer's logic (`agents.task.service`), so these tests cover the mapping, not the rules
 again."""
 
@@ -12,7 +13,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from agents.fakes import tool_use, wants
-from agents.task.served import AUTH, BATCH, bare_task, served
+from agents.task.served import AUTH, BATCH, bare_task, proxied, served
 from agents.task.test_research import finish, search
 
 HOOK = "https://hooks.example.com/hook"
@@ -178,7 +179,8 @@ async def test_a2a_json_and_batch_results_are_data_parts(running):
 
 
 async def test_a2a_stream_events(running):
-    async with served(running, [search("shop 0"), finish(REPORT)]) as s:
+    """Streamed through the public proxy and the native router."""
+    async with proxied(running, [search("shop 0"), finish(REPORT)]) as s:
         events = await stream(s, "message/stream", {"message": message("Compare policies.")})
     kinds = [e["kind"] for e in events]
     assert kinds[0] == "task"
@@ -193,7 +195,7 @@ async def test_a2a_stream_events(running):
 
 
 async def test_a2a_subscribe_to_a_running_task(running):
-    async with served(running, [search("shop 0"), {**finish(REPORT), "delay": 0.5}]) as s:
+    async with proxied(running, [search("shop 0"), {**finish(REPORT), "delay": 0.5}]) as s:
         task = await s.create({"input": "Compare policies."})
         events = await stream(s, "tasks/resubscribe", {"id": task["id"]})
     assert events[0]["kind"] == "task" and events[0]["id"] == task["id"]

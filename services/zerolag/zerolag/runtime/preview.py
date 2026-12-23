@@ -986,7 +986,7 @@ async def preview_task_events(task_id: AgentId, request: Request, project: Owned
     last = request.headers.get("last-event-id", "")
     if last and len(last) <= LAST_EVENT_ID_MAX and last.isprintable():
         headers["Last-Event-ID"] = last
-    client: httpx.AsyncClient = app.state.agent_http
+    client = agents._http(app, session.container)  # the native router for a native agent
     try:
         url = f"{await app.state.target.url(session.container)}/v1/tasks/{task_id}/events"
         upstream = await client.send(
