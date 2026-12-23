@@ -33,6 +33,8 @@ class AgentConfig:
     skill_index: tuple[dict, ...] = field(
         default=()
     )  # agent.yaml `skills`: name, description, version
+    # A task agent's task section (`agents.task.settings.TaskSpec`); None for chat and io.
+    task: Any = None
 
 
 def is_native_template(template: str) -> bool:

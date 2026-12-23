@@ -1748,6 +1748,7 @@ async def launch(
     # Register the job kinds (`assistant` and its waiters, `employee`), and task agents'
     # workflows and steps (`register_workflow`, `register_step`).
     import zerolag.agents.task.durable
+    import zerolag.agents.task.workflows
     import zerolag.assistant.tools
     import zerolag.employees.routines
     import zerolag.employees.spec
