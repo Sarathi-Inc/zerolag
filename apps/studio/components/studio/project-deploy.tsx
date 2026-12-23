@@ -46,6 +46,12 @@ async function copyText(text: string, what: string) {
 }
 
 /** The Deploy tab of an agent Zerolag built: deploy it, then call it over REST, MCP and A2A. */
+// The rotate-webhook-secret confirmation: a task agent inside Zerolag signs its next webhook
+// with the new secret, with no restart.
+export const ROTATE_SECRET_CONFIRM =
+  "Zerolag makes a new secret, and it takes effect at once: nothing restarts, and webhooks are signed with the new secret straight away, so update your receiver.";
+export const ROTATING_SECRET_STATUS = "Making a new webhook secret…";
+
 export function ProjectDeploy({ project }: { project: ProjectAgent }) {
   const { draft, build } = project;
   if (draft.status !== "ready" || build?.status !== "ready") return <NotReady project={project} />;
@@ -288,7 +294,7 @@ function Deployment({ projectId, isTask, hasMemory }: { projectId: string; isTas
         open={confirm === "secret"}
         onOpenChange={(o) => !o && setConfirm(null)}
         title="Rotate the webhook secret?"
-        description="Zerolag makes a new secret and restarts the agent with it. Webhooks are signed with the new secret straight away, so update your receiver."
+        description={ROTATE_SECRET_CONFIRM}
         confirmLabel="Rotate secret"
         destructive
         onConfirm={rotateSecret}
@@ -451,9 +457,11 @@ function Running({
           <p role="status" className="mt-3 text-[13px] text-muted">
             {stalled
               ? STILL_DEPLOYING
-              : busy === "rotate" || busy === "secret"
-                ? `Making a new ${busy === "secret" ? "webhook secret" : "key"} and restarting your agent…`
-                : "Redeploying your agent…"}
+              : busy === "secret"
+                ? ROTATING_SECRET_STATUS
+                : busy === "rotate"
+                  ? "Making a new key and restarting your agent…"
+                  : "Redeploying your agent…"}
           </p>
         ) : null}
         {d.status === "running" && d.error ? (

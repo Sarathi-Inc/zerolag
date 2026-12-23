@@ -745,6 +745,13 @@ async def test_collaborator_activity_and_task_events_hide_the_limit(
     app,
     task_agent,  # noqa: F811
 ):
+    from test_runtime_preview import task_preview_containers
+
+    with task_preview_containers():  # the stub task agent answers in a container
+        await _collaborator_task_events(app, task_agent)
+
+
+async def _collaborator_task_events(app, agent) -> None:
     from test_runtime_activity import sse, task_dict
     from test_runtime_preview import _ready_task_project
 
@@ -752,8 +759,8 @@ async def test_collaborator_activity_and_task_events_hide_the_limit(
     pid, _ = await _ready_task_project(app, oid)
     helper, _hid = await _join(app, owner, pid)
     failed = f"The model call failed (429): {SHARE_REFUSAL}"
-    task_agent.tasks = [task_dict(1, status="failed", error=failed)]
-    task_agent.events = sse([(1, "error", json.dumps({"error": failed}))])
+    agent.tasks = [task_dict(1, status="failed", error=failed)]
+    agent.events = sse([(1, "error", json.dumps({"error": failed}))])
     assert (await owner.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
     paths = (
         f"/api/projects/{pid}/tasks",

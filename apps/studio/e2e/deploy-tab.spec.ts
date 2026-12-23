@@ -245,20 +245,18 @@ test.describe("the Deploy tab", () => {
 
       // rotate: confirm first, then a new secret shows once
       await page.getByRole("button", { name: "Rotate webhook secret" }).click();
-      await page
-        .getByRole("alertdialog", { name: "Rotate the webhook secret?" })
-        .getByRole("button", { name: "Rotate secret" })
-        .click();
+      const confirmRotate = page.getByRole("alertdialog", { name: "Rotate the webhook secret?" });
+      // inside Zerolag the new secret takes effect at once: nothing restarts
+      await expect(confirmRotate.getByText(/takes effect at once: nothing restarts/)).toBeVisible();
+      await confirmRotate.getByRole("button", { name: "Rotate secret" }).click();
       const rotated = page.getByRole("dialog", { name: "Your agent's webhook secret" });
       await expect(rotated).toBeVisible({ timeout: 60_000 });
       const secret2 = await rotated.getByRole("textbox", { name: "Webhook secret" }).inputValue();
       expect(secret2).toMatch(/^whsec_/);
       expect(secret2).not.toBe(secret1);
       await rotated.getByRole("button", { name: "I've saved it" }).click();
-      // The note is only for the restart; once the agent runs again it goes away.
-      await expect(page.getByText("The agent restarts with the new secret. Check its status above.")).toBeHidden({
-        timeout: 60_000,
-      });
+      // No restart: the agent keeps running, so the restart note never shows.
+      await expect(page.getByText("The agent restarts with the new secret. Check its status above.")).toBeHidden();
       expect(await page.content()).not.toContain(secret2);
       await page.reload();
       expect(await page.content()).not.toContain(secret2);

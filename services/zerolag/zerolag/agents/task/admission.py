@@ -5,7 +5,9 @@ A task counts as running from the moment its workflow id is stored (`durable.sta
 reaches a final status, waits for approvals included. A queued task (no workflow id) starts,
 oldest first, when its agent (scope) runs fewer than its `concurrency`, its owner fewer than
 `agent_tasks_per_owner_max` and Zerolag fewer than `agent_tasks_max`; otherwise it waits (it
-is never refused here). Candidates are chosen fairly in SQL (`_candidates`): an agent or
+is never refused here). "Owner" is whoever pays (`_payer`): the project's owner for a deployed
+agent or a build check, the session's person for a Try session (Level 10: a co-editor's
+session spends on their own account). Candidates are chosen fairly in SQL (`_candidates`): an agent or
 owner at its limit contributes none, so one backlog never hides another owner's task.
 `run_admission` admits every 2 s while DBOS runs; a request that
 creates a task admits at once. Batch items have their own ceiling (`durable.run_children`).
@@ -23,6 +25,7 @@ from zerolag.agents.task import durable, messages
 from zerolag.agents.task.store import TERMINAL
 from zerolag.assistant import runtime as jobs
 from zerolag.builder.models import Project
+from zerolag.proxy.tokens import ModelToken
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +43,18 @@ async def admit(app: Any) -> int:
         return 0
     async with _lock(app):
         return await _admit(app)
+
+
+# A Try session's scope is named after its model token (`AgentScope(..., "preview",
+# session=<token id>)`): the token's account is the session's payer.
+_TOKEN_OF_SESSION = (NativeTask.env == "preview") & (ModelToken.id == NativeTask.session)
+
+
+def _payer() -> Any:
+    """Whose ceiling a task counts against: a Try session's payer (its token's account),
+    else the project's owner. Needs `Project` joined and `ModelToken` outer-joined on
+    `_TOKEN_OF_SESSION`."""
+    return func.coalesce(ModelToken.owner_id, Project.owner_id)
 
 
 def _scope_key(t: Any) -> tuple[Any, Any, Any]:
@@ -61,16 +76,18 @@ async def _admit(app: Any) -> int:
                 )
             ).all()
         }
+        payer = _payer()
         by_owner = Counter(
             {
                 owner: n
                 for owner, n in (
                     await db.execute(
-                        select(Project.owner_id, func.count())
+                        select(payer, func.count())
                         .select_from(NativeTask)
                         .join(Project, Project.id == NativeTask.project_id)
+                        .outerjoin(ModelToken, _TOKEN_OF_SESSION)
                         .where(*active)
-                        .group_by(Project.owner_id)
+                        .group_by(payer)
                     )
                 ).all()
             }
@@ -96,10 +113,10 @@ async def _admit(app: Any) -> int:
 
 def _candidates(per_owner_max: int, free: int) -> Any:
     """The queued tasks that may start now, fairly: of each agent only as many of its oldest
-    as it has free slots (its `concurrency` less what it runs), of each owner only as many of
-    those as the owner has free slots, then the oldest `free` of what is left. An owner or
-    agent at its limit contributes nothing, so a long backlog never hides another owner's
-    task."""
+    as it has free slots (its `concurrency` less what it runs), of each owner (payer:
+    `_payer`) only as many of those as the owner has free slots, then the oldest `free` of
+    what is left. An owner or agent at its limit contributes nothing, so a long backlog never
+    hides another owner's task."""
     scope_cols = (NativeTask.project_id, NativeTask.env, NativeTask.session)
     running = (NativeTask.status.notin_(TERMINAL), NativeTask.workflow_id.is_not(None))
     by_scope = (
@@ -108,12 +125,14 @@ def _candidates(per_owner_max: int, free: int) -> Any:
         .group_by(*scope_cols)
         .subquery()
     )
+    payer = _payer()
     by_owner = (
-        select(Project.owner_id, func.count().label("n"))
+        select(payer.label("owner_id"), func.count().label("n"))
         .select_from(NativeTask)
         .join(Project, Project.id == NativeTask.project_id)
+        .outerjoin(ModelToken, _TOKEN_OF_SESSION)
         .where(*running)
-        .group_by(Project.owner_id)
+        .group_by(payer)
         .subquery()
     )
     wanted = func.least(
@@ -130,19 +149,20 @@ def _candidates(per_owner_max: int, free: int) -> Any:
     per_scope = (
         select(
             NativeTask.seq,
-            Project.owner_id.label("owner_id"),
+            payer.label("owner_id"),
             owner_n.label("owner_n"),
             func.row_number().over(partition_by=scope_cols, order_by=NativeTask.seq).label("rn"),
             (wanted - scope_n).label("scope_free"),
         )
         .join(Project, Project.id == NativeTask.project_id)
+        .outerjoin(ModelToken, _TOKEN_OF_SESSION)
         .outerjoin(
             by_scope,
             (by_scope.c.project_id == NativeTask.project_id)
             & (by_scope.c.env == NativeTask.env)
             & (by_scope.c.session == NativeTask.session),
         )
-        .outerjoin(by_owner, by_owner.c.owner_id == Project.owner_id)
+        .outerjoin(by_owner, by_owner.c.owner_id == payer)
         .where(
             NativeTask.status.notin_(TERMINAL),
             NativeTask.workflow_id.is_(None),

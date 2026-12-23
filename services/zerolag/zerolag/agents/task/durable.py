@@ -575,6 +575,54 @@ async def cancel_items(app: Any, task_id: str) -> int:
     return len(items)
 
 
+async def _scope_unfinished(app: Any, scope: AgentScope) -> list[Task]:
+    async with app.state.sessionmaker() as db:
+        q = (
+            select(NativeTask)
+            .where(
+                NativeTask.project_id == scope.project_id,
+                NativeTask.env == scope.env,
+                NativeTask.session == scope.session,
+                NativeTask.status.notin_(TERMINAL),
+            )
+            .order_by(NativeTask.seq)
+        )
+        return list((await db.scalars(q)).all())
+
+
+async def cancel_scope(app: Any, scope: AgentScope) -> int:
+    """Cancel every unfinished task of a preview or check scope whose rows are about to go
+    (a Try session ending): each task's status first (`cancelled`), so a stop in between
+    never leaves `recover` a running task to carry on, then its workflow and its items'
+    (`cancel`: a batch's parent too, as nothing is left to sweep). No event or webhook is
+    written: the scope's rows are removed next. A failure to cancel one task's workflows
+    (DBOS stopping) is logged; its next step sees the status and stops. Returns how many
+    tasks were ended."""
+    if scope.env == "deployed":
+        raise ValueError("The deployed agent's tasks are never cancelled as a scope.")
+    ended = 0
+    for task in await _scope_unfinished(app, scope):
+        store = store_of(app, task)
+        if await store.set_status(task.id, "cancelled", error=messages.CANCELLED):
+            ended += 1
+        try:
+            await cancel(app, task.id)
+        except Exception:
+            log.exception("could not cancel a test session's task")
+    return ended
+
+
+async def restart_scope(app: Any, scope: AgentScope) -> int:
+    """`restart_task` for every running task of the scope (Try's "Simulate a restart"):
+    each restarts from its checkpoint, no step running twice. Queued tasks wait for
+    admission as before. Returns how many restarts are under way."""
+    started = 0
+    for task in await _scope_unfinished(app, scope):
+        if task.workflow_id and await restart_task(app, task.id):
+            started += 1
+    return started
+
+
 # --- restart from checkpoint ----------------------------------------------------------------
 
 

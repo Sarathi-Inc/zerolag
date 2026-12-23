@@ -814,3 +814,13 @@ async def delete_task_scope(sessions: async_sessionmaker[AsyncSession], scope: A
         raise ValueError("The deployed agent's data is never deleted as a scope.")
     async with sessions.begin() as s:
         await s.execute(delete(Task).where(*_scoped(scope)))
+
+
+async def delete_task_env(sessions: async_sessionmaker[AsyncSession], env: str) -> None:
+    """Remove every task of every scope in a `preview` or `check` environment, and (by
+    cascade) everything that hangs off them: on startup, as no Try session or build check
+    survives a restart. The deployed environment is never removed this way."""
+    if env == "deployed":
+        raise ValueError("The deployed agent's data is never deleted as a scope.")
+    async with sessions.begin() as s:
+        await s.execute(delete(Task).where(Task.env == env))

@@ -748,6 +748,15 @@ async def test_tasks_from_the_deployed_agent(app, task_agent):
 
 
 async def test_tasks_from_a_test_session(app, task_agent):
+    """A test session in a container (the path kept until plan 3); inside Zerolag:
+    `tests/agents/task/test_preview.py::test_activity_reads_a_native_test_session`."""
+    from test_runtime_preview import task_preview_containers
+
+    with task_preview_containers():
+        await _tasks_from_a_test_session(app)
+
+
+async def _tasks_from_a_test_session(app):
     from test_runtime_preview import _ready_task_project
 
     c, owner = await login(app)
