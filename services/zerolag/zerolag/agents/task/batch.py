@@ -35,6 +35,7 @@ from zerolag.agents.task.workflows import (
     PAST_LIMITS,
     Scope,
     _end,
+    _ended,
     _limit,
     _limits,
     _output,
@@ -248,8 +249,8 @@ async def batch_end(task_id: str) -> str:
     result = await store.batch_result(task_id)
     if task.status in TERMINAL:  # cancelled, interrupted, or stopped by the daily cap
         await store.set_result(task_id, result)
-        # a no-op: its ending started it
-        await durable.start_webhook(durable.app(), current(), task_id, task.status)
+        # no-ops, unless a stop cut its ending off before the event (its ending wrote both)
+        await _ended(await _task(task_id))
         return task.status
     counts = await store.item_counts(task_id)
     if counts.get("skipped"):
@@ -274,6 +275,7 @@ async def batch_summary(task_id: str) -> str:
     d = current()
     task = await _task(task_id)
     if task.status in TERMINAL:
+        await _ended(task)
         return task.status
     rows = await d.store.item_results(task_id, SUMMARY_INPUT_CHARS)
     text = "\n\n".join(

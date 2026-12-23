@@ -32,10 +32,10 @@ from typing import Any
 
 from sqlalchemy import select
 
-from zerolag.agents.models import NativeTask, NativeWebhookDelivery
+from zerolag.agents.models import NativeTask, NativeTaskEvent, NativeWebhookDelivery
 from zerolag.agents.scope import AgentScope
 from zerolag.agents.task import messages
-from zerolag.agents.task.store import ITEM_DONE, TERMINAL, Task, TaskItem, TaskStore
+from zerolag.agents.task.store import END_KEY, ITEM_DONE, TERMINAL, Task, TaskItem, TaskStore
 from zerolag.assistant import runtime as jobs
 
 log = logging.getLogger(__name__)
@@ -693,6 +693,12 @@ async def _restart_failed(app: Any, task: Task, old: str) -> None:
 # --- ending from outside --------------------------------------------------------------------
 
 
+def end_data(task: Task) -> dict[str, Any]:
+    """The data of an ended task's final `status` event, from its row: an ending run again
+    (or finished by `recover`) writes the same."""
+    return {"status": task.status} | ({"error": task.error} if task.error else {})
+
+
 async def end_outside(app: Any, task: Task, status: str, error: str) -> bool:
     """End a task with `status` from outside its workflow (cancelled, never started, or ended
     in ERROR), with its final `status` event; a batch's unfinished items become `skipped`
@@ -739,6 +745,7 @@ class RecoverReport:
     queued: int = 0  # never started: admission starts it
     admitted: int = 0  # started by this pass's admission
     webhooks_started: int = 0  # endings whose delivery was never started: started now
+    ends_written: int = 0  # ended tasks a stop left without their final event: written now
     webhooks_cancelled: int = 0  # deliveries of an older APP_VERSION: no build resumes them
 
 
@@ -760,8 +767,9 @@ async def recover(app: Any) -> RecoverReport:
     - cancelled while running (a restart cut short): forked from its first unfinished step;
     - else DBOS resumes it.
     Then ended tasks whose workflow of an older version still waits are cancelled, ended
-    batches' unfinished items become `skipped`, older webhook deliveries are cancelled and
-    endings whose delivery never started (within the retry window) get one."""
+    batches' unfinished items become `skipped`, older webhook deliveries are cancelled, ended
+    tasks without their final event get it (and their webhook), and endings whose delivery
+    never started (within the retry window) get one."""
     from zerolag.agents.task import admission  # it starts tasks through this module
 
     now = _now()
@@ -773,7 +781,8 @@ async def recover(app: Any) -> RecoverReport:
             log.exception("could not recover a task")
     await _settle_ended(app)
     counts["webhooks_cancelled"] = await _cancel_old_webhooks()
-    counts["webhooks_started"] = await _sweep_webhooks(app, now)
+    counts["ends_written"], counts["webhooks_started"] = await _sweep_ends(app, now)
+    counts["webhooks_started"] += await _sweep_webhooks(app, now)
     counts["admitted"] = await admission.admit(app)
     return RecoverReport(**counts)
 
@@ -876,6 +885,57 @@ async def _cancel_old_webhooks() -> int:
             await DBOS.cancel_workflow_async(old.workflow_id)
             cancelled += 1
     return cancelled
+
+
+async def _sweep_ends(app: Any, now: datetime) -> tuple[int, int]:
+    """Ended tasks without their final `status` event: a stop came between the status and
+    the event, in an ending no workflow will run again (one whose workflow still waits on
+    this version writes it itself when DBOS resumes it). Write it from the row and start the
+    webhook when the ending is inside the retry window. (written, webhooks started)."""
+    from dbos import DBOS
+
+    since = now - timedelta(seconds=sum(WEBHOOK_BACKOFF_S))
+    ended_ok = select(NativeTaskEvent.task_pk).where(NativeTaskEvent.key == END_KEY)
+    async with app.state.sessionmaker() as db:
+        q = (
+            select(NativeTask)
+            .where(NativeTask.status.in_(TERMINAL), NativeTask.seq.notin_(ended_ok))
+            .order_by(NativeTask.seq)
+        )
+        found = list((await db.scalars(q)).all())
+    written = started = 0
+    for task in found:
+        try:
+            status = (
+                await DBOS.get_workflow_status_async(task.workflow_id) if task.workflow_id else None
+            )
+            if (
+                status is not None
+                and status.status in WAITING
+                and (status.app_version or "") == jobs.APP_VERSION
+            ):
+                continue  # DBOS resumes it here, and its ending writes the event
+            store = store_of(app, task)
+            await store.append_event(task.id, "status", end_data(task), key=END_KEY)
+            written += 1
+            finished = _utc(task.finished_at) if task.finished_at else None
+            if not task.webhook_url or finished is None or finished < since:
+                continue
+            wid = f"{task.id}:webhook:{task.status}"
+            if await DBOS.get_workflow_status_async(wid) is not None:
+                continue
+            if await store.deliveries(task.id):  # sent already (rows brought from elsewhere)
+                continue
+            await start_webhook(
+                app,
+                TaskCtx(task.id, scope_of(task), "", task.build_id, store),
+                task.id,
+                task.status,
+            )
+            started += 1
+        except Exception:
+            log.exception("could not finish a task's ending")
+    return written, started
 
 
 async def _sweep_webhooks(app: Any, now: datetime) -> int:

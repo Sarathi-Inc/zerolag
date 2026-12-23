@@ -38,18 +38,18 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from zerolag.agents import skills as skills_local
 from zerolag.agents.model import Model, ModelError, Usage, text_of
-from zerolag.agents.task import durable, internal_tools, messages
+from zerolag.agents.task import durable, internal_tools, messages, webhooks
 from zerolag.agents.task.context import FULL_EXCHANGES, build_context
-from zerolag.agents.task.durable import TaskCtx, sleep, workflow
+from zerolag.agents.task.durable import TaskCtx, sleep, step, workflow
 from zerolag.agents.task.limits import Limits, aged_out, stop_reason
 from zerolag.agents.task.retry import cost_of, with_model_retries
 from zerolag.agents.task.settings import TaskSpec, spec_of
-from zerolag.agents.task.store import TERMINAL, Task, TaskNote, TaskUsage
+from zerolag.agents.task.store import END_KEY, TERMINAL, Task, TaskNote, TaskUsage
 from zerolag.agents.tools import (
     MAX_RESULT_CHARS,
     SYSTEM_SUFFIX,
@@ -67,6 +67,9 @@ log = logging.getLogger(__name__)
 
 # Test hook: the time steps see ("now"): a task's age is measured against it.
 clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+# Test hooks: webhook destinations' DNS (None: the OS's) and the HTTP client deliveries use.
+webhook_resolver: webhooks.Resolver | None = None
+webhook_client: Callable[[], Any] | None = None
 
 _CTX: ContextVar[TaskCtx | None] = ContextVar("agents_task_ctx", default=None)
 
@@ -297,6 +300,7 @@ class Scope:
         given in the turn that crossed it is kept."""
         task = self.task
         if task.status in TERMINAL:
+            await _ended(task)  # an earlier run may have been cut off before its event
             return {"halt": task.status}
         if await aged_out(current().store, task, clock()):
             await _end(task.id, "interrupted", error=messages.EXPIRED)
@@ -360,7 +364,9 @@ async def begin(task_id: str) -> dict[str, Any]:
             await store.end_batch_items(task_id)
         await _end(task_id, "interrupted", error=messages.EXPIRED)
     if task.status in TERMINAL or not await store.set_status(task_id, "running"):
-        return {"halt": (await _task(task_id)).status}
+        ended = await _task(task_id)
+        await _ended(ended)
+        return {"halt": ended.status}
     await store.append_event(task_id, "status", {"status": "running"}, key="status:running")
     return {}
 
@@ -576,6 +582,7 @@ async def research_finalise(task_id: str, reason: str) -> str:
     d = current()
     task = await _task(task_id)
     if task.status in TERMINAL:
+        await _ended(task)
         return task.status
     await d.store.append_event(task_id, "limit", {"reason": reason}, key="limit")
     notes = await d.store.notes(task_id)
@@ -625,6 +632,71 @@ async def task_error(task_id: str) -> str:
         result = notes_report(notes) if notes else None
         await _end(task_id, "failed", error=messages.UNEXPECTED, result=result)
     return (await _task(task_id)).status
+
+
+# ---- webhooks
+
+
+@workflow
+async def deliver_webhook(task_id: str, event: str) -> str:
+    """Tell the caller the task ended `event`: up to 7 attempts, the first at once, then
+    after 30 s, 2 min, 10 min, 1 h, 6 h and 24 h, until one is answered 2xx. Started once
+    per ending by `durable.start_webhook` (workflow ID `{task_id}:webhook:{event}`).
+    Returns `done`, `gone` (nothing to send to, or no secret to sign with) or `gave_up`."""
+    for attempt in range(1, webhooks.ATTEMPTS + 1):
+        outcome = await webhook_attempt(task_id, event, attempt)
+        if outcome != "retry":
+            return outcome
+        if attempt < webhooks.ATTEMPTS:
+            await sleep(webhooks.BACKOFF_S[attempt - 1])
+    return "gave_up"
+
+
+@step
+async def webhook_attempt(task_id: str, event: str, attempt: int) -> str:
+    """One attempt, recorded in `native_webhook_deliveries`. The destination is checked again
+    each time (a name can start to resolve to a private address): a refused attempt sends
+    nothing and is recorded with no status. The secret is the agent's, unsealed for this
+    attempt only (`durable.task_ctx`): it never reaches the journal, an event or a log.
+    `done`, `retry` or `gone`."""
+    from zerolag.agents.router import Unreadable
+
+    try:
+        d = await durable.task_ctx(durable.app(), task_id)
+    except LookupError:
+        return "gone"
+    except Unreadable:
+        log.warning("a task's webhook secret couldn't be opened: its webhook isn't sent")
+        return "gone"
+    task = await d.store.get(task_id)
+    secret = d.webhook_secret
+    if task is None or not task.webhook_url or not secret:
+        return "gone"
+    webhook_id = f"{task_id}:{event}"
+    body = webhooks.body_of(task, d.public_url)
+    timestamp = int(time.time())
+    try:
+        signature = webhooks.sign(secret, webhook_id, timestamp, body)
+    except ValueError:  # the secret isn't base64: nothing can be signed
+        await d.store.add_delivery(task_id, event, webhook_id, attempt, None, None)
+        return "gone"
+    headers = {
+        "webhook-id": webhook_id,
+        "webhook-timestamp": str(timestamp),
+        "webhook-signature": signature,
+    }
+    sent = await webhooks.post(
+        task.webhook_url,
+        body,
+        headers,
+        resolver=webhook_resolver,
+        client_factory=webhook_client,
+    )
+    ok = sent.status_code is not None and 200 <= sent.status_code < 300
+    last = attempt >= webhooks.ATTEMPTS
+    next_at = None if ok or last else clock() + timedelta(seconds=webhooks.BACKOFF_S[attempt - 1])
+    await d.store.add_delivery(task_id, event, webhook_id, attempt, sent.status_code, next_at)
+    return "done" if ok else "retry"
 
 
 # ---- helpers (called inside steps only)
@@ -772,13 +844,22 @@ async def _model_failed(task: Task, e: ModelError) -> str:
 
 
 async def _end(task_id: str, status: str, *, error: str | None = None, result: Any = None) -> None:
-    """Set the final status and its `status` event (once, even when the step runs again)."""
-    store = current().store
-    await store.set_status(task_id, status, error=error, result=result)
-    if (await _task(task_id)).status == status:
-        data = {"status": status} | ({"error": error} if error else {})
-        await store.append_event(task_id, "status", data, key="status:end")
-        await durable.start_webhook(durable.app(), current(), task_id, status)
+    """Set the final status, then its `status` event and webhook (`_ended`). Run again on a
+    task that has already ended (a step re-run after a stop between the two writes, or an
+    ending decided elsewhere meanwhile), it writes what is missing for the ending it finds."""
+    await current().store.set_status(task_id, status, error=error, result=result)
+    task = await _task(task_id)
+    if task.status in TERMINAL:
+        await _ended(task)
+
+
+async def _ended(task: Task) -> None:
+    """For an ended task: its final `status` event, from its row (so a re-run writes the same
+    data, and once: `status:end` is its key), then its webhook (started once). Every path
+    that finds its task ended calls this, so a stop between the status and the event never
+    leaves a task without either."""
+    await current().store.append_event(task.id, "status", durable.end_data(task), key=END_KEY)
+    await durable.start_webhook(durable.app(), current(), task.id, task.status)
 
 
 def notes_report(notes: list[TaskNote]) -> str:

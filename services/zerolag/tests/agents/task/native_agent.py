@@ -47,6 +47,7 @@ class NativeTaskAgent:
         limits: dict[str, Any] | None = None,
         tools: list[str] | None = None,
         before: Callable[[str], Awaitable[None]] | None = None,
+        webhook_url: str | None = None,
     ) -> str:
         """Create a research task and start its workflow. `before(task_id)` runs between
         the two: as if an earlier run of its steps had got that far, then crashed."""
@@ -59,7 +60,7 @@ class NativeTaskAgent:
             items=None,
             instruction=None,
             limits={},
-            webhook_url=None,
+            webhook_url=webhook_url,
             idempotency_key=None,
             plan_snapshot=snapshot,
         )
@@ -126,6 +127,7 @@ async def make_native_task_agent(
     env: str = "check",
     task: dict[str, Any] | None = None,
     output: dict[str, Any] | None = None,
+    webhook_secret: str | None = None,
 ) -> AsyncIterator[NativeTaskAgent]:
     fake = FakeModel(replies=list(replies))
     gw = gateway or FakeGateway()
@@ -141,10 +143,12 @@ async def make_native_task_agent(
     app.state.native_model_http, app.state.native_tools_http = model_http, tools_http
     if env == "check":
         scope = AgentScope(project_id, "check", f"chk_{uuid.uuid4().hex[:8]}")
-        durable.register_check(app, scope, durable.CheckSecrets(model_token=MODEL_TOKEN))
+        durable.register_check(
+            app, scope, durable.CheckSecrets(model_token=MODEL_TOKEN, webhook_secret=webhook_secret)
+        )
     else:
         scope = AgentScope(project_id, "deployed")
-        await _deployed(app, project_id, owner_id)
+        await _deployed(app, project_id, owner_id, webhook_secret)
     store = TaskStore(app.state.sessionmaker, scope, build_id)
     try:
         yield NativeTaskAgent(app, fake, gw, store, config, scope)
@@ -155,7 +159,9 @@ async def make_native_task_agent(
         await tools_http.aclose()
 
 
-async def _deployed(app: Any, project_id: str, owner_id: str) -> None:
+async def _deployed(
+    app: Any, project_id: str, owner_id: str, webhook_secret: str | None = None
+) -> None:
     from zerolag.assistant.runtime import seal
     from zerolag.runtime.models import AgentRuntime
 
@@ -166,5 +172,8 @@ async def _deployed(app: Any, project_id: str, owner_id: str) -> None:
                 owner_id=owner_id,
                 slug=f"shop-{uuid.uuid4().hex[:8]}",
                 agent_token_sealed=seal(MODEL_TOKEN, app.state.settings),
+                webhook_secret_sealed=(
+                    seal(webhook_secret, app.state.settings) if webhook_secret else None
+                ),
             )
         )
