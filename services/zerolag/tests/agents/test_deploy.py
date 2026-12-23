@@ -1,6 +1,6 @@
 """Deploying a chat or io agent: no image, container or health wait. The record points at the
 native deployed scope, the key and the agent's model token are sealed, and the router serves
-it at the same public address. Task agents keep their container."""
+it at the same public address. Task agents too, since plan 2."""
 
 # ruff: noqa: F401
 
@@ -158,24 +158,20 @@ async def test_release_and_revert_redeploy_natively(app, upstream_mock, no_conta
     await c.aclose()
 
 
-async def test_task_deploy_still_uses_a_container(app, fake_target):
-    from test_runtime_preview import StubTaskAgent, _ready_task_project
+async def test_task_deploy_is_native_too(app, fake_target, no_containers):
+    """Since plan 2 a task agent deploys inside Zerolag as well (tests/agents/task/
+    test_deploy.py has the rest), and needs the secret key like the others."""
+    from test_runtime_preview import _ready_task_project
 
-    fake_target.app_factory = lambda env: StubTaskAgent()
-    # A task agent needs no secret key: its container holds its keys, as before.
-    app.state.settings = app.state.settings.model_copy(update={"zerolag_secret_key": SecretStr("")})
     c, owner = await login(app)
     pid, build_id = await _ready_task_project(app, owner)
     r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200, r.text
-    assert shown["status"] == "running"
-    container = fake_target.containers["zl-deployed-refund-helper"]
-    assert container.labels["zerolag.template"] == "task"
-    assert container.volumes == {"zl-data-refund-helper": "/agent/data"}
+    assert shown["status"] == "running" and fake_target.containers == {}
     rt = await runtime(app, pid)
-    assert rt.deployed_container == "zl-deployed-refund-helper"
+    assert rt.deployed_container == AgentScope(pid, "deployed").name()
     assert rt.deployed_build_id == build_id
-    assert rt.agent_token_sealed is None
+    assert rt.agent_token_sealed and rt.webhook_secret_sealed
     await c.aclose()
 
 

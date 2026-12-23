@@ -4,6 +4,15 @@ feedback a chat or io agent kept in its SQLite file (`/agent/data/runs.db` on it
 tables) are copied into the project's deployed scope, ids and timestamps kept. Copied runs are
 marked `runtime_version` `"container"` and carry the build the container served.
 
+A task agent's tasks (kind `tasks`: `/agent/data/tasks.db`, the task template's `tasks`,
+`task_events`, `task_items`, `task_turns`, `task_notes` and `webhook_deliveries`) are copied
+the same way into the `native_task*` tables: task ids, event numbers and times kept (the
+other tables' own row ids are Zerolag's). Finished tasks are copied as they are; a task still
+queued or running there ends `interrupted` with the update sentence (`INTERRUPTED_UPDATE`)
+when it is copied, and its ending (final event, skipped items, webhook) is written inside
+Zerolag once the container is stopped and fully copied (`end_interrupted`). Its DBOS file
+(`dbos.sqlite`) isn't copied: nothing resumes a container's workflow.
+
 The file is read from the agent's container (`copy_from_container`, running or stopped) or,
 when the container is gone, straight from its volume (`copy_from_volume`, only the agent's
 own: its owner and project labels; through a container that is created from one of the
@@ -13,6 +22,8 @@ Every copy can be repeated. Runs are append-only: one already there is skipped. 
 switch the container is the source of truth, so conversations, memories and feedback it
 changed in place (a fact closed, feedback answered) overwrite the copies (`update=True`);
 after the switch the native rows are, and a copy only adds what is missing (`update=False`).
+A task, with `update`, is copied again whole (its row and every row hanging off it) until
+Zerolag has written its ending: from then on no copy changes it.
 When the history can't be read (the container and volume gone, Docker unreachable, the file
 too large or not the skeleton's), `LegacyUnreadable` is raised and nothing is half-moved that
 a retry wouldn't finish.
@@ -28,11 +39,25 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy import update as update_rows
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
-from zerolag.agents.models import NativeConversation, NativeFeedback, NativeMemory, NativeRun
+from zerolag.agents.models import (
+    NativeConversation,
+    NativeFeedback,
+    NativeMemory,
+    NativeRun,
+    NativeTask,
+    NativeTaskEvent,
+    NativeTaskItem,
+    NativeTaskNote,
+    NativeTaskTurn,
+    NativeWebhookDelivery,
+)
+from zerolag.agents.task.messages import INTERRUPTED_UPDATE
+from zerolag.agents.task.store import END_KEY, TERMINAL
 from zerolag.builder.models import Project
 from zerolag.generate.models import Build
 from zerolag.runtime import images
@@ -48,6 +73,8 @@ from zerolag.runtime.target import (
 log = logging.getLogger(__name__)
 
 LEGACY_DB = f"{AGENT_DATA}/runs.db"
+TASKS_DB = f"{AGENT_DATA}/tasks.db"  # a task agent's (kind `tasks`)
+FILES = {"runs": LEGACY_DB, "tasks": TASKS_DB}
 CONTAINER_VERSION = "container"
 MOVE_FAILED_MESSAGE = "This agent's history couldn't be moved yet. Try again later."
 BATCH = 500  # rows per INSERT (well under Postgres' parameter limit)
@@ -74,6 +101,8 @@ class CopyReport:
     conversations: int
     memories: int
     feedback: int
+    tasks: int = 0  # a task agent's tasks added or changed
+    interrupted: int = 0  # of those, the ones still queued or running there
 
 
 NOTHING = CopyReport(0, 0, 0, 0)
@@ -86,23 +115,47 @@ async def copy_from_container(
     build_id: str | None = None,
     *,
     update: bool = True,
+    kind: str = "runs",
 ) -> CopyReport:
     """Copy `container`'s history into `project_id`'s deployed scope. `build_id` is the build
     the container served (default: the record's `deployed_build_id`); `update` (before the
-    switch) lets the container's changed rows overwrite their copies."""
+    switch) lets the container's changed rows overwrite their copies; `kind` is `runs` (a
+    chat or io agent's runs.db) or `tasks` (a task agent's tasks.db)."""
+    data = await _container_file(app, container, kind)
+    return await _import(app, project_id, data, build_id, update, container, kind)
+
+
+async def _container_file(app: Any, container: str, kind: str) -> bytes:
     try:
-        data = await app.state.target.read_file(container, LEGACY_DB)
+        data = await app.state.target.read_file(container, FILES[kind])
     except Exception as e:  # Docker unreachable, the file too large, a daemon error
         log.warning("could not read %s's history: %r", container, e)
         raise LegacyUnreadable from e
     if data is None:
         log.warning("%s or its history file is missing", container)
         raise LegacyUnreadable
-    return await _import(app, project_id, data, build_id, update, container)
+    return data
+
+
+async def unfinished_tasks(app: Any, container: str) -> int:
+    """How many tasks a task container still has queued or running (its tasks.db, read
+    now). `LegacyUnreadable` when the file can't be read."""
+    data = await _container_file(app, container, "tasks")
+    try:
+        return await asyncio.to_thread(_count_unfinished, data)
+    except (sqlite3.Error, ValueError, TypeError) as e:
+        log.warning("%s's tasks file can't be read: %r", container, e)
+        raise LegacyUnreadable from e
 
 
 async def copy_from_volume(
-    app: Any, project_id: str, slug: str, build_id: str | None = None, *, update: bool = True
+    app: Any,
+    project_id: str,
+    slug: str,
+    build_id: str | None = None,
+    *,
+    update: bool = True,
+    kind: str = "runs",
 ) -> CopyReport | None:
     """Copy the history on the agent's `zl-data-<slug>` volume (its container is gone). None
     when there is no such volume of Zerolag's, or the project is gone: there is nothing to
@@ -116,14 +169,17 @@ async def copy_from_volume(
     owner_id, tags = await _volume_source(app, project_id, slug, build_id)
     if owner_id is None:
         return None  # the project is gone: there is no agent to move it into
+    path = FILES[kind]
     for tag in tags:
-        read = await _read_volume(app, volume, tag, owner_id, project_id)
+        read = await _read_volume(app, volume, path, tag, owner_id, project_id)
         if read is not _NO_IMAGE:
             break
     else:
         own = await _own_image(app)
         read = (
-            _NO_IMAGE if own is None else await _read_volume(app, volume, own, owner_id, project_id)
+            _NO_IMAGE
+            if own is None
+            else await _read_volume(app, volume, path, own, owner_id, project_id)
         )
     if read is _NO_IMAGE:
         log.warning("no image is left to read %s through (not even the API's own)", volume)
@@ -131,20 +187,20 @@ async def copy_from_volume(
     if read is None or read is NOTHING:
         return read
     assert isinstance(read, bytes)
-    return await _import(app, project_id, read, build_id, update, volume)
+    return await _import(app, project_id, read, build_id, update, volume, kind)
 
 
 _NO_IMAGE = object()
 
 
 async def _read_volume(
-    app: Any, volume: str, image: str, owner_id: str, project_id: str
+    app: Any, volume: str, path: str, image: str, owner_id: str, project_id: str
 ) -> bytes | CopyReport | object | None:
     """The history file's bytes, `NOTHING` (no file on the volume), None (no such volume of
     this agent's) or `_NO_IMAGE` (that image isn't here)."""
     try:
         data = await app.state.target.read_volume_file(
-            volume, LEGACY_DB, image, owner_id=owner_id, project_id=project_id
+            volume, path, image, owner_id=owner_id, project_id=project_id
         )
     except ImageMissing:
         return _NO_IMAGE
@@ -173,7 +229,7 @@ async def has_deployed_rows(app: Any, project_id: str) -> bool:
     async with app.state.sessionmaker() as s:
         clauses = [
             exists().where(m.project_id == project_id, m.env == "deployed", m.session == "")
-            for m in (NativeRun, NativeConversation, NativeMemory, NativeFeedback)
+            for m in (NativeRun, NativeConversation, NativeMemory, NativeFeedback, NativeTask)
         ]
         return bool(await s.scalar(select(or_(*clauses))))
 
@@ -202,8 +258,16 @@ async def _volume_source(
 
 
 async def _import(
-    app: Any, project_id: str, data: bytes, build_id: str | None, update: bool, source: str
+    app: Any,
+    project_id: str,
+    data: bytes,
+    build_id: str | None,
+    update: bool,
+    source: str,
+    kind: str = "runs",
 ) -> CopyReport:
+    if kind == "tasks":
+        return await _import_tasks(app, project_id, data, build_id, update, source)
     try:
         tables = await asyncio.to_thread(_read_sqlite, data)
     except (sqlite3.Error, ValueError, TypeError) as e:
@@ -387,3 +451,334 @@ async def _copy(s: Any, model: Any, rows: list[dict[str, Any]], update: bool) ->
         result = await s.execute(stmt.returning(model.id))
         touched += len(result.all())
     return touched
+
+
+# --- a task agent's tasks -------------------------------------------------------------------
+
+_TASK_TABLES = (
+    ("tasks", "seq"),
+    ("task_events", "id"),
+    ("task_items", 'task_id, "index"'),
+    ("task_turns", "id"),
+    ("task_notes", "id"),
+    ("webhook_deliveries", "id"),
+)
+# A copied task's own columns: everything but its scope and id (compared to tell a change).
+_TASK_COLUMNS = (
+    "shape", "status", "input", "instruction", "limits", "tokens_in", "tokens_out", "cost_usd",
+    "tool_calls", "running_s", "counted_until", "event_seq", "result", "error", "workflow_id",
+    "app_version", "webhook_url", "idempotency_key", "plan_snapshot", "build_id",
+    "runtime_version", "created_at", "started_at", "finished_at",
+)  # fmt: skip
+
+
+def _read_tasks_sqlite(data: bytes) -> dict[str, list[dict[str, Any]]]:
+    """Every row of the task template's six tables (one an older agent never made reads as
+    empty)."""
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "tasks.db"
+        path.write_bytes(data)
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            db.row_factory = sqlite3.Row
+            present = {
+                r["name"] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            out: dict[str, list[dict[str, Any]]] = {}
+            for table, order in _TASK_TABLES:
+                if table not in present:
+                    out[table] = []
+                    continue
+                out[table] = [
+                    dict(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY {order}")
+                ]
+            return out
+        finally:
+            db.close()
+
+
+def _count_unfinished(data: bytes) -> int:
+    tasks = _read_tasks_sqlite(data)["tasks"]
+    return sum(1 for t in tasks if t.get("status") not in TERMINAL)
+
+
+def _value(raw: Any) -> Any:
+    """A JSON column as the template stored it (text on SQLite; SQL NULL is None)."""
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+@dataclass
+class _Existing:
+    seq: int
+    status: str
+    finished_at: datetime | None
+    ended: bool  # its final event is stored inside Zerolag: no copy changes it
+
+
+def _task_values(
+    r: dict[str, Any],
+    scope: dict[str, str],
+    build_id: str | None,
+    events: list[dict[str, Any]],
+    existing: _Existing | None,
+    now: datetime,
+) -> dict[str, Any]:
+    """A container's task as a `native_tasks` row; one still queued or running ends
+    `interrupted` with the update sentence (at the time of its first copy)."""
+    status = r["status"]
+    ended = status in TERMINAL
+    if ended:
+        finished = _when(r.get("finished_at"))
+    elif existing is not None and existing.status == "interrupted" and existing.finished_at:
+        finished = existing.finished_at  # copied before: the same ending
+    else:
+        finished = now
+    event_seq = r.get("event_seq")
+    if event_seq is None:  # an agent made before the counter: its last event's number
+        event_seq = max((e["seq"] for e in events), default=0)
+    return {
+        **scope,
+        "id": r["id"],
+        "shape": r["shape"],
+        "status": status if ended else "interrupted",
+        "input": _value(r.get("input")),
+        "instruction": r.get("instruction"),
+        "limits": _value(r.get("limits")),
+        "tokens_in": r.get("tokens_in") or 0,
+        "tokens_out": r.get("tokens_out") or 0,
+        "cost_usd": r.get("cost_usd") or 0.0,
+        "tool_calls": r.get("tool_calls") or 0,
+        "running_s": r.get("running_s") or 0.0,
+        "counted_until": r.get("counted_until"),
+        "event_seq": int(event_seq),
+        "result": _value(r.get("result")),
+        "error": r.get("error") if ended else INTERRUPTED_UPDATE,
+        "workflow_id": r.get("workflow_id"),
+        "app_version": r.get("app_version"),
+        "webhook_url": r.get("webhook_url"),
+        "idempotency_key": r.get("idempotency_key"),
+        "plan_snapshot": _value(r.get("plan_snapshot")),
+        "build_id": build_id,
+        "runtime_version": CONTAINER_VERSION,
+        "created_at": _when(r["created_at"]),
+        "started_at": _when(r.get("started_at")),
+        "finished_at": finished,
+    }
+
+
+_CHILD_TABLES = ("task_events", "task_items", "task_turns", "task_notes", "webhook_deliveries")
+
+
+def _by_task(tables: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, list[dict]]]:
+    """Each child table's rows, grouped by their task (in the container's order)."""
+    out: dict[str, dict[str, list[dict]]] = {t: {} for t in _CHILD_TABLES}
+    for table in _CHILD_TABLES:
+        for r in tables[table]:
+            out[table].setdefault(r["task_id"], []).append(r)
+    return out
+
+
+def _children(
+    grouped: dict[str, dict[str, list[dict]]], task_id: str, pk: int
+) -> list[tuple[Any, list[dict[str, Any]]]]:
+    """The rows hanging off one task, in the container's order (their row ids are made
+    here)."""
+
+    def of(table: str) -> list[dict[str, Any]]:
+        return grouped[table].get(task_id, [])
+
+    return [
+        (
+            NativeTaskEvent,
+            [
+                {"task_pk": pk, "seq": e["seq"], "type": e["type"], "key": e.get("key"),
+                 "data": _value(e.get("data")), "at": _when(e["at"])}
+                for e in of("task_events")
+            ],
+        ),
+        (
+            NativeTaskItem,
+            [
+                {"task_pk": pk, "index": i["index"], "input": _value(i.get("input")),
+                 "status": i.get("status") or "queued", "result": _value(i.get("result")),
+                 "error": i.get("error"), "usage": _value(i.get("usage"))}
+                for i in of("task_items")
+            ],
+        ),
+        (
+            NativeTaskTurn,
+            [
+                {"task_pk": pk, "step_key": t["step_key"], "messages": _value(t.get("messages")),
+                 "at": _when(t["at"])}
+                for t in of("task_turns")
+            ],
+        ),
+        (
+            NativeTaskNote,
+            [
+                {"task_pk": pk, "kind": n.get("kind") or "note", "text": n["text"],
+                 "status": n.get("status"), "sources": _value(n.get("sources")),
+                 "at": _when(n["at"])}
+                for n in of("task_notes")
+            ],
+        ),
+        (
+            NativeWebhookDelivery,
+            [
+                {"task_pk": pk, "event": d["event"], "webhook_id": d["webhook_id"],
+                 "attempt": d.get("attempt") or 1, "status_code": d.get("status_code"),
+                 "at": _when(d["at"]), "next_at": _when(d.get("next_at"))}
+                for d in of("webhook_deliveries")
+            ],
+        ),
+    ]  # fmt: skip
+
+
+async def _import_tasks(
+    app: Any, project_id: str, data: bytes, build_id: str | None, update: bool, source: str
+) -> CopyReport:
+    try:
+        tables = await asyncio.to_thread(_read_tasks_sqlite, data)
+    except (sqlite3.Error, ValueError, TypeError) as e:
+        log.warning("%s's tasks file can't be read: %r", source, e)
+        raise LegacyUnreadable from e
+    scope = {"project_id": project_id, "env": "deployed", "session": ""}
+    try:
+        async with app.state.sessionmaker() as s:
+            if build_id == UNKNOWN_BUILD:
+                build_id = None
+            elif build_id is None:
+                build_id = await s.scalar(
+                    select(AgentRuntime.deployed_build_id).where(
+                        AgentRuntime.project_id == project_id
+                    )
+                )
+            touched, interrupted = await _copy_tasks(s, tables, scope, build_id, update)
+            await s.commit()
+    except (DBAPIError, KeyError, ValueError, TypeError) as e:  # not the template's rows
+        log.warning("could not copy %s's tasks: %r", source, e)
+        raise LegacyUnreadable from e
+    report = CopyReport(0, 0, 0, 0, tasks=touched, interrupted=interrupted)
+    log.info("copied %s's tasks into %s: %s", source, project_id, report)
+    return report
+
+
+def _in_scope(scope: dict[str, str]) -> list[Any]:
+    return [
+        NativeTask.project_id == scope["project_id"],
+        NativeTask.env == scope["env"],
+        NativeTask.session == scope["session"],
+    ]
+
+
+async def _copy_tasks(
+    s: Any,
+    tables: dict[str, list[dict[str, Any]]],
+    scope: dict[str, str],
+    build_id: str | None,
+    update: bool,
+) -> tuple[int, int]:
+    """Add the container's tasks that aren't here yet, each with every row hanging off it;
+    with `update`, also copy again (row and children, replaced) each one Zerolag hasn't
+    written the ending of. (tasks added or changed, of which still unfinished there)."""
+    rows = tables["tasks"]
+    if not rows:
+        return 0, 0
+    ids = [r["id"] for r in rows]
+    has_end = exists().where(
+        and_(NativeTaskEvent.task_pk == NativeTask.seq, NativeTaskEvent.key == END_KEY)
+    )
+    found = await s.execute(
+        select(NativeTask, has_end).where(*_in_scope(scope), NativeTask.id.in_(ids))
+    )
+    current = {t.id: (t, bool(ended)) for t, ended in found.all()}
+    # An idempotency key a task made inside Zerolag took meanwhile stays with that task.
+    keys = [r["idempotency_key"] for r in rows if r.get("idempotency_key")]
+    taken = (
+        dict(
+            (
+                await s.execute(
+                    select(NativeTask.idempotency_key, NativeTask.id).where(
+                        *_in_scope(scope), NativeTask.idempotency_key.in_(keys)
+                    )
+                )
+            ).all()
+        )
+        if keys
+        else {}
+    )
+    now = datetime.now(UTC)
+    grouped = _by_task(tables)
+    touched = interrupted = 0
+    for r in rows:
+        events = grouped["task_events"].get(r["id"], [])
+        have = current.get(r["id"])
+        existing = (
+            _Existing(have[0].seq, have[0].status, have[0].finished_at, have[1]) if have else None
+        )
+        if existing is not None and (existing.ended or not update):
+            continue
+        values = _task_values(r, scope, build_id, events, existing, now)
+        if taken.get(values["idempotency_key"], r["id"]) != r["id"]:
+            values["idempotency_key"] = None
+        if existing is None:
+            pk = await s.scalar(insert(NativeTask).values(values).returning(NativeTask.seq))
+            changed = True
+        else:
+            pk = existing.seq
+            old = have[0]
+            changed = any(getattr(old, c) != values[c] for c in _TASK_COLUMNS)
+            if changed:
+                await s.execute(
+                    update_rows(NativeTask)
+                    .where(NativeTask.seq == pk)
+                    .values({c: values[c] for c in _TASK_COLUMNS})
+                )
+            for model in (
+                NativeTaskEvent,
+                NativeTaskItem,
+                NativeTaskTurn,
+                NativeTaskNote,
+                NativeWebhookDelivery,
+            ):
+                await s.execute(delete(model).where(model.task_pk == pk))
+        for model, children in _children(grouped, r["id"], pk):
+            for start in range(0, len(children), BATCH):
+                await s.execute(insert(model).values(children[start : start + BATCH]))
+        if changed:
+            touched += 1
+            interrupted += int(r["status"] not in TERMINAL)
+    return touched, interrupted
+
+
+async def end_interrupted(app: Any, project_id: str) -> int:
+    """Write the ending of the agent's copied tasks that a move ended `interrupted`: their
+    final event, their unfinished items skipped and their webhook (sent once, from inside
+    Zerolag, signed with the agent's secret). Run once the container is stopped and its
+    tasks fully copied; a task already ended so is left alone. How many were ended."""
+    from zerolag.agents.task import durable  # lazy: the runtime imports much
+
+    has_end = exists().where(
+        and_(NativeTaskEvent.task_pk == NativeTask.seq, NativeTaskEvent.key == END_KEY)
+    )
+    scope = {"project_id": project_id, "env": "deployed", "session": ""}
+    async with app.state.sessionmaker() as s:
+        q = (
+            select(NativeTask)
+            .where(
+                *_in_scope(scope),
+                NativeTask.runtime_version == CONTAINER_VERSION,
+                NativeTask.status == "interrupted",
+                ~has_end,
+            )
+            .order_by(NativeTask.seq)
+        )
+        found = list((await s.scalars(q)).all())
+    ended = 0
+    for task in found:
+        try:
+            await durable.end_outside(app, task, "interrupted", task.error or INTERRUPTED_UPDATE)
+            ended += 1
+        except Exception:
+            log.exception("could not end a moved task")
+    return ended

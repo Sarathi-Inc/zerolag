@@ -1,11 +1,13 @@
-"""Deploying agents: a chat or io agent is served inside Zerolag (the native router) and a
-long-running (`task`) agent is a FakeTarget container; the public proxy at /agents/<slug>/…
-reaches either (REST, MCP over streamable HTTP, A2A)."""
+"""Deploying agents: every agent is served inside Zerolag (the native router); the public
+proxy at /agents/<slug>/… reaches it (REST, MCP over streamable HTTP, A2A). A task agent
+deployed as a FakeTarget container is made with `container_tasks` (the deploy path from before
+plan 2, still in the code until plan 3): the container records, startup and undeploy rules
+that still apply to agents not moved yet, and that path's own failure handling."""
 
 import asyncio
 import copy
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -20,6 +22,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from test_generate_runner import PRD, Upstream, package
 
+from zerolag.agents import config as agent_config
 from zerolag.agents import router as native_router
 from zerolag.agents.scope import AgentScope
 from zerolag.assistant.runtime import seal, unseal
@@ -42,7 +45,25 @@ from zerolag.runtime.target import (
 
 PW = "correct-horse-battery"
 PUBLIC = "http://localhost:8000/agents"
-NAME = "zl-deployed-refund-helper"  # a task agent's container
+NAME = "zl-deployed-refund-helper"  # a task agent's container (deployed before plan 2)
+
+
+@contextmanager
+def task_containers():
+    """Task agents deploy as containers in the block, as they did before plan 2."""
+    before = agent_config.DEPLOYED_NATIVE
+    agent_config.DEPLOYED_NATIVE = tuple(t for t in before if t != "task")
+    try:
+        yield
+    finally:
+        agent_config.DEPLOYED_NATIVE = before
+
+
+@pytest.fixture
+def container_tasks():
+    """The whole test deploys task agents as containers (the pre-plan-2 path)."""
+    with task_containers():
+        yield
 
 
 @pytest.fixture
@@ -443,24 +464,34 @@ async def test_not_ready_is_409(app, agents):
     await c.aclose()
 
 
-async def test_no_docker_is_503_for_a_task_agent(app, upstream_mock, agents):
-    """Without Docker a task agent can't deploy; a chat agent needs no Docker."""
+async def test_no_docker_is_needed_for_any_agent(app, upstream_mock, agents):
+    """Without Docker a task agent deploys inside Zerolag, as a chat agent does; only a move
+    from a container (which needs it to read the container) is refused, before anything
+    changes."""
     from test_runtime_preview import _ready_task_project
 
     Upstream(upstream_mock)
     app.state.target.inner = Unavailable()  # under the native wrapper
     c, owner = await login(app)
     pid, _ = await _ready_task_project(app, owner)
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
-    assert r.status_code == 503 and r.json() == {"detail": UNAVAILABLE_MESSAGE}
-    assert await agent_tokens(app, owner) == []
+    r, shown = await deploy_now(app, c, pid)
+    assert r.status_code == 200 and shown["status"] == "running", shown
+    assert (await runtime(app, pid)).deployed_container == native_name(pid)
     chat, _ = await ready_project(app, owner)
     r, shown = await deploy_now(app, c, chat)
     assert r.status_code == 200 and shown["status"] == "running", shown
+
+    async with app.state.sessionmaker() as s:  # a task agent still in its container
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        rt.deployed_container = "zl-deployed-refund-helper"
+        await s.commit()
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 503 and r.json() == {"detail": UNAVAILABLE_MESSAGE}
+    assert (await runtime(app, pid)).deployed_status == "running"
     await c.aclose()
 
 
-async def test_agent_that_never_gets_healthy_fails(app, fake_target, monkeypatch):
+async def test_agent_that_never_gets_healthy_fails(app, fake_target, monkeypatch, container_tasks):
     from test_runtime_preview import _ready_task_project
 
     fake_target.app_factory = lambda env: None
@@ -548,8 +579,9 @@ async def test_a_slug_taken_concurrently_is_retried(app, upstream_mock, agents, 
 async def test_startup_marks_vanished_agents_failed(app, upstream_mock, fake_target, task_stub):
     """A task agent whose container is gone is failed; a native agent has no container and
     stays running."""
-    c, _, pid, _ = await task_deployed(app)  # "refund-helper"
-    _, _, other_pid, _ = await task_deployed(app)  # "refund-helper-2"
+    with task_containers():
+        c, _, pid, _ = await task_deployed(app)  # "refund-helper"
+        _, _, other_pid, _ = await task_deployed(app)  # "refund-helper-2"
     _, _, native_pid, _ = await deployed(app, upstream_mock)  # "refund-helper-3", no container
     kept = fake_target.containers[NAME].id
     del fake_target.containers["zl-deployed-refund-helper-2"]
@@ -602,7 +634,7 @@ async def test_local_docker_reads_env_of_managed_containers_only():
         await Unavailable().env("x")
 
 
-async def test_a_failed_redeploy_keeps_its_cause(app, fake_target, task_stub):
+async def test_a_failed_redeploy_keeps_its_cause(app, fake_target, task_stub, container_tasks):
     from zerolag.runtime.target import BuildFailed
 
     c, _, pid, _ = await task_deployed(app)
@@ -620,7 +652,9 @@ async def test_a_failed_redeploy_keeps_its_cause(app, fake_target, task_stub):
     await c.aclose()
 
 
-async def test_redeploy_of_a_new_build_keeps_the_previous_image(app, fake_target, task_stub):
+async def test_redeploy_of_a_new_build_keeps_the_previous_image(
+    app, fake_target, task_stub, container_tasks
+):
     c, owner, pid, _ = await task_deployed(app)
     old_image = fake_target.containers[NAME].image
     deployed_build = (await runtime(app, pid)).deployed_build_id
@@ -700,7 +734,9 @@ async def test_builds_stop_on_shutdown_even_if_deploy_shutdown_fails(app, monkey
 # --- the background part of a deploy -------------------------------------------------------
 
 
-async def test_a_first_deploy_that_fails_says_why(app, upstream_mock, fake_target, task_stub):
+async def test_a_first_deploy_that_fails_says_why(
+    app, upstream_mock, fake_target, task_stub, container_tasks
+):
     from test_runtime_preview import _ready_task_project
 
     from zerolag.runtime.target import BuildFailed
@@ -723,7 +759,9 @@ async def test_a_first_deploy_that_fails_says_why(app, upstream_mock, fake_targe
     await c.aclose()
 
 
-async def test_a_redeploy_that_fails_early_keeps_the_agent_and_its_key(app, fake_target, task_stub):
+async def test_a_redeploy_that_fails_early_keeps_the_agent_and_its_key(
+    app, fake_target, task_stub, container_tasks
+):
     """A rotation whose image build fails never replaced the container: the agent keeps
     serving with its old key, and the record says so (and why the redeploy failed)."""
     from zerolag.runtime.target import BuildFailed
@@ -776,7 +814,7 @@ async def test_a_native_redeploy_that_fails_keeps_the_agent_and_its_key(
     await c.aclose()
 
 
-async def test_a_vanished_image_is_built_again(app, fake_target, task_stub):
+async def test_a_vanished_image_is_built_again(app, fake_target, task_stub, container_tasks):
     c, _, pid, _ = await task_deployed(app)
     tag = fake_target.containers[NAME].image
     assert tag in app.state.agent_images
@@ -804,7 +842,9 @@ async def test_a_vanished_image_is_built_again(app, fake_target, task_stub):
     await c.aclose()
 
 
-async def test_undeploy_when_docker_errors_is_a_plain_503(app, fake_target, task_stub):
+async def test_undeploy_when_docker_errors_is_a_plain_503(
+    app, fake_target, task_stub, container_tasks
+):
     import docker.errors
 
     c, _, pid, _ = await task_deployed(app)
@@ -822,7 +862,8 @@ async def test_undeploy_when_docker_errors_is_a_plain_503(app, fake_target, task
 async def test_startup_removes_deployed_containers_no_record_knows(
     app, upstream_mock, fake_target, task_stub
 ):
-    c, _, pid, _ = await task_deployed(app)
+    with task_containers():
+        c, _, pid, _ = await task_deployed(app)
     _, _, native_pid, _ = await deployed(app, upstream_mock)
     labels = {"zerolag.owner": "usr_x", "zerolag.project": "prj_x"}
     await fake_target.run("zl-deployed-orphan", "img", {}, labels, "deployed")
@@ -835,7 +876,9 @@ async def test_startup_removes_deployed_containers_no_record_knows(
     await c.aclose()
 
 
-async def test_startup_removes_nothing_when_the_records_cant_be_read(app, fake_target, task_stub):
+async def test_startup_removes_nothing_when_the_records_cant_be_read(
+    app, fake_target, task_stub, container_tasks
+):
     c, _, _, _ = await task_deployed(app)
     real = app.state.sessionmaker
 
@@ -851,7 +894,7 @@ async def test_startup_removes_nothing_when_the_records_cant_be_read(app, fake_t
     await c.aclose()
 
 
-async def test_startup_marks_an_exited_agent_failed(app, fake_target, task_stub):
+async def test_startup_marks_an_exited_agent_failed(app, fake_target, task_stub, container_tasks):
     c, _, pid, _ = await task_deployed(app)
     fake_target.containers[NAME].status = "exited"
     await deploy.startup(app)
@@ -861,13 +904,14 @@ async def test_startup_marks_an_exited_agent_failed(app, fake_target, task_stub)
     await c.aclose()
 
 
-# --- long-running (`task`) agents: webhook secret, token flags, stop timeout ----------------
+# --- long-running (`task`) agents: webhook secret, token flags ------------------------------
 
 TASK_NAME = NAME
 
 
 @pytest.fixture
 def task_stub(fake_target: FakeTarget):
+    """What a task container (made with `container_tasks`) answers."""
     from test_runtime_preview import StubTaskAgent
 
     agent = StubTaskAgent()
@@ -892,13 +936,18 @@ def _secret_ok(secret: str) -> bool:
     return secret.startswith("whsec_") and len(base64.b64decode(secret[6:], validate=True)) == 24
 
 
-async def test_a_task_deploy_makes_a_webhook_secret_shown_once(app, fake_target, task_stub, caplog):
+def sealed_secret(app, rt: AgentRuntime) -> str:
+    return opened(app, rt.webhook_secret_sealed)
+
+
+async def test_a_task_deploy_makes_a_webhook_secret_shown_once(app, fake_target, caplog):
     c, owner, pid, r = await task_deployed(app)
     secret = r.json()["webhookSecret"]
     assert _secret_ok(secret)
-    container = fake_target.containers[TASK_NAME]
-    assert container.env["WEBHOOK_SECRET"] == secret
-    assert container.labels["zerolag.template"] == "task"
+    assert fake_target.containers == {}  # inside Zerolag: sealed on the record instead
+    rt = await runtime(app, pid)
+    assert rt.deployed_container == native_name(pid)
+    assert sealed_secret(app, rt) == secret and secret not in (rt.webhook_secret_sealed or "")
     again = await c.get(f"/api/projects/{pid}/deployment")
     assert "webhookSecret" not in again.json() and secret not in again.text
     [token] = await agent_tokens(app, owner)
@@ -907,45 +956,44 @@ async def test_a_task_deploy_makes_a_webhook_secret_shown_once(app, fake_target,
     await c.aclose()
 
 
-async def test_a_task_redeploy_keeps_the_secret_key_token_and_volume(app, fake_target, task_stub):
-    c, owner, pid, _ = await task_deployed(app)
-    first = fake_target.containers[TASK_NAME]
+async def test_a_task_redeploy_keeps_the_secret_key_and_token(app, fake_target):
+    c, owner, pid, first = await task_deployed(app)
+    before = await runtime(app, pid)
     again, shown = await deploy_now(app, c, pid)
     assert again.status_code == 200 and shown["status"] == "running"
     assert "webhookSecret" not in again.json() and "apiKey" not in again.json()
-    second = fake_target.containers[TASK_NAME]
-    assert second.id != first.id
-    for name in ("WEBHOOK_SECRET", "AGENT_API_KEY", "MODEL_API_KEY"):
-        assert second.env[name] == first.env[name], name
-    assert second.volumes == first.volumes == {"zl-data-refund-helper": "/agent/data"}
+    rt = await runtime(app, pid)
+    assert sealed_secret(app, rt) == first.json()["webhookSecret"]
+    assert opened(app, rt.agent_key_sealed) == first.json()["apiKey"]
+    assert opened(app, rt.agent_token_sealed) == opened(app, before.agent_token_sealed)
+    assert rt.agent_token_id == before.agent_token_id
     assert len(await agent_tokens(app, owner)) == 1
     # A new key (rotateKey) leaves the secret alone.
     rotated, _ = await deploy_now(app, c, pid, {"rotateKey": True})
     assert "webhookSecret" not in rotated.json()
-    assert fake_target.containers[TASK_NAME].env["WEBHOOK_SECRET"] == first.env["WEBHOOK_SECRET"]
+    assert sealed_secret(app, await runtime(app, pid)) == first.json()["webhookSecret"]
     await c.aclose()
 
 
-async def test_rotate_the_webhook_secret(app, fake_target, task_stub, caplog):
+async def test_rotate_the_webhook_secret(app, fake_target, caplog):
     c, _, pid, r = await task_deployed(app)
     old = r.json()["webhookSecret"]
-    key = fake_target.containers[TASK_NAME].env["AGENT_API_KEY"]
+    key = r.json()["apiKey"]
     rot = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
     assert rot.status_code == 200, rot.text
     new = rot.json()["webhookSecret"]
     assert _secret_ok(new) and new != old
-    assert "apiKey" not in rot.json()
-    await deploy.settle(app, pid)
-    container = fake_target.containers[TASK_NAME]
-    assert container.env["WEBHOOK_SECRET"] == new
-    assert container.env["AGENT_API_KEY"] == key  # the key stays
+    assert "apiKey" not in rot.json() and rot.json()["status"] == "running"
+    rt = await runtime(app, pid)  # in effect at once: nothing to settle
+    assert sealed_secret(app, rt) == new
+    assert opened(app, rt.agent_key_sealed) == key  # the key stays
     shown = (await c.get(f"/api/projects/{pid}/deployment")).json()
     assert shown["status"] == "running" and new not in json.dumps(shown)
     assert old not in caplog.text and new not in caplog.text
     await c.aclose()
 
 
-async def test_rotate_redeploys_the_deployed_build(app, fake_target, task_stub):
+async def test_rotate_keeps_the_deployed_build(app, fake_target):
     c, owner, pid, _ = await task_deployed(app)
     deployed_build = (await runtime(app, pid)).deployed_build_id
     async with app.state.sessionmaker() as s:  # a newer build, not deployed yet
@@ -962,12 +1010,43 @@ async def test_rotate_redeploys_the_deployed_build(app, fake_target, task_stub):
     await c.aclose()
 
 
+async def test_rotating_a_task_containers_secret_moves_it(app, fake_target, task_stub):
+    """A task agent not moved yet gets its new secret with the move (a deploy of the build it
+    runs): nothing in its container to rotate in place."""
+    with task_containers():
+        c, _, pid, r = await task_deployed(app)
+    old = r.json()["webhookSecret"]
+    fake_target.files[TASK_NAME] = {"/agent/data/tasks.db": _empty_tasks_db()}
+    rot = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
+    assert rot.status_code == 200, rot.text
+    new = rot.json()["webhookSecret"]
+    assert _secret_ok(new) and new != old
+    await deploy.settle(app, pid)
+    rt = await runtime(app, pid)
+    assert rt.deployed_container == native_name(pid) and sealed_secret(app, rt) == new
+    await c.aclose()
+
+
+def _empty_tasks_db() -> bytes:
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "tasks.db"
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE tasks (seq INTEGER PRIMARY KEY, id TEXT, status TEXT)")
+        db.commit()
+        db.close()
+        return path.read_bytes()
+
+
 async def test_rotate_needs_a_running_task_agent(app, upstream_mock, agents, fake_target):
     c, _, pid, out = await deployed(app, upstream_mock)  # a chat agent
     r = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
     assert r.status_code == 409
     assert r.json()["detail"] == "Only long-running agents have a webhook secret."
-    assert fake_target.containers == {}  # a chat agent has no container, so no secret
+    assert (await runtime(app, pid)).webhook_secret_sealed is None
     assert "webhookSecret" not in out
     other, _ = await login(app)
     assert (
@@ -989,13 +1068,15 @@ async def test_rotate_needs_a_deployment(app, task_stub):
 
 
 async def test_a_task_container_lost_gets_a_new_secret(app, fake_target, task_stub):
-    c, _, pid, r = await task_deployed(app)
+    with task_containers():
+        c, _, pid, r = await task_deployed(app)
     old = r.json()["webhookSecret"]
-    del fake_target.containers[TASK_NAME]
+    del fake_target.containers[TASK_NAME]  # its volume holds no tasks file
     again, shown = await deploy_now(app, c, pid)
-    assert shown["status"] == "running"
+    assert shown["status"] == "running", shown
     new = again.json()["webhookSecret"]
     assert _secret_ok(new) and new != old
+    assert sealed_secret(app, await runtime(app, pid)) == new
     await c.aclose()
 
 

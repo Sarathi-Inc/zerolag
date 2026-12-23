@@ -1,15 +1,23 @@
 """Deploying an agent, reached publicly through `/agents/<slug>/…` (see `proxy.py`), plus the
 package as a zip.
 
-A chat or io agent runs inside Zerolag (`zerolag.agents`): a deploy builds no image and starts
-no container. The record points at the agent's deployed scope (`AgentScope(project,
-"deployed").name()`), with its key and its `agent` model token sealed (so Zerolag needs
-ZEROLAG_SECRET_KEY: without it the deploy is refused before anything changes), and the router
-serves it at once. An agent deployed as a container before moves on its next deploy: its
-history is copied from the container (`agents/legacy.py`), then the container goes (its volume
-stays); a history that can't be read fails the deploy and the container keeps serving.
+Every agent (chat, io and, since plan 2, task) runs inside Zerolag (`zerolag.agents`): a deploy
+builds no image and starts no container. The record points at the agent's deployed scope
+(`AgentScope(project, "deployed").name()`), with its key and its `agent` model token sealed (so
+Zerolag needs ZEROLAG_SECRET_KEY: without it the deploy is refused before anything changes),
+and the router serves it at once. An agent deployed as a container before moves on its next
+deploy: its history is copied from the container (`agents/legacy.py`), then the container goes
+(its volume stays); a history that can't be read fails the deploy and the container keeps
+serving.
 
-A long-running (`task`) agent is a `zl-deployed-<slug>` container, as before.
+A task container's move first drains it: the public proxy answers its new tasks (REST
+`POST /v1/tasks`, MCP `start_task`, A2A messages) 503 with the template's draining sentence
+(the container's own code can't be told to drain without stopping it), and its running and
+queued tasks get up to `MOVE_WAIT_S` to end (its tasks.db read every `MOVE_POLL_S`). Then its
+tasks.db is copied and the agent switches; once the container is stopped and copied once more,
+the tasks it hadn't finished, copied as `interrupted`, get their ending and webhook from inside
+Zerolag (`legacy.end_interrupted`). The container code path below (`_finish`, `_failed`) is
+no longer reached by a deploy; plan 3 removes it with Docker.
 
 Secrets: the agent's `AGENT_API_KEY` is shown to the person once, when it is made (first
 deploy, or `rotateKey`), and only its hash is stored. Its `agent` model token is stored
@@ -18,11 +26,14 @@ environment (checked against the stored hashes); when that container is gone, ne
 made (and the new key is shown). Undeploy removes the container and revokes the token, so
 the next deploy makes a new key.
 
-A long-running (`task`) agent also gets a `WEBHOOK_SECRET` (`whsec_` + base64 of 24 random
-bytes): shown once as `webhookSecret` when it is made, kept across redeploys (read back from
-the container like the key), and rotated by `POST /deployment/webhook-secret`, which
-redeploys the deployed build with a new one. Its token carries the plan's tool-call limit and
-the long-running flag, and its container gets 30 s to stop.
+A long-running (`task`) agent also gets a webhook secret (`whsec_` + base64 of 24 random
+bytes): shown once as `webhookSecret` when it is made, kept sealed on its record
+(`webhook_secret_sealed`) and across redeploys (read back like the key: from the record, or from
+a container's `WEBHOOK_SECRET` when it moves, so receivers keep verifying with it; one that
+isn't well formed or won't open is replaced), dropped by undeploy, and rotated by
+`POST /deployment/webhook-secret`, which seals a new one and restarts nothing (each delivery
+reads the secret when it is sent). Its token carries the plan's tool-call limit and the
+long-running flag.
 
 A deploy answers at once (`deploying`, plus the key when one was made) and builds and
 starts the agent in the background, so a slow first build never loses the key to a request
@@ -73,6 +84,8 @@ from zerolag.versions.models import AgentVersion
 log = logging.getLogger(__name__)
 
 HEALTH_TIMEOUT_S = 60.0
+MOVE_WAIT_S = 300.0  # a task container's move: the longest wait for its tasks to end
+MOVE_POLL_S = 2.0  # how often its tasks are read meanwhile
 STOP_WAIT_S = 10.0  # on shutdown, how long a cancelled deploy may take to record itself
 TOKEN_NAME = "Deployed agent"
 AGENT_KEY_PREFIX = "zla_"  # recognisable (and secret-scannable) deployed agent keys
@@ -287,6 +300,8 @@ class _Plan:
     # already, or there was none to move): `legacy_copied_at` is set with the switch.
     # False while a container copy is still owed (`_retire` sets it).
     moved: bool = True
+    # What the agent being replaced kept: `runs` (a chat or io agent's runs.db) or `tasks`.
+    legacy_kind: str = "runs"
 
 
 def _sealed(key: str, settings: Any) -> str | None:
@@ -375,6 +390,7 @@ async def _prepare(
             else None
         )
         moves_history = previous_build is not None and await _native(s, previous_build)
+        legacy_kind = await _kind(s, previous_build) if previous_build is not None else "runs"
         copied = current is not None and current.legacy_copied_at is not None
         known_slug = current.slug if current else None
         s.expunge(project)
@@ -390,7 +406,9 @@ async def _prepare(
             if old_container and found is not None:
                 legacy_build_id = previous_build.id  # copied from the container, live
             else:
-                await _move_from_volume(app, project_id, known_slug, previous_build.id, previous)
+                await _move_from_volume(
+                    app, project_id, known_slug, previous_build.id, previous, legacy_kind
+                )
         old = found or {}
         slug = await _assign_slug(app, project)
     else:
@@ -439,6 +457,7 @@ async def _prepare(
             old_container=old_container,
             legacy_build_id=legacy_build_id,
             moved=legacy_build_id is None,
+            legacy_kind=legacy_kind,
         )
         runtime.deployed_status = "deploying"
         # Stored now: the key is shown in this answer, before the agent has started. Sealed
@@ -451,20 +470,34 @@ async def _prepare(
 
 
 async def _move_from_volume(
-    app: FastAPI, project_id: str, slug: str, build_id: str, previous: str | None
+    app: FastAPI,
+    project_id: str,
+    slug: str,
+    build_id: str,
+    previous: str | None,
+    kind: str = "runs",
 ) -> None:
     """The agent's container is gone (undeployed, or lost) but its history may still be on
     its volume: copy it now, before anything changes (a failure refuses the deploy). Before
     the agent was ever served inside Zerolag the volume is the source of truth; after (its
     native rows exist), only what is missing is added."""
     before_switch = not is_native(previous) and not await legacy.has_deployed_rows(app, project_id)
-    await legacy.copy_from_volume(app, project_id, slug, build_id, update=before_switch)
+    await legacy.copy_from_volume(app, project_id, slug, build_id, update=before_switch, kind=kind)
+
+
+async def _template(s: Any, build: Build) -> str:
+    plan = await agents.plan_of(s, build)
+    return str(plan.get("template") or "")
 
 
 async def _native(s: Any, build: Build) -> bool:
-    """Whether the build is a chat or io agent's (served inside Zerolag)."""
-    plan = await agents.plan_of(s, build)
-    return agent_config.is_native_template(str(plan.get("template") or ""))
+    """Whether the build is deployed inside Zerolag (every kind of agent now)."""
+    return agent_config.deploys_natively(await _template(s, build))
+
+
+async def _kind(s: Any, build: Build) -> str:
+    """What the build's container kept its history in: `tasks` (tasks.db) or `runs`."""
+    return "tasks" if await _template(s, build) == "task" else "runs"
 
 
 async def _agent_token(s: Any, plan: _Plan) -> tuple[str, ModelToken, bool]:
@@ -553,14 +586,23 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
 
 
 async def _finish_native(app: FastAPI, plan: _Plan) -> None:
-    """A chat or io agent goes live in one commit: a container's history copied first (when
-    it replaces one), the token kept or issued, key and token sealed, the record pointed at
-    the deployed scope. Then the container it replaced goes."""
+    """An agent goes live in one commit: a container's history copied first (when it
+    replaces one; a task container drained first), the token kept or issued, key, token and
+    a task agent's webhook secret sealed, the record pointed at the deployed scope. Then the
+    container it replaced goes."""
     settings = app.state.settings
+    draining = False
     try:
         if plan.old_container and plan.legacy_build_id:
+            if plan.legacy_kind == "tasks":
+                draining = True
+                await _drain(app, plan.project_id, plan.old_container)
             await legacy.copy_from_container(
-                app, plan.project_id, plan.old_container, plan.legacy_build_id
+                app,
+                plan.project_id,
+                plan.old_container,
+                plan.legacy_build_id,
+                kind=plan.legacy_kind,
             )
         retired_token: str | None = None
         async with app.state.sessionmaker() as s:
@@ -580,6 +622,9 @@ async def _finish_native(app: FastAPI, plan: _Plan) -> None:
             runtime.agent_key_hash = hash_token(plan.key)
             runtime.agent_key_sealed = seal(plan.key, settings)
             runtime.agent_token_sealed = seal(plaintext, settings)
+            runtime.webhook_secret_sealed = (
+                seal(plan.webhook_secret, settings) if plan.webhook_secret else None
+            )
             runtime.agent_token_id = token.id
             runtime.deployed_at = _now()
             runtime.last_error = None
@@ -589,8 +634,36 @@ async def _finish_native(app: FastAPI, plan: _Plan) -> None:
         log.warning("deploy of %s failed: %r", plan.project_id, e)
         await _shielded(_failed(app, plan, None, e))
         raise
+    finally:
+        if draining:
+            app.state.task_moves.discard(plan.project_id)
+    if plan.moved and plan.legacy_kind == "tasks":
+        await _end_moved(app, plan.project_id)  # copied from the volume already
     if plan.old_container:
         await _retire(app, plan, retired_token)
+
+
+async def _drain(app: FastAPI, project_id: str, container: str) -> None:
+    """Refuse the task container's new tasks (the public proxy answers them 503 while the
+    project is in `task_moves`) and wait up to `MOVE_WAIT_S` for its queued and running
+    tasks to end. A tasks file that can't be read raises `LegacyUnreadable`."""
+    app.state.task_moves.add(project_id)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + MOVE_WAIT_S
+    while await legacy.unfinished_tasks(app, container):
+        left = deadline - loop.time()
+        if left <= 0:
+            log.info("%s still has tasks after %ss: they end interrupted", container, MOVE_WAIT_S)
+            return
+        await asyncio.sleep(min(MOVE_POLL_S, left))
+
+
+async def _end_moved(app: FastAPI, project_id: str) -> None:
+    """The moved tasks that hadn't finished get their ending and webhook (once)."""
+    try:
+        await legacy.end_interrupted(app, project_id)
+    except Exception:  # the startup sweep writes what is missing
+        log.exception("could not end the tasks a move interrupted")
 
 
 async def _revoke(s: Any, token_id: str) -> None:
@@ -622,14 +695,24 @@ async def _retire(app: FastAPI, plan: _Plan, retired_token: str | None) -> None:
     if not stopped:
         return
     if plan.legacy_build_id:
+        tasks = plan.legacy_kind == "tasks"
         try:
+            # A task copied as interrupted is copied again whole (the container may have
+            # finished it since); every other row only adds what is missing.
             await legacy.copy_from_container(
-                app, plan.project_id, old, plan.legacy_build_id, update=False
+                app,
+                plan.project_id,
+                old,
+                plan.legacy_build_id,
+                update=tasks,
+                kind=plan.legacy_kind,
             )
             await _mark_moved(app, plan.project_id)
         except Exception as e:  # noqa: BLE001
             log.warning("could not copy %s's last runs; startup tries again: %r", old, e)
             return
+        if tasks:
+            await _end_moved(app, plan.project_id)
     try:
         await app.state.target.remove(old)
     except Exception as e:  # noqa: BLE001
@@ -783,6 +866,7 @@ async def _undeploy(app: FastAPI, project_id: str) -> AgentRuntime | None:
         runtime.agent_key_hash = None  # the key went with the container
         runtime.agent_key_sealed = None
         runtime.agent_token_sealed = None
+        runtime.webhook_secret_sealed = None  # as a container's went with it
         runtime.last_error = None
         await s.commit()
         await s.refresh(runtime)
@@ -849,22 +933,28 @@ async def settle(app: FastAPI, project_id: str) -> None:
             await asyncio.shield(task)
 
 
-async def _resume_move(app: FastAPI, project_id: str, slug: str) -> bool:
+async def _resume_move(app: FastAPI, project_id: str, slug: str, kind: str = "runs") -> bool:
     """Copy what a native agent's old container (or, once it is gone, its volume) still holds
-    that isn't inside Zerolag yet; only missing rows are added (the switch is behind us).
+    that isn't inside Zerolag yet; only missing rows are added (the switch is behind us),
+    except a task's, copied again whole until its ending is written (then written here).
     Whether the history is now fully moved."""
     old = container_name("deployed", slug)
+    tasks = kind == "tasks"
     try:
         if await app.state.target.status(old) != "missing":
             await app.state.target.stop(old)
             await legacy.copy_from_container(
-                app, project_id, old, legacy.UNKNOWN_BUILD, update=False
+                app, project_id, old, legacy.UNKNOWN_BUILD, update=tasks, kind=kind
             )
         else:
-            await legacy.copy_from_volume(app, project_id, slug, legacy.UNKNOWN_BUILD, update=False)
+            await legacy.copy_from_volume(
+                app, project_id, slug, legacy.UNKNOWN_BUILD, update=tasks, kind=kind
+            )
     except Exception as e:  # noqa: BLE001 - retried at the next startup
         log.warning("could not finish moving %s inside Zerolag: %r", project_id, e)
         return False
+    if tasks:
+        await _end_moved(app, project_id)
     return True
 
 
@@ -887,7 +977,13 @@ async def startup(app: FastAPI) -> None:
                     and runtime.slug
                     and runtime.legacy_copied_at is None
                 ):
-                    if await _resume_move(app, runtime.project_id, runtime.slug):
+                    build = (
+                        await s.get(Build, runtime.deployed_build_id)
+                        if runtime.deployed_build_id
+                        else None
+                    )
+                    kind = await _kind(s, build) if build is not None else "runs"
+                    if await _resume_move(app, runtime.project_id, runtime.slug, kind):
                         runtime.legacy_copied_at = _now()
                     else:
                         keep.add(container_name("deployed", runtime.slug))
@@ -959,13 +1055,42 @@ async def deploy_route(
     return await _view_of(app, runtime, key, secret)
 
 
+class _Contained(Exception):
+    """The agent still runs as a container: a rotation moves it (a deploy)."""
+
+
+async def _rotate_secret(app: FastAPI, project_id: str) -> tuple[AgentRuntime, str]:
+    """Seal a new webhook secret on a running task agent's record. Nothing restarts: each
+    delivery reads the secret when it is sent, so the next one signs with this."""
+    settings = app.state.settings
+    async with app.state.sessionmaker() as s:
+        project = await s.get(Project, project_id)
+        await _build_to_deploy(s, project, True)  # _Refused unless a running task agent
+        runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
+        assert runtime is not None
+        if not is_native(runtime.deployed_container):
+            raise _Contained
+        check_secret_key(settings)
+        secret = new_webhook_secret()
+        runtime.webhook_secret_sealed = seal(secret, settings)
+        await s.commit()
+        await s.refresh(runtime)
+        s.expunge(runtime)
+        return runtime, secret
+
+
 @router.post("/{project_id}/deployment/webhook-secret")
 async def rotate_webhook_secret(request: Request, _json: Json, project: Owned) -> dict[str, Any]:
-    """A new webhook secret for a running long-running agent: the deployed build is
-    deployed again with it (the key stays). The secret is in this answer only."""
+    """A new webhook secret for a running long-running agent, in effect at once (nothing
+    restarts; the key stays). One still running as a container is moved inside Zerolag with
+    it (a deploy of its deployed build). The secret is in this answer only."""
     app = request.app
     try:
-        runtime, key, secret = await _start_deploy(app, project.id, False, rotate_secret=True)
+        try:
+            runtime, secret = await _exclusive(app, project.id, _rotate_secret(app, project.id))
+            key = None
+        except _Contained:
+            runtime, key, secret = await _start_deploy(app, project.id, False, rotate_secret=True)
     except _Refused as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except RuntimeUnavailable as e:

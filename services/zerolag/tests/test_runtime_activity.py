@@ -18,12 +18,14 @@ from test_runtime_deploy import (  # noqa: F401 - fixtures
     _close_native,
     agents,
     bearer,
+    container_tasks,
     deploy_now,
     deployed,
     login,
     public_client,
     ready_project,
     settings,
+    task_containers,
 )
 
 from zerolag.assistant.runtime import unseal
@@ -428,9 +430,15 @@ async def test_an_unreachable_agent_is_an_error_not_a_500(
 # --- the data volume ------------------------------------------------------------------------
 
 
-async def test_the_deployed_agent_gets_its_data_volume(app, upstream_mock, fake_target):
-    """A task agent's container keeps its history on a volume of its own; a chat agent runs
-    inside Zerolag (its history is in Postgres) and its preview keeps none."""
+async def test_the_deployed_agent_gets_its_data_volume(
+    app,
+    upstream_mock,
+    fake_target,
+    container_tasks,  # noqa: F811 - the imported fixture
+):
+    """A task agent's container (deployed as before plan 2) keeps its history on a volume of
+    its own; a chat agent runs inside Zerolag (its history is in Postgres) and its preview
+    keeps none."""
     from test_runtime_preview import StubTaskAgent, _ready_task_project
 
     fake_target.app_factory = lambda env: StubTaskAgent()
@@ -676,11 +684,14 @@ def task_agent(fake_target) -> TaskAgent:
 
 
 async def deployed_task_agent(app) -> tuple[httpx.AsyncClient, str, dict[str, str]]:
+    """A task agent deployed as a container before plan 2 (not moved yet): its tasks are
+    read from the container."""
     from test_runtime_preview import _ready_task_project
 
     c, owner = await login(app)
     pid, _ = await _ready_task_project(app, owner)
-    r, shown = await deploy_now(app, c, pid)
+    with task_containers():
+        r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200 and shown["status"] == "running", shown
     return c, pid, app.state.target.containers[NAME].env
 

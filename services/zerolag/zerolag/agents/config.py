@@ -13,9 +13,11 @@ from zerolag.runtime import images
 
 # The kinds of agent whose packages run inside Zerolag (`from_files` reads them).
 NATIVE_TEMPLATES = ("chat", "io", "task")
-# The kinds whose deploys, Try sessions and build checks take the native path today: task
-# agents join as plan 2's Tasks 9-11 switch each of them over.
+# The kinds whose Try sessions and build checks take the native path today: task agents
+# join as plan 2's Tasks 10-11 switch each of them over.
 ROUTED_NATIVE = ("chat", "io")
+# The kinds deployed inside Zerolag: every kind, since plan 2 (task agents too).
+DEPLOYED_NATIVE = ("chat", "io", "task")
 CACHE_SIZE = 256
 
 
@@ -43,8 +45,13 @@ class AgentConfig:
 
 
 def is_native_template(template: str) -> bool:
-    """Whether builds of this kind are deployed, tried and checked inside Zerolag."""
+    """Whether builds of this kind are tried and checked inside Zerolag."""
     return template in ROUTED_NATIVE
+
+
+def deploys_natively(template: str) -> bool:
+    """Whether builds of this kind are deployed inside Zerolag (no container)."""
+    return template in DEPLOYED_NATIVE
 
 
 def from_files(files: Mapping[str, str]) -> AgentConfig:
