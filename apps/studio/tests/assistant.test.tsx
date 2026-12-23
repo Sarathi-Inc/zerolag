@@ -13,7 +13,7 @@ vi.mock("@/components/studio/browser/run-detail", () => ({
 
 import { MessageView, EmployeeCardView, PlanCard } from "@/components/studio/assistant/message-view";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
-import { composerLocked, currentStep, employeeButton, getIdentity, mergeMessages, type Msg } from "@/lib/assistant";
+import { composerLocked, currentStep, employeeButton, getIdentity, mergeMessages, planFinished, type Msg } from "@/lib/assistant";
 
 const msg = (id: string, kind: Msg["kind"], body: Record<string, unknown>, role: Msg["role"] = "assistant"): Msg => ({
   id,
@@ -59,6 +59,22 @@ describe("plan highlight", () => {
   });
   it("highlights nothing before progress", () => {
     expect(currentStep([plan], plan)).toBe(0);
+  });
+  it("shows every step done once the plan's job gives its answer, even unmarked ones", () => {
+    const own = { ...msg("p", "plan", { steps: ["One", "Two", "Three"] }), job_id: "j1" };
+    const mid = [own, { ...msg("a", "progress", { step: 1, text: "a" }), job_id: "j1" }];
+    expect(planFinished(mid, own)).toBe(false);
+    expect(html(own, mid)).not.toContain("Plan · Done");
+    const all = [...mid, { ...msg("r", "result", { text: "Answer" }), job_id: "j1" }];
+    expect(planFinished(all, own)).toBe(true);
+    const out = html(own, all);
+    expect(out).toContain("Plan · Done");
+    expect(out).not.toContain('data-current="true"');
+  });
+  it("is not finished by another job's answer or after a newer plan", () => {
+    const own = { ...msg("p", "plan", { steps: ["One"] }), job_id: "j1" };
+    expect(planFinished([own, { ...msg("r", "result", { text: "x" }), job_id: "j2" }], own)).toBe(false);
+    expect(planFinished([own, msg("q", "plan", { steps: ["Two"] }), msg("r", "result", { text: "x" })], own)).toBe(false);
   });
 });
 
