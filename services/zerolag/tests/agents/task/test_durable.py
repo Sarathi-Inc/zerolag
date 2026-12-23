@@ -366,3 +366,114 @@ async def test_cleanup_helper_leaves_nothing_pending(running):
     await _start(app, store, task.id)
     await cancel_everything()
     await wait_for(lambda: _is(task.id, "CANCELLED"))
+
+
+def _nothing_left_of(task_id: str) -> None:
+    """No parked or running workflow of the task here, and no hold."""
+    assert not [w for w in durable._running if w.startswith(task_id)], durable._running
+    assert task_id not in durable._stopping and task_id not in durable._in_flight
+    assert task_id not in durable._restarting
+
+
+async def test_restart_while_a_window_slot_frees_mid_hold(running):
+    """Item 0 ends during the hold (item 1 still runs): the parent starts no new item until
+    the fork, so every item runs exactly once and none is lost or left parked."""
+    app = running
+    store = await _store(app)
+    task = await new_task(
+        store, {"window": 2, "delays": [0.3, 1.5, 0.1, 0.1, 0.1]}, items=list(range(5))
+    )
+    await _start(app, store, task.id, BATCH)
+
+    async def both_running():
+        return PROBE.items[task.id] == 2
+
+    await wait_for(both_running)
+    assert await durable.restart_task(app, task.id)
+
+    async def item0_done():
+        return (await store.item_counts(task.id)).get("succeeded", 0) >= 1
+
+    await wait_for(item0_done)
+    await asyncio.sleep(0.3)
+    assert PROBE.item_runs[f"{task.id}:2"] == 0  # no new item started during the hold
+    done = await finished(store, task.id)
+    assert done.status == "succeeded" and done.workflow_id == f"{task.id}@r1"
+    assert (await store.item_counts(task.id)) == {"succeeded": 5}
+    assert PROBE.item_runs == {f"{task.id}:{i}": 1 for i in range(5)}, PROBE.item_runs
+    _nothing_left_of(task.id)
+
+
+async def test_a_task_cancelled_during_the_hold_is_not_run_again(running):
+    app = running
+    store = await _store(app)
+    task = await new_task(store, {"steps": 5, "delay": 1.0})
+    old = await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 1))  # step 0 is running
+    assert await durable.restart_task(app, task.id)
+    # the person cancels: the final status first, then the workflow
+    await store.set_status(task.id, "cancelled")
+    await durable.cancel(app, task.id)
+    await wait_for(lambda: _not_restarting(task.id))
+    await asyncio.sleep(0.5)
+    assert await steps_of(store, task.id) == [0]
+    assert (await store.get(task.id)).status == "cancelled"
+    assert await _status(old) == "CANCELLED"
+    assert await _status(f"{task.id}@r1") is None  # never forked
+    _nothing_left_of(task.id)
+
+
+async def _not_restarting(task_id):
+    return task_id not in durable._restarting
+
+
+async def test_a_restart_whose_fork_fails_is_tried_again(running, monkeypatch):
+    app = running
+    monkeypatch.setattr(durable, "RESTART_RETRY_S", (0.01, 0.01, 0.01))
+    real = durable._fork
+    calls = []
+
+    async def flaky(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the system database blinked")
+        await real(*args)
+
+    monkeypatch.setattr(durable, "_fork", flaky)
+    store = await _store(app)
+    task = await new_task(store, {"steps": 3, "delay": 0.3})
+    await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 1))
+    assert await durable.restart_task(app, task.id)
+    done = await finished(store, task.id)
+    assert done.status == "succeeded" and done.workflow_id == f"{task.id}@r1"
+    assert len(calls) == 2 and await steps_of(store, task.id) == [0, 1, 2]
+
+
+async def test_a_restart_that_keeps_failing_leaves_a_note_and_recover_finishes_it(
+    running, monkeypatch
+):
+    app = running
+    monkeypatch.setattr(durable, "RESTART_RETRY_S", (0.01, 0.01))
+    real = durable._fork
+
+    async def broken(*args):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(durable, "_fork", broken)
+    store = await _store(app)
+    task = await new_task(store, {"steps": 3, "delay": 0.3})
+    old = await _start(app, store, task.id)
+    await wait_for(lambda: _at_least(store, task.id, 1))
+    assert await durable.restart_task(app, task.id)
+    await wait_for(lambda: _not_restarting(task.id))
+    events = await store.events_after(task.id, 0)
+    assert [e.data for e in events if e.key == f"restart:{old}"] == [
+        {"text": messages.RESTART_FAILED, "sources": []}
+    ]
+    assert await _status(old) == "CANCELLED"
+    monkeypatch.setattr(durable, "_fork", real)
+    assert (await durable.recover(app)).restarted == 1  # the next start finishes it
+    done = await finished(store, task.id)
+    assert done.status == "succeeded" and done.workflow_id == f"{task.id}@r1"
+    assert await steps_of(store, task.id) == [0, 1, 2]

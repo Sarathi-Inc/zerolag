@@ -105,7 +105,9 @@ async def item_run(task_id: str, i: int) -> str:
     await store.set_item(task_id, i, status="running")
     PROBE.item_started(task_id, i)
     try:
-        await asyncio.sleep(float((task.input or {}).get("delay", 0)))
+        given = task.input or {}
+        delays = given.get("delays") or []
+        await asyncio.sleep(float(delays[i] if i < len(delays) else given.get("delay", 0)))
     finally:
         PROBE.item_ended(task_id)
     await store.set_item(task_id, i, status="succeeded", result={"i": i})

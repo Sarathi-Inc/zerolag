@@ -42,6 +42,7 @@ BAD_EVENT_ID = "Last-Event-ID must be a whole number."
 TASK_ENDED = "That task has already ended."
 NO_WEBHOOK = "That task has no webhook."
 UNEXPECTED = "Something went wrong running the agent."
+RESTART_FAILED = "This task couldn't be restarted. It carries on when Zerolag next starts."
 TEXT_TOO_LARGE = "The input or instruction is larger than 2 MB."
 
 # Each limit in plain words: a sentence never shows the request's field names.

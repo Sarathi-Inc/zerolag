@@ -132,4 +132,5 @@ async def finished(store: TaskStore, task_id: str, timeout: float = 20.0):
 
 
 async def steps_of(store: TaskStore, task_id: str) -> list[int]:
-    return [e.data["step"] for e in await store.events_after(task_id, 0) if e.type == "note"]
+    events = await store.events_after(task_id, 0)
+    return [e.data["step"] for e in events if e.type == "note" and "step" in e.data]

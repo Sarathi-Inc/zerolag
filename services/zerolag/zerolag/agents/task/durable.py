@@ -151,9 +151,7 @@ def step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
         try:
             return await live(*args, **kwargs)
         finally:
-            _in_flight[task_id] -= 1
-            if not _in_flight[task_id]:
-                del _in_flight[task_id]
+            _done_in_flight(task_id)
 
     _same_names(call, fn)
     return call  # type: ignore[return-value]
@@ -166,6 +164,12 @@ def jobs_workflow_id() -> str | None:
     from dbos import DBOS
 
     return DBOS.workflow_id
+
+
+def _done_in_flight(task_id: str) -> None:
+    _in_flight[task_id] -= 1
+    if _in_flight[task_id] <= 0:
+        del _in_flight[task_id]
 
 
 def _in_step() -> bool:
@@ -415,10 +419,18 @@ async def run_children(workflow_name: str, task_id: str, count: int, window: int
             child = f"{task_id}:item{i}"
             while len(_item_slots) >= cap and child not in _item_slots:
                 await asyncio.sleep(0.05)  # not journaled: the order of steps stays the same
+            if task_id in _stopping:
+                # A restart is under way: start no new item (like a step); the restart
+                # cancels this workflow here.
+                await asyncio.get_running_loop().create_future()
             _item_slots.add(child)
             ids.append(child)
-            with SetWorkflowID(child):
-                handles.append(await DBOS.start_workflow_async(live, task_id, i))
+            _in_flight[task_id] += 1  # the restart waits for a start under way, too
+            try:
+                with SetWorkflowID(child):
+                    handles.append(await DBOS.start_workflow_async(live, task_id, i))
+            finally:
+                _done_in_flight(task_id)
         for j in range(waited, count):
             await _wait_child(handles[j], ids[j])
     finally:
@@ -569,21 +581,62 @@ async def restart_task(app: Any, task_id: str) -> bool:
     return True
 
 
-async def _finish_restart(app: Any, task: Task, old: str) -> None:
-    from dbos import DBOS
+RESTART_RETRY_S = (1.0, 4.0, 16.0)  # waits between attempts when a restart's step fails
 
+
+async def _finish_restart(app: Any, task: Task, old: str) -> None:
     try:
         while _in_flight.get(task.id):
             await asyncio.sleep(0.05)
-        items = await _unfinished_items(task.id, WAITING)
-        await DBOS.cancel_workflow_async(old, cancel_children=True)
-        for wid in (old, *items):
-            await _stopped(wid)
-        _stopping.discard(task.id)
-        await _fork(store_of(app, task), task.id, old, items)
+        for attempt, wait_s in enumerate((*RESTART_RETRY_S, None)):
+            try:
+                await _cancel_and_fork(app, task, old)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if wait_s is None:
+                    log.exception("a task's restart failed after %d attempts", attempt + 1)
+                    await _restart_failed(app, task, old)
+                    return
+                log.warning("a task's restart failed; trying again", exc_info=True)
+                await asyncio.sleep(wait_s)
     finally:
         _stopping.discard(task.id)
         _restarting.discard(task.id)
+
+
+async def _cancel_and_fork(app: Any, task: Task, old: str) -> None:
+    """Nothing of the task is in flight and nothing new starts (`_stopping`): cancel its
+    workflow and items in DBOS, stop every parked workflow of it here, then fork it, unless
+    it ended meanwhile (a user's cancel): then it stays cancelled."""
+    from dbos import DBOS
+
+    await DBOS.cancel_workflow_async(old, cancel_children=True)
+    for wid in [w for w in _running if _base_id(w) == task.id]:
+        await _stopped(wid)
+    found = await _row(app, task.id)
+    if found is None or found[0].status in TERMINAL:
+        return
+    items = []
+    for wid in await _unfinished_items(task.id, (*WAITING, "CANCELLED")):
+        status = await DBOS.get_workflow_status_async(wid)
+        if status is not None and status.status in WAITING:
+            await DBOS.cancel_workflow_async(wid)  # not one of old's children: cancel it too
+            await _stopped(wid)
+        items.append(wid)
+    _stopping.discard(task.id)
+    await _fork(store_of(app, task), task.id, old, items)
+
+
+async def _restart_failed(app: Any, task: Task, old: str) -> None:
+    """Leave the task a note (it carries on at the next start of Zerolag: `recover` forks
+    its cancelled workflow)."""
+    try:
+        data = {"text": messages.RESTART_FAILED, "sources": []}
+        await store_of(app, task).append_event(task.id, "note", data, key=f"restart:{old}")
+    except Exception:
+        log.exception("could not note a task's failed restart")
 
 
 # --- ending from outside --------------------------------------------------------------------
