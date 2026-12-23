@@ -1747,6 +1747,7 @@ async def launch(
         raise RuntimeError("DBOS is already running in this process.")
     # Register the job kinds (`assistant` and its waiters, `employee`), and task agents'
     # workflows and steps (`register_workflow`, `register_step`).
+    import zerolag.agents.task.batch
     import zerolag.agents.task.durable
     import zerolag.agents.task.workflows
     import zerolag.assistant.tools

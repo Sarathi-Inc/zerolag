@@ -89,7 +89,7 @@ async def noop_task(task_id: str) -> str:
 
 
 @step
-async def batch_begin(task_id: str) -> list[int]:
+async def probe_batch_begin(task_id: str) -> list[int]:
     store = await _store(task_id)
     task = await store.get(task_id)
     await store.set_status(task_id, "running")
@@ -121,7 +121,7 @@ async def probe_batch_item(task_id: str, i: int) -> str:
 
 @workflow
 async def probe_batch_task(task_id: str) -> str:
-    count, window = await batch_begin(task_id)
+    count, window = await probe_batch_begin(task_id)
     await durable.run_children("agents.task.probe_batch_item", task_id, count, window)
     return await noop_end(task_id)
 

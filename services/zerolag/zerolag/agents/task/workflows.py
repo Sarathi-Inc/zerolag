@@ -34,6 +34,7 @@ leaves them out.
 """
 
 import json
+import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
@@ -61,6 +62,8 @@ from zerolag.agents.tools import (
     source_urls,
 )
 from zerolag.tools import registry
+
+log = logging.getLogger(__name__)
 
 # Test hook: the time steps see ("now"): a task's age is measured against it.
 clock: Callable[[], datetime] = lambda: datetime.now(UTC)
@@ -114,12 +117,31 @@ def task_step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
     """`durable.step`, run with the task's context: the step's first argument is the task
     id, resolved afresh each time the step runs (a redeploy, a rotated secret or a restart
     in between are all seen)."""
+    return _task_step(fn, ending=False)
 
+
+def ending_step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
+    """`task_step` for a step that ends a task or an item (`task_error`, `research_fail`,
+    a batch's `item_fail` and `item_skip`): they need only the task store, so when the
+    task's context can't be resolved (a sealed token that won't open after a secret key
+    change, a build that can't be read) they run with `store_context`, and the task never
+    stays `running`."""
+    return _task_step(fn, ending=True)
+
+
+def _task_step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F, *, ending: bool) -> F:
     async def body(task_id: str, *args: Any, **kwargs: Any) -> Any:
         found = _CTX.get()
         if found is not None and found.task_id == task_id:
             return await fn(task_id, *args, **kwargs)
-        token = _CTX.set(await task_context(durable.app(), task_id))
+        try:
+            ctx = await task_context(durable.app(), task_id)
+        except Exception:
+            if not ending:
+                raise
+            log.warning("a task's context couldn't be resolved: ending it with its store only")
+            ctx = await store_context(durable.app(), task_id)
+        token = _CTX.set(ctx)
         try:
             return await fn(task_id, *args, **kwargs)
         finally:
@@ -127,6 +149,20 @@ def task_step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
 
     durable._same_names(body, fn)
     return durable.step(body)  # type: ignore[return-value]
+
+
+async def store_context(app: Any, task_id: str) -> TaskCtx:
+    """The task's context with its store only: no build, model or secrets. Raises
+    LookupError when there's no such task (nothing is left to end)."""
+    found = await durable._row(app, task_id)
+    if found is None:
+        raise LookupError(messages.TASK_NOT_FOUND)
+    task, owner_id = found
+    ctx = TaskCtx(
+        task.id, durable.scope_of(task), owner_id, task.build_id, durable.store_of(app, task)
+    )
+    ctx.tools = ToolAdapter([])
+    return ctx
 
 
 def _spec() -> TaskSpec:
@@ -563,7 +599,7 @@ async def research_finalise(task_id: str, reason: str) -> str:
     return "stopped"
 
 
-@task_step
+@ending_step
 async def research_fail(task_id: str, error: str) -> str:
     """End `failed` with `error`; the notes stay, and are the result."""
     notes = await current().store.notes(task_id)
@@ -571,7 +607,7 @@ async def research_fail(task_id: str, error: str) -> str:
     return "failed"
 
 
-@task_step
+@ending_step
 async def task_error(task_id: str) -> str:
     """The workflow (research or batch) hit an unexpected error: end the task `failed`
     with UNEXPECTED, its final event and its webhook. A batch's unfinished items become

@@ -63,9 +63,9 @@ class NativeTaskAgent:
             idempotency_key=None,
             plan_snapshot=snapshot,
         )
+        ctx = await durable.task_ctx(self.app, task.id)
         if before is not None:
             await before(task.id)
-        ctx = await durable.task_ctx(self.app, task.id)
         await durable.start(self.app, ctx, task.id, RESEARCH)
         return task.id
 
