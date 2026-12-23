@@ -646,11 +646,11 @@ async def _finish_native(app: FastAPI, plan: _Plan) -> None:
 async def _drain(app: FastAPI, project_id: str, container: str) -> None:
     """Refuse the task container's new tasks (the public proxy answers them 503 while the
     project is in `task_moves`) and wait up to `MOVE_WAIT_S` for its queued and running
-    tasks to end. A tasks file that can't be read raises `LegacyUnreadable`."""
+    tasks to end (a read that fails counts as tasks still running)."""
     app.state.task_moves.add(project_id)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + MOVE_WAIT_S
-    while await legacy.unfinished_tasks(app, container):
+    while await _unfinished(app, container):
         left = deadline - loop.time()
         if left <= 0:
             log.info("%s still has tasks after %ss: they end interrupted", container, MOVE_WAIT_S)
@@ -658,10 +658,22 @@ async def _drain(app: FastAPI, project_id: str, container: str) -> None:
         await asyncio.sleep(min(MOVE_POLL_S, left))
 
 
+async def _unfinished(app: FastAPI, container: str) -> bool:
+    """Whether the container may still have tasks to finish. A read that fails (a file read
+    mid-write, Docker busy) counts as yes: the wait goes on, and only the copy that follows
+    it fails the move."""
+    try:
+        return await legacy.unfinished_tasks(app, container) > 0
+    except legacy.LegacyUnreadable:
+        return True
+
+
 async def _end_moved(app: FastAPI, project_id: str) -> None:
-    """The moved tasks that hadn't finished get their ending and webhook (once)."""
+    """The moved tasks that hadn't finished get their ending and webhook (once); the
+    webhooks the container still owed for the tasks it finished start again here."""
     try:
         await legacy.end_interrupted(app, project_id)
+        await legacy.resume_webhooks(app, project_id)
     except Exception:  # the startup sweep writes what is missing
         log.exception("could not end the tasks a move interrupted")
 

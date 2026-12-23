@@ -11,7 +11,7 @@ import sys
 import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +66,7 @@ class TemplateTasks:
         webhook_url: str | None = None,
         result: Any = None,
         events: int = 2,
+        delivered: int | None = 200,
     ) -> str:
         """A task the container ran up to `status`, with `events` events (plus its final one
         when it ended), a note, a plan, a model turn and, when it ended with a webhook URL,
@@ -96,18 +97,32 @@ class TemplateTasks:
             await self.store.set_item(task.id, 0, status="succeeded", result={"ok": 1})
         if status == "running":
             return task.id
-        await self.finish(task.id, status, result=result)
+        await self.finish(task.id, status, result=result, delivered=delivered)
         return task.id
 
-    async def finish(self, task_id: str, status: str = "succeeded", *, result: Any = None) -> None:
-        """End a task as the container's workflow does: status, final event, a delivery."""
+    async def finish(
+        self,
+        task_id: str,
+        status: str = "succeeded",
+        *,
+        result: Any = None,
+        delivered: int | None = 200,
+    ) -> None:
+        """End a task as the container's workflow does: status, final event and, with a
+        webhook URL, its first delivery attempt answered `delivered` (a non-2xx one is to be
+        tried again in 30 s; None: not tried yet)."""
         await self.store.set_status(
             task_id, status, result=result if result is not None else {"report": "done"}
         )
         await self.store.append_event(task_id, "status", {"status": status}, key="status:end")
         task = await self.store.get(task_id)
-        if task.webhook_url:
-            await self.store.add_delivery(task_id, status, f"{task_id}:{status}", 1, 200, None)
+        if task.webhook_url and delivered is not None:
+            await self.delivery(task_id, status, 1, delivered)
+
+    async def delivery(self, task_id: str, event: str, attempt: int, code: int | None) -> None:
+        retry = code is None or not 200 <= code < 300
+        next_at = datetime.now(UTC) + timedelta(seconds=30) if retry else None
+        await self.store.add_delivery(task_id, event, f"{task_id}:{event}", attempt, code, next_at)
 
 
 @asynccontextmanager

@@ -35,7 +35,7 @@ import logging
 import sqlite3
 import tempfile
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -717,6 +717,8 @@ async def _copy_tasks(
             _Existing(have[0].seq, have[0].status, have[0].finished_at, have[1]) if have else None
         )
         if existing is not None and (existing.ended or not update):
+            # Not copied again, but its webhook may have been tried again there since.
+            await _add_deliveries(s, grouped, r["id"], existing.seq)
             continue
         values = _task_values(r, scope, build_id, events, existing, now)
         if taken.get(values["idempotency_key"], r["id"]) != r["id"]:
@@ -751,6 +753,28 @@ async def _copy_tasks(
     return touched, interrupted
 
 
+async def _add_deliveries(
+    s: Any, grouped: dict[str, dict[str, list[dict]]], task_id: str, pk: int
+) -> None:
+    """The container's delivery attempts of this task that aren't here yet (by event and
+    attempt, as `add_delivery` dedupes them)."""
+    [(_, rows)] = [c for c in _children(grouped, task_id, pk) if c[0] is NativeWebhookDelivery]
+    if not rows:
+        return
+    have = set(
+        (
+            await s.execute(
+                select(NativeWebhookDelivery.event, NativeWebhookDelivery.attempt).where(
+                    NativeWebhookDelivery.task_pk == pk
+                )
+            )
+        ).all()
+    )
+    missing = [r for r in rows if (r["event"], r["attempt"]) not in have]
+    if missing:
+        await s.execute(insert(NativeWebhookDelivery).values(missing))
+
+
 async def end_interrupted(app: Any, project_id: str) -> int:
     """Write the ending of the agent's copied tasks that a move ended `interrupted`: their
     final event, their unfinished items skipped and their webhook (sent once, from inside
@@ -782,3 +806,49 @@ async def end_interrupted(app: Any, project_id: str) -> int:
         except Exception:
             log.exception("could not end a moved task")
     return ended
+
+
+async def resume_webhooks(app: Any, project_id: str) -> int:
+    """Start again the webhooks the container still owed for the tasks it finished: a copied
+    ended task with a webhook URL, ended within the retry window, with no answered (2xx)
+    delivery (one retrying, one in flight, or none tried yet). Nothing in the container
+    resumes them now. The delivery starts again at attempt 1 with the same `webhook-id`
+    (`{task_id}:{event}`), so a receiver that got an earlier one dedupes; one whose delivery
+    workflow exists here already (the ending of a moved task) is left alone. Run with
+    `end_interrupted`. How many were started."""
+    from zerolag.agents.task import durable  # lazy: the runtime imports much
+
+    since = datetime.now(UTC) - timedelta(seconds=sum(durable.WEBHOOK_BACKOFF_S))
+    answered = exists().where(
+        and_(
+            NativeWebhookDelivery.task_pk == NativeTask.seq,
+            NativeWebhookDelivery.status_code >= 200,
+            NativeWebhookDelivery.status_code < 300,
+        )
+    )
+    scope = {"project_id": project_id, "env": "deployed", "session": ""}
+    async with app.state.sessionmaker() as s:
+        q = (
+            select(NativeTask)
+            .where(
+                *_in_scope(scope),
+                NativeTask.runtime_version == CONTAINER_VERSION,
+                NativeTask.status.in_(TERMINAL),
+                NativeTask.webhook_url.is_not(None),
+                NativeTask.finished_at >= since,
+                ~answered,
+            )
+            .order_by(NativeTask.seq)
+        )
+        found = list((await s.scalars(q)).all())
+    started = 0
+    for task in found:
+        ctx = durable.TaskCtx(
+            task.id, durable.scope_of(task), "", task.build_id, durable.store_of(app, task)
+        )
+        try:
+            await durable.start_webhook(app, ctx, task.id, task.status)  # deduped by its id
+            started += 1
+        except Exception:
+            log.exception("could not start a moved task's webhook")
+    return started

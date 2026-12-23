@@ -215,3 +215,21 @@ async def test_has_deployed_rows_sees_tasks(app, fake_target):
     await _copy(app, a)
     assert await legacy.has_deployed_rows(app, a["pid"])
     await a["c"].aclose()
+
+
+async def test_later_delivery_attempts_of_an_ended_task_are_copied(app, fake_target):
+    async with template_tasks() as t:
+        done = await t.task("succeeded", webhook_url=HOOK, delivered=500)
+        a = await legacy_task_agent(app, fake_target, t.bytes())
+        await _copy(app, a)
+        await t.delivery(done, "succeeded", 2, 503)
+        put_db(fake_target, t.bytes())
+        await _copy(app, a, update=False)
+        await t.delivery(done, "succeeded", 3, 200)
+        put_db(fake_target, t.bytes())
+        await _copy(app, a)
+    rows = await native_store(app, a["pid"]).deliveries(done)
+    assert [(d.attempt, d.status_code) for d in rows] == [(1, 500), (2, 503), (3, 200)]
+    await _copy(app, a)
+    assert len(await native_store(app, a["pid"]).deliveries(done)) == 3
+    await a["c"].aclose()

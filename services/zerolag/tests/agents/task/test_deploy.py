@@ -468,3 +468,152 @@ async def test_startup_finishes_a_task_move_whose_last_copy_failed(
     assert await store.event_seq(busy, "status:end") is not None
     assert (await store.get(busy)).status == "interrupted"
     await c.aclose()
+
+
+# --- fix round 1 ----------------------------------------------------------------------------
+
+
+async def test_webhooks_the_container_owed_start_again_at_the_move(
+    app, running, fake_target, quick_move, hooks
+):
+    """A finished task whose delivery was being retried (a 500, next try due) and one whose
+    first attempt never started get their webhook at the move, once each, signed with the
+    container's secret; one already answered 2xx gets none."""
+    async with template_tasks() as t:
+        retrying = await t.task("succeeded", webhook_url=HOOK, delivered=500)
+        untried = await t.task("failed", webhook_url=HOOK, delivered=None)
+        answered = await t.task("succeeded", webhook_url=HOOK)
+        db = t.bytes()
+    a = await legacy_task_agent(app, fake_target, db)
+    _r, shown = await deploy_now(app, a["c"], a["pid"])
+    assert shown["status"] == "running", shown
+
+    def sent_for(task_id):
+        return [q for q in hooks if q.headers["webhook-id"].startswith(task_id)]
+
+    await _until(lambda: _true(sent_for(retrying) and sent_for(untried)))
+    await asyncio.sleep(0.3)  # a second one would show
+    [again] = sent_for(retrying)
+    [first] = sent_for(untried)
+    for q, task_id, status in ((again, retrying, "succeeded"), (first, untried, "failed")):
+        assert webhooks.verify(SECRET, q.headers, q.content)
+        assert q.headers["webhook-id"] == f"{task_id}:{status}"  # receivers dedupe on it
+    assert sent_for(answered) == []
+    await a["c"].aclose()
+
+
+async def _true(value):
+    return bool(value)
+
+
+async def test_a_failed_poll_keeps_the_wait_going(
+    app, running, fake_target, quick_move, monkeypatch
+):
+    """A tasks file read mid-write (or Docker busy) while waiting isn't a failed move: the
+    wait goes on; only the copy after it must read."""
+    quick_move(5)
+    async with template_tasks() as t:
+        busy = await t.task("running")
+        a = await legacy_task_agent(app, fake_target, t.bytes())
+        real = legacy.unfinished_tasks
+        polls = []
+
+        async def torn_once(app_, container):
+            polls.append(container)
+            if len(polls) == 1:
+                raise legacy.LegacyUnreadable
+            return await real(app_, container)
+
+        monkeypatch.setattr(legacy, "unfinished_tasks", torn_once)
+        r = await a["c"].post(f"/api/projects/{a['pid']}/deploy", json={})
+        assert r.status_code == 200
+        await _until(lambda: _true(len(polls) >= 2))
+        await t.finish(busy, "succeeded")
+        put_db(fake_target, t.bytes())
+        await deploy.settle(app, a["pid"])
+    rt = await runtime(app, a["pid"])
+    assert rt.deployed_status == "running" and rt.last_error is None
+    assert rt.deployed_container == AgentScope(a["pid"], "deployed").name()
+    assert (await native_store(app, a["pid"]).get(busy)).status == "succeeded"
+    await a["c"].aclose()
+
+
+async def test_recovery_leaves_an_unfinished_move_to_the_deploy(
+    app, running, fake_target, quick_move, monkeypatch
+):
+    """The API's startup runs the task recovery before the deploys' move resumption: its
+    sweeps leave a move's copied tasks alone, so the second copy still sees what the
+    container did in its last seconds (the two-failure case: last copy failed, then a
+    restart)."""
+    async with template_tasks() as t:
+        busy = await t.task("running", webhook_url=HOOK)
+        a = await legacy_task_agent(app, fake_target, t.bytes())
+        c, pid = a["c"], a["pid"]
+        real = legacy.copy_from_container
+
+        async def second_fails(app_, project_id, container, build_id=None, *, update=True, kind="runs"):  # fmt: skip
+            if not getattr(second_fails, "done", False):
+                second_fails.done = True
+                return await real(app_, project_id, container, build_id, update=update, kind=kind)
+            raise legacy.LegacyUnreadable
+
+        monkeypatch.setattr(legacy, "copy_from_container", second_fails)
+        await deploy_now(app, c, pid)
+        assert (await runtime(app, pid)).legacy_copied_at is None
+        # It finished during the container's stop grace.
+        await t.finish(busy, "succeeded", delivered=None)
+        put_db(fake_target, t.bytes())
+    monkeypatch.setattr(legacy, "copy_from_container", real)
+    store = native_store(app, pid)
+    report = await durable.recover(app)
+    assert report.ends_written == 0 and report.webhooks_started == 0
+    assert await store.event_seq(busy, "status:end") is None
+    await deploy.startup(app)
+    got = await store.get(busy)
+    assert got.status == "succeeded" and got.error is None  # the container's own ending
+    assert (await store.events_after(busy, 0))[-1].data == {"status": "succeeded"}
+    assert (await runtime(app, pid)).legacy_copied_at is not None
+    await c.aclose()
+
+
+async def test_revert_and_the_v1_deploy_reach_the_native_task_deploy(
+    app, running, fake_target, no_containers, client
+):
+    from test_outside_routes import _auth
+    from test_personal_tokens import _make
+
+    from zerolag.generate.models import Build as BuildRow
+    from zerolag.generate.models import BuildFile
+    from zerolag.versions import store as versions
+
+    c, owner = await login(app)
+    pid, first = await _ready_task_project(app, owner)
+    async with app.state.sessionmaker() as s:
+        b1 = await s.get(BuildRow, first)
+        await versions.add_version(s, b1, "plan", app.state.settings)
+        b2 = BuildRow(project_id=pid, owner_id=owner, prd_version=1, status="ready")
+        s.add(b2)
+        await s.flush()
+        files = await s.scalars(select(BuildFile).where(BuildFile.build_id == first))
+        s.add_all(BuildFile(build_id=b2.id, path=f.path, content=f.content) for f in files)
+        await versions.add_version(s, b2, "plan", app.state.settings)
+        await s.commit()
+        second = b2.id
+    _t, token = await _make(app, owner, permissions=["deploy"], confirm_risky=False)
+    r = await client.post(f"/v1/agents/{pid}/deploy", headers=_auth(token))
+    assert r.status_code == 202, r.text
+    await settle_all(app)
+    rt = await runtime(app, pid)
+    assert rt.deployed_build_id == second and rt.deployed_status == "running"
+    assert rt.deployed_container == AgentScope(pid, "deployed").name()
+    secret = sealed_secret(app, rt)
+
+    r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
+    assert r.status_code == 200, r.text
+    await settle_all(app)
+    rt = await runtime(app, pid)
+    assert rt.deployed_build_id == first and rt.deployed_status == "running"
+    assert rt.deployed_container == AgentScope(pid, "deployed").name()
+    assert sealed_secret(app, rt) == secret and rt.agent_token_sealed
+    assert fake_target.containers == {}
+    await c.aclose()

@@ -959,6 +959,23 @@ async def _cancel_old_webhooks() -> int:
     return cancelled
 
 
+def _not_moving() -> Any:
+    """Leaves out the tasks copied from a task container whose move isn't finished yet (its
+    agent's `legacy_copied_at` still empty): the move ends them and starts their webhooks
+    itself once its last copy is in (`legacy.end_interrupted`, `resume_webhooks`), and that
+    copy may still change them. The API's startup runs this recovery before the deploys'
+    (which resume such moves), so without this a sweep could end one too early."""
+    from sqlalchemy import exists, or_
+
+    from zerolag.agents.legacy import CONTAINER_VERSION
+    from zerolag.runtime.models import AgentRuntime
+
+    moving = exists().where(
+        AgentRuntime.project_id == NativeTask.project_id, AgentRuntime.legacy_copied_at.is_(None)
+    )
+    return or_(NativeTask.runtime_version != CONTAINER_VERSION, ~moving)
+
+
 async def _sweep_ends(app: Any, now: datetime) -> tuple[int, int]:
     """Ended tasks without their final `status` event: a stop came between the status and
     the event. Write it from the row and start the webhook when the ending is inside the
@@ -975,7 +992,7 @@ async def _sweep_ends(app: Any, now: datetime) -> tuple[int, int]:
     async with app.state.sessionmaker() as db:
         q = (
             select(NativeTask)
-            .where(NativeTask.status.in_(TERMINAL), ~has_end)
+            .where(NativeTask.status.in_(TERMINAL), ~has_end, _not_moving())
             .order_by(NativeTask.seq)
         )
         found = list((await db.scalars(q)).all())
@@ -1020,6 +1037,7 @@ async def _sweep_webhooks(app: Any, now: datetime) -> int:
                 NativeTask.webhook_url.is_not(None),
                 NativeTask.finished_at >= since,
                 NativeTask.seq.notin_(select(NativeWebhookDelivery.task_pk)),
+                _not_moving(),
             )
             .order_by(NativeTask.seq)
         )
