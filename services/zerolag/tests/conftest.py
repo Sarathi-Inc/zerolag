@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import os
 from collections.abc import AsyncIterator, Callable
@@ -7,6 +8,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -50,6 +52,41 @@ def side_db_name(name: str, test_db: str) -> str:
 
 def side_db(name: str) -> str:
     return side_db_name(name, make_url(TEST_DB_URL).database or "")
+
+
+async def drop_side_databases(test_db_url: str) -> list[str]:
+    """Drop every side database that belongs to this test database (`<name>_<hash>`, see
+    `side_db_name`). Files drop theirs only when they start, so without this each run left
+    them behind. The test database itself stays: the next run reuses it."""
+    test_db = make_url(test_db_url).database or ""
+    suffix = side_db_name("", test_db)  # "_<hash>"
+    admin = create_async_engine(
+        make_url(test_db_url).set(database="postgres"), isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with admin.connect() as conn:
+            names = list(
+                await conn.scalars(
+                    text(
+                        "SELECT datname FROM pg_database "
+                        "WHERE right(datname, :n) = :suffix AND datname <> :test_db"
+                    ),
+                    {"n": len(suffix), "suffix": suffix, "test_db": test_db},
+                )
+            )
+            for name in names:
+                await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    finally:
+        await admin.dispose()
+    return names
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    """At the end of each session (each xdist worker has its own), drop its side databases."""
+    try:
+        asyncio.run(drop_side_databases(TEST_DB_URL))
+    except (OSError, SQLAlchemyError) as e:  # cleanup must never fail the run
+        print(f"\nCould not drop this run's side databases: {type(e).__name__}")
 
 
 async def ensure_database(url: str) -> None:
