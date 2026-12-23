@@ -389,7 +389,7 @@ async def test_secret_never_in_the_journal_events_or_logs(running, instrument, c
             assert raw not in text
 
 
-async def test_restart_during_delivery_no_double_send(running, instrument):
+async def test_restart_during_delivery_no_double_send(running, instrument, monkeypatch):
     """Review Focus 1: an API restart while a delivery waits between attempts. The attempt
     already recorded is not sent again: the workflow resumes after it (same workflow, same
     webhook-id) and only the next attempt goes out."""
@@ -403,7 +403,7 @@ async def test_restart_during_delivery_no_double_send(running, instrument):
             waiting.set()
             await release.wait()
 
-        durable.sleeper = sleeper
+        monkeypatch.setattr(durable, "sleeper", sleeper)
         task_id = await a.start(webhook_url=HOOK)
         await asyncio.wait_for(waiting.wait(), 20)
         assert [r.status_code for r in await a.store.deliveries(task_id)] == [500]
@@ -414,7 +414,7 @@ async def test_restart_during_delivery_no_double_send(running, instrument):
         async def instant(seconds):
             return None
 
-        durable.sleeper = instant
+        monkeypatch.setattr(durable, "sleeper", instant)
         await jobs.launch(running)
         await durable.recover(running)
         rows = await deliveries(a.store, task_id, 2)
@@ -514,5 +514,82 @@ async def test_recover_writes_a_missing_end_event_and_starts_the_webhook(
         assert [(e.key, e.data) for e in events] == [("status:end", {"status": "succeeded"})]
         await asyncio.sleep(0.3)
         assert await _workflow_status(f"{stale.id}:webhook:succeeded") is None
+    finally:
+        durable.forget_check(app, store.scope)
+
+
+async def test_a_transient_failure_to_prepare_is_retried(running, instrument, monkeypatch, caplog):
+    """The delivery's context can't be resolved at attempt 2 (the database briefly away):
+    nothing is sent, the attempt is tried again on the schedule, and the webhook is delivered
+    later; nothing secret reaches the logs. The build isn't read at all."""
+    async with make_native_task_agent(
+        running, [finish()], env="deployed", webhook_secret=SECRET
+    ) as a:
+        seen = []
+        sleeps = instrument(receiver([500, 200], seen))
+        caplog.set_level(logging.DEBUG)
+        real = durable.delivery_ctx
+        calls = []
+
+        async def flaky(app, task_id):
+            calls.append(task_id)
+            if len(calls) == 2:
+                raise RuntimeError(f"connection refused ({SECRET})")
+            return await real(app, task_id)
+
+        async def no_build(*args, **kwargs):
+            raise AssertionError("a delivery must not read the build")
+
+        task = await new_task(a.store, "q", webhook_url=HOOK)
+        await a.store.set_status(task.id, "succeeded")
+        monkeypatch.setattr(durable, "delivery_ctx", flaky)
+        from zerolag.agents import config as agent_config
+
+        monkeypatch.setattr(agent_config, "for_build", no_build)
+        ctx = await workflows.store_context(running, task.id)
+        await durable.start_webhook(running, ctx, task.id, "succeeded")
+        wid = f"{task.id}:webhook:succeeded"
+        await _until_status(wid, "SUCCESS")
+        assert await (await DBOS.retrieve_workflow_async(wid)).get_result() == "done"
+        rows = await a.store.deliveries(task.id)
+        # attempt 2 was never recorded: it sent nothing; attempt 3 got the 200
+        assert [(r.attempt, r.status_code) for r in rows] == [(1, 500), (3, 200)]
+        assert len(seen) == 2
+        assert len(calls) == 3 and sleeps == [30, 120]
+        assert SECRET not in caplog.text and SECRET.removeprefix("whsec_") not in caplog.text
+        assert "couldn't be prepared" in caplog.text
+
+
+async def test_recover_writes_the_end_while_the_workflow_waits(running, instrument, monkeypatch):
+    """A task cut between its terminal status and `status:end` while its workflow is parked
+    in a long wait: `recover` doesn't wait for it to wake (that can take a day); it writes
+    the end event from the row and starts the webhook, once."""
+    app = running
+    seen = []
+    instrument(receiver([200], seen))
+    project_id, _ = await make_project(app)
+    store = store_for(app, project_id, env="check", session="chk_wait")
+    durable.register_check(
+        app, store.scope, durable.CheckSecrets(model_token="t", webhook_secret=SECRET)
+    )
+    try:
+        task = await new_task(store, {"steps": 1, "delay": 60}, webhook_url=HOOK)
+        ctx = await durable.task_ctx(app, task.id)
+        wid = await durable.start(app, ctx, task.id, "agents.task.noop_task")
+        await _until_status(wid, "PENDING")
+        deadline = time.monotonic() + 20
+        while not [e for e in await store.events_after(task.id, 0) if e.type == "note"]:
+            assert time.monotonic() < deadline
+            await asyncio.sleep(0.05)  # its step is in its long wait
+        await store.set_status(task.id, "failed", error=messages.UNEXPECTED)  # then the cut
+        report = await durable.recover(app)
+        assert (report.ends_written, report.webhooks_started) == (1, 1)
+        assert await _workflow_status(wid) == "PENDING"  # still waiting
+        ends = [e for e in await store.events_after(task.id, 0) if e.key == "status:end"]
+        assert [e.data for e in ends] == [{"status": "failed", "error": messages.UNEXPECTED}]
+        rows = await deliveries(store, task.id, 1)
+        assert [(r.webhook_id, r.status_code) for r in rows] == [(f"{task.id}:failed", 200)]
+        again = await durable.recover(app)
+        assert (again.ends_written, again.webhooks_started) == (0, 0)
     finally:
         durable.forget_check(app, store.scope)

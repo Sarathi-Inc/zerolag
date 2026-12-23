@@ -657,17 +657,22 @@ async def webhook_attempt(task_id: str, event: str, attempt: int) -> str:
     """One attempt, recorded in `native_webhook_deliveries`. The destination is checked again
     each time (a name can start to resolve to a private address): a refused attempt sends
     nothing and is recorded with no status. The secret is the agent's, unsealed for this
-    attempt only (`durable.task_ctx`): it never reaches the journal, an event or a log.
+    attempt only (`durable.delivery_ctx`, which reads no build): it never reaches the
+    journal, an event or a log. Any other failure to resolve it (a database that is briefly
+    away) sends nothing and is tried again on the backoff schedule.
     `done`, `retry` or `gone`."""
     from zerolag.agents.router import Unreadable
 
     try:
-        d = await durable.task_ctx(durable.app(), task_id)
+        d = await durable.delivery_ctx(durable.app(), task_id)
     except LookupError:
         return "gone"
     except Unreadable:
         log.warning("a task's webhook secret couldn't be opened: its webhook isn't sent")
         return "gone"
+    except Exception:  # noqa: BLE001  (no detail logged: it may carry the secret)
+        log.warning("a task's webhook couldn't be prepared: it is tried again later")
+        return "retry"
     task = await d.store.get(task_id)
     secret = d.webhook_secret
     if task is None or not task.webhook_url or not secret:

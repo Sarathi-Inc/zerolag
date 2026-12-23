@@ -341,6 +341,37 @@ async def task_ctx(app: Any, task_id: str) -> TaskCtx:
     return ctx
 
 
+async def delivery_ctx(app: Any, task_id: str) -> TaskCtx:
+    """What a webhook delivery needs, and only that: the task's store, its agent's webhook
+    secret (unsealed now) and public URL. No build config or model token is read, so a
+    build that can't be loaded never stops a delivery. Raises LookupError for no such task
+    and the router's `Unreadable` when the sealed secret won't open."""
+    from zerolag.agents import router
+    from zerolag.runtime.models import AgentRuntime
+
+    found = await _row(app, task_id)
+    if found is None:
+        raise LookupError(messages.TASK_NOT_FOUND)
+    task, owner_id = found
+    scope = scope_of(task)
+    ctx = TaskCtx(task.id, scope, owner_id, task.build_id, store_of(app, task))
+    if scope.env == "deployed":
+        async with app.state.sessionmaker() as db:
+            rt = await db.scalar(
+                select(AgentRuntime).where(AgentRuntime.project_id == scope.project_id)
+            )
+        if rt is not None:
+            if rt.webhook_secret_sealed:
+                ctx.webhook_secret = router.open_sealed(app, rt.webhook_secret_sealed)
+            if rt.slug:
+                ctx.public_url = app.state.settings.agent_public_url(rt.slug)
+    elif scope.env != "preview":
+        secrets = app.state.__dict__.get("native_task_checks", {}).get(scope.name())
+        if secrets is not None:
+            ctx.webhook_secret = secrets.webhook_secret
+    return ctx
+
+
 def item_window(task: Task) -> int:
     """How many of a batch task's items run at once: its agent's `item_concurrency` (1-8),
     as taken when the task was made."""
@@ -889,32 +920,27 @@ async def _cancel_old_webhooks() -> int:
 
 async def _sweep_ends(app: Any, now: datetime) -> tuple[int, int]:
     """Ended tasks without their final `status` event: a stop came between the status and
-    the event, in an ending no workflow will run again (one whose workflow still waits on
-    this version writes it itself when DBOS resumes it). Write it from the row and start the
-    webhook when the ending is inside the retry window. (written, webhooks started)."""
+    the event. Write it from the row and start the webhook when the ending is inside the
+    retry window, whatever the task's workflow is doing: one still waiting (a durable wait
+    can last a day) would write the same event, deduplicated by its key, and start the same
+    webhook, deduplicated by its workflow id. (written, webhooks started)."""
     from dbos import DBOS
+    from sqlalchemy import and_, exists
 
     since = now - timedelta(seconds=sum(WEBHOOK_BACKOFF_S))
-    ended_ok = select(NativeTaskEvent.task_pk).where(NativeTaskEvent.key == END_KEY)
+    has_end = exists().where(
+        and_(NativeTaskEvent.task_pk == NativeTask.seq, NativeTaskEvent.key == END_KEY)
+    )
     async with app.state.sessionmaker() as db:
         q = (
             select(NativeTask)
-            .where(NativeTask.status.in_(TERMINAL), NativeTask.seq.notin_(ended_ok))
+            .where(NativeTask.status.in_(TERMINAL), ~has_end)
             .order_by(NativeTask.seq)
         )
         found = list((await db.scalars(q)).all())
     written = started = 0
     for task in found:
         try:
-            status = (
-                await DBOS.get_workflow_status_async(task.workflow_id) if task.workflow_id else None
-            )
-            if (
-                status is not None
-                and status.status in WAITING
-                and (status.app_version or "") == jobs.APP_VERSION
-            ):
-                continue  # DBOS resumes it here, and its ending writes the event
             store = store_of(app, task)
             await store.append_event(task.id, "status", end_data(task), key=END_KEY)
             written += 1
