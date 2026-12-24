@@ -90,8 +90,8 @@ that removes Docker (plan 3b). Do it from the Studio, in this order:
 6. Choose **Move all**, then read the report (each agent's latest move, across every run). An
    agent that was skipped stays on its container; fix it (deploy a newer version, or deploy it
    from its page when its container is gone) and move it again. An agent reported "failed" with
-   "its old key couldn't be kept" now runs inside Zerolag with a new key: rotate its key from the
-   agent's page and hand the new key (and webhook secret, for a task agent) to the apps that use
+   "its old key couldn't be kept" now runs inside Zerolag with a new key: open the agent, rotate
+   its key (and, for a task agent, its webhook secret) and give the new one to the apps that use
    it. Every one must be moved before plan 3b.
 7. Run the release check inside the API container:
    `python -m zerolag.agents.release_check` (the image has no `uv`). It reruns the moved agents'

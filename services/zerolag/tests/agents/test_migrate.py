@@ -711,8 +711,8 @@ async def test_a_move_that_had_to_make_a_new_key_is_not_moved(app, fake_target):
     [m] = await move(app, a["owner"])
     assert (m.outcome, m.reason) == ("failed", migrate.NEW_KEY)
     assert migrate.NEW_KEY == (
-        "It was moved, but its old key couldn't be kept. Open the agent and copy its new key "
-        "to the apps that use it."
+        "It was moved, but its old key couldn't be kept. Open the agent, rotate its key and give "
+        "the new one to the apps that use it."
     )
     assert is_native((await runtime(app, a["pid"])).deployed_container)
     await a["c"].aclose()

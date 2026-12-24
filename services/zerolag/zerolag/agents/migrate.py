@@ -66,8 +66,8 @@ RUNNING = "A move is already running."
 NOT_PENDING = "This agent has nothing left to move."
 NO_DOCKER = "This copy of Zerolag can't reach Docker, so nothing can be moved from here."
 NEW_KEY = (
-    "It was moved, but its old key couldn't be kept. Open the agent and copy its new key "
-    "to the apps that use it."
+    "It was moved, but its old key couldn't be kept. Open the agent, rotate its key and give "
+    "the new one to the apps that use it."
 )
 GONE = "Its container is gone and its key can't be read. Deploy it from the agent's page instead."
 
