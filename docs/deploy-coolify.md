@@ -70,3 +70,22 @@ webhooks all point at the old address. In Coolify, give every domain its port
 
 To invite someone, use Settings, Admin in the Studio (see "Admins, invites and limits" in
 [docs/guide.md](guide.md#admins-invites-and-limits)); no restart needed.
+
+## Moving agents into Zerolag (once)
+
+Older agents still run on their own containers. Move them into Zerolag once, before the release
+that removes Docker (plan 3b). Do it from the Studio, in this order:
+
+1. Deploy this release (and plan 2's, already on `main`).
+2. Open Settings, Admin, **Move agents into Zerolag**. Move **one chat agent** first, then check
+   its runs, memory and key from outside (a call to `/agents/<slug>/…`).
+3. Move **one task agent**. Tasks it is running get up to five minutes to finish; new tasks get
+   "try again" during that time.
+4. Choose **Move all**, then read the report. An agent that was skipped stays on its container;
+   fix it (deploy a newer version) and move it again. Every one must be moved before plan 3b.
+5. Run the release check inside the API container:
+   `uv run python -m zerolag.agents.release_check`.
+6. Choose **Remove old storage** (Tidy) and confirm.
+
+`python -m zerolag.agents.migrate` prints the same report from the command line and exits 1 while
+any agent is still served by a container. It must exit 0 before the release that removes Docker.

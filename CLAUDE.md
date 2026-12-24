@@ -87,6 +87,7 @@ only the rules and the map.
 | `…/accounts/` | Sign-up, sessions, users. |
 | `…/builder/` | The builder chat: loop, prompt, plan (PRD) model, capabilities. |
 | `…/generate/` | Builds: fills a template's slots, runs checks and test cases. |
+| `…/agents/migrate.py` | The one-time move of container-served agents into Zerolag (admin routes in `migrate_routes.py`, `/api/admin/agent-moves`; read-only report: `python -m zerolag.agents.migrate`, exit 1 while any remain). |
 | `…/runtime/` | Test previews, deploys, the public agent proxy (`/agents/<slug>/…`), Docker target. |
 | `…/proxy/` | Model gateway: tokens, metering, limits (daily cap, agents' share), OpenAI conversion. |
 | `…/orgs/` | Organisations (Level 10): models, service, routes under `/api/organisation`, and `access.py` `can`, the one access check; agent routes use it today, the other owner checks move to it in plan 2. Roles are separate from `users.is_admin`. |

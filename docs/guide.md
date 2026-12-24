@@ -64,7 +64,7 @@ it failed.
 Chat, io and task agents run inside the Zerolag API process (task agents on Zerolag's own
 durable job runtime, DBOS), not as containers. They reach models only through Zerolag's
 gateway, and every call goes through the API at `http://localhost:8000/agents/<slug>/...`.
-Only an older task agent still on a container (awaiting its move on the next redeploy) uses the
+Only an older task agent still on a container (awaiting its move: Settings, Admin, Move agents into Zerolag) uses the
 `zerolag_agents` network.
 The compose file pins `ZEROLAG_RUNTIME=docker`; `inprocess` is for e2e/dev only.
 
