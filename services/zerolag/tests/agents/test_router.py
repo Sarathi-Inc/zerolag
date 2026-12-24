@@ -553,3 +553,20 @@ async def test_a2a_blocking_send_counts_once(app, settings):
         r = await sent
     assert r.status_code == 200 and "result" in r.json(), r.text
     assert runs.total == 0
+
+
+async def test_a_build_that_cant_be_read_isnt_a_task_agent(app, monkeypatch, caplog):
+    """Any failure to read the build (not only a bad file: a database away, say) falls
+    through to "not a task agent", logged without the key or the token; the app's own
+    lookup answers next."""
+    from zerolag.agents import config as agent_config
+
+    async def broken(app, build_id):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(agent_config, "for_build", broken)
+    r = native_router.Resolved(
+        AgentScope("p", "deployed"), "u", "b1", key_hash="secret-hash", model_token="zlt_secret"
+    )
+    assert await native_router._is_task_agent(app, r) is False
+    assert "zlt_secret" not in caplog.text and "secret-hash" not in caplog.text

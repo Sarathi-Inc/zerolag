@@ -487,6 +487,9 @@ async def _is_task_agent(app: FastAPI, r: Resolved) -> bool:
         config = await agent_config.for_build(app, r.build_id)
     except ValueError:
         return False  # unreadable: `_app_for` answers 409
+    except Exception as e:  # noqa: BLE001  (any other failure: `_app_for` answers it)
+        log.warning("could not read a build to tell its template: %s", type(e).__name__)
+        return False
     return config.template == "task"
 
 
