@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/studio/page-header";
 import { EmptyState } from "@/components/studio/empty-state";
 import { useSession } from "@/components/studio/session";
 import { InvitesSection } from "@/components/studio/admin/invites-section";
+import { AgentMovesSection } from "@/components/studio/admin/agent-moves";
 import { UsersSection } from "@/components/studio/admin/users-section";
 import { OrganisationsLoadError, OrganisationsSection, loadOrganisations } from "@/components/studio/admin/organisations-section";
 import { Button } from "@/components/ui/button";
@@ -134,6 +135,13 @@ export default function Page() {
             ) : (
               <Skeleton className="h-40 rounded-card" />
             )}
+          </Card>
+          <Card
+            id="moves-h"
+            title="Move agents into Zerolag"
+            description="Bring agents that still run in their own containers inside Zerolag."
+          >
+            <AgentMovesSection />
           </Card>
         </div>
       )}

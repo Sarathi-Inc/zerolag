@@ -80,3 +80,51 @@ export const makeOrganisationAdmin = (id: string, userId: string) =>
     method: "POST",
     body: { user_id: userId },
   });
+
+/** What a pending agent still needs (GET /api/admin/agent-moves). */
+export type AgentMoveGroup = "container" | "copy_owed" | "volume";
+export type AgentMoveOutcome = "moved" | "skipped" | "failed" | "tidied" | "nothing";
+
+export interface PendingAgentMove {
+  projectId: string;
+  name: string;
+  slug: string;
+  group: AgentMoveGroup;
+}
+
+export interface AgentMoveRun {
+  id: string;
+  kind: "move" | "tidy";
+  status: "running" | "done" | "interrupted";
+  startedAt: string | null;
+  finishedAt: string | null;
+  counts: Record<string, number> | null;
+}
+
+export interface AgentMoveRow {
+  projectId: string;
+  name: string;
+  group: AgentMoveGroup;
+  outcome: AgentMoveOutcome;
+  reason: string | null;
+  counts: Record<string, number> | null;
+  finishedAt: string | null;
+}
+
+export interface AgentMovesOverview {
+  docker: boolean;
+  pending: PendingAgentMove[];
+  /** the latest run of either kind, with its rows */
+  run: AgentMoveRun | null;
+  moves: AgentMoveRow[];
+  /** the latest move run on its own, so its report stays after a tidy */
+  move: { run: AgentMoveRun; moves: AgentMoveRow[] } | null;
+}
+
+export const getAgentMoves = () => api<AgentMovesOverview>("/api/admin/agent-moves");
+
+/** Move one agent, or every pending agent when no id is given. */
+export const startAgentMove = (projectId?: string) =>
+  api<{ runId: string }>("/api/admin/agent-moves/move", { method: "POST", body: projectId ? { projectId } : {} });
+
+export const startAgentTidy = () => api<{ runId: string }>("/api/admin/agent-moves/tidy", { method: "POST", body: {} });
