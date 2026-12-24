@@ -410,7 +410,9 @@ async def _prepare(
                 await _move_from_volume(
                     app, project_id, known_slug, previous_build.id, previous, legacy_kind
                 )
-        old = found or {}
+        # The container is gone (lost, or removed by hand): what was sealed on the record
+        # keeps the agent's key, token and webhook secret (each still checked below).
+        old = found if found is not None else await sealed_env(app, project_id)
         slug = await _assign_slug(app, project)
     else:
         slug = await _assign_slug(app, project)
@@ -470,6 +472,30 @@ async def _prepare(
         runtime.last_error = None
         await s.commit()
     return plan
+
+
+async def sealed_env(app: FastAPI, project_id: str) -> dict[str, str]:
+    """The agent's key, model token and webhook secret as sealed on its record, under the
+    names a container's environment uses; a value that is missing or won't open is left
+    out. The key is kept only when it matches the record's hash (`_prepare`), the token only
+    while it still fits (`_agent_token`), the secret only when well-formed."""
+    from zerolag.agents import router as native_router  # lazy: the native router imports much
+
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
+    if rt is None:
+        return {}
+    out: dict[str, str] = {}
+    for var, sealed in (
+        ("AGENT_API_KEY", rt.agent_key_sealed),
+        ("MODEL_API_KEY", rt.agent_token_sealed),
+        ("WEBHOOK_SECRET", rt.webhook_secret_sealed),
+    ):
+        try:
+            out[var] = native_router.open_sealed(app, sealed)
+        except native_router.Unreadable:
+            pass
+    return out
 
 
 async def _move_from_volume(
@@ -649,8 +675,17 @@ async def _finish_native(app: FastAPI, plan: _Plan) -> None:
 async def _drain(app: FastAPI, project_id: str, container: str) -> None:
     """Refuse the task container's new tasks (the public proxy answers them 503 while the
     project is in `task_moves`) and wait up to `MOVE_WAIT_S` for its queued and running
-    tasks to end (a read that fails counts as tasks still running)."""
+    tasks to end (a read that fails counts as tasks still running). A container that isn't
+    running (exited, or failed) can't finish any: no wait, its unfinished tasks end
+    interrupted. A status read that fails waits as before."""
     app.state.task_moves.add(project_id)
+    try:
+        status = await app.state.target.status(container)
+    except Exception:  # noqa: BLE001 - unknown: wait as for a running one
+        status = "running"
+    if status != "running":
+        log.info("%s isn't running: its unfinished tasks end interrupted", container)
+        return
     loop = asyncio.get_running_loop()
     deadline = loop.time() + MOVE_WAIT_S
     while await _unfinished(app, container):

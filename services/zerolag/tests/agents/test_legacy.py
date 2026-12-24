@@ -276,7 +276,8 @@ async def test_runs_served_before_the_switch_are_copied_too(
 
 async def test_container_gone_history_moves_from_the_volume(app, upstream_mock, fake_target):
     """The container is gone but its volume and an image of the agent's are there: the
-    history is read from the volume (through a container that is never started)."""
+    history is read from the volume (through a container that is never started), and the key
+    sealed on its record is kept."""
     Upstream(upstream_mock)
     a = await legacy_agent(app, fake_target, runs_db())
     c, pid = a["c"], a["pid"]
@@ -284,9 +285,10 @@ async def test_container_gone_history_moves_from_the_volume(app, upstream_mock, 
     fake_target.images[image_of(a)] = {}
     r = await c.post(f"/api/projects/{pid}/deploy", json={})
     assert r.status_code == 200, r.text
-    assert r.json()["apiKey"] != a["key"]  # its key went with the container
+    assert "apiKey" not in r.json()  # the sealed key is kept: no new one to show
     await deploy.settle(app, pid)
     rt = await runtime(app, pid)
+    assert rt.agent_key_hash == hash_token(a["key"])
     assert (
         rt.deployed_status == "running"
         and rt.deployed_container == AgentScope(pid, "deployed").name()
@@ -294,6 +296,24 @@ async def test_container_gone_history_moves_from_the_volume(app, upstream_mock, 
     assert rt.legacy_copied_at is not None
     assert await counts(app, pid) == {"runs": 3, "conversations": 1, "memories": 3, "feedback": 1}
     assert fake_target.containers == {} and VOLUME in fake_target.volumes
+    await c.aclose()
+
+
+async def test_container_gone_without_a_sealed_key_gets_a_new_key(app, upstream_mock, fake_target):
+    Upstream(upstream_mock)
+    a = await legacy_agent(app, fake_target, runs_db())
+    c, pid = a["c"], a["pid"]
+    del fake_target.containers[NAME]
+    fake_target.images[image_of(a)] = {}
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        rt.agent_key_sealed = None
+        await s.commit()
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["apiKey"] != a["key"]  # nothing to keep it from: a new one, shown once
+    await deploy.settle(app, pid)
+    assert (await runtime(app, pid)).agent_key_hash == hash_token(r.json()["apiKey"])
     await c.aclose()
 
 

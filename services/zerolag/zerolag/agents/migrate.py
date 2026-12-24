@@ -43,6 +43,7 @@ from zerolag.agents.scope import is_native
 from zerolag.assistant import runtime as jobs
 from zerolag.builder.models import Project
 from zerolag.generate.models import Build
+from zerolag.proxy.tokens import hash_token
 from zerolag.runtime import deploy, images
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import (
@@ -64,6 +65,11 @@ TIDY_FAILED = "Its old storage couldn't be removed; tidy again to retry."
 RUNNING = "A move is already running."
 NOT_PENDING = "This agent has nothing left to move."
 NO_DOCKER = "This copy of Zerolag can't reach Docker, so nothing can be moved from here."
+NEW_KEY = (
+    "It was moved, but its old key couldn't be kept. Open the agent and copy its new key "
+    "to the apps that use it."
+)
+GONE = "Its container is gone and its key can't be read. Deploy it from the agent's page instead."
 
 # Who the deploy history names for a move's redeploy: the Studio renders only the people
 # and tools it knows ("owner", "agent", "token", "editor", "collaborator"), and the column
@@ -263,9 +269,16 @@ async def _tidy_one(app: Any, run_id: str, project_id: str, slug: str) -> None:
             builds = list(await s.scalars(select(Build.id).where(Build.project_id == project_id)))
         for build_id in builds:
             tag = images.image_tag(slug, build_id)
-            if await app.state.target.remove_image(tag):
-                counts["images"] += 1
-            app.state.agent_images.discard(tag)
+            try:
+                removed = await app.state.target.remove_image(tag)
+            except RuntimeUnavailable:
+                raise
+            except Exception:  # noqa: BLE001 - e.g. Docker's 409 (a stopped container uses it)
+                log.warning("could not remove the image %s", tag)  # the tag only
+                outcome, reason = "failed", TIDY_FAILED
+                continue
+            counts["images"] += int(removed)
+            app.state.agent_images.discard(tag)  # gone (or never there)
     except VolumeNotTheAgents:
         outcome, reason = "failed", NOT_YOURS
     except RuntimeUnavailable:
@@ -317,6 +330,10 @@ async def _tidy_shared(app: Any) -> dict[str, int]:
             if rt.deployed_container is not None and not is_native(rt.deployed_container):
                 keep.add(rt.deployed_container)
             if rt.slug and _busy(app, rt):
+                keep.add(container_name("deployed", rt.slug))
+            if rt.slug and is_native(rt.deployed_container) and rt.legacy_copied_at is None:
+                # served inside Zerolag, its old container kept until the copy works
+                # (`deploy.startup`, `deploy._resume_move`)
                 keep.add(container_name("deployed", rt.slug))
     try:
         out["orphan_containers"] = await target.remove_orphans("deployed", keep)
@@ -415,10 +432,18 @@ async def _move_container(app: Any, rt: AgentRuntime) -> tuple[str, str | None, 
         await agent_config.for_build(app, build_id)
     except ValueError:
         return "skipped", CANT_RUN, {}
+    async with app.state.sessionmaker() as s:
+        build = await s.get(Build, build_id)
+        # A build the redeploy would put in a container again is no move.
+        if build is None or not await deploy._native(s, build):
+            return "skipped", CANT_RUN, {}
+        kind = await deploy._kind(s, build)
+    if not await _keys_readable(app, rt, kind):
+        return "skipped", GONE, {}
     before = await _rows(app, rt.project_id)
     started: list[asyncio.Task[Any]] = []  # the deploy's task, taken before it can finish
     try:
-        await deploy._start_deploy(
+        _rt, new_key, new_secret = await deploy._start_deploy(
             app, rt.project_id, rotate_key=False, build_id=build_id, actor=ACTOR, task_out=started
         )
     except RuntimeUnavailable:  # no Docker, no secret key, or the history unreadable
@@ -428,7 +453,8 @@ async def _move_container(app: Any, rt: AgentRuntime) -> tuple[str, str | None, 
             return "skipped", BUSY, {}
         raise  # recorded as unfinished (`_move_one`)
     task = started[0] if started else None
-    await deploy.settle(app, rt.project_id)
+    if task is not None:
+        await _wait(task)
     error = task.exception() if task is not None and task.done() and not task.cancelled() else None
     after = await _runtime(app, rt.project_id)
     counts = _delta(before, await _rows(app, rt.project_id))
@@ -436,9 +462,42 @@ async def _move_container(app: Any, rt: AgentRuntime) -> tuple[str, str | None, 
         return "failed", UNREADABLE, counts
     if after is None or not is_native(after.deployed_container):
         return "failed", STAYS, counts  # still served by its old container
+    if new_key is not None or new_secret is not None:
+        return "failed", NEW_KEY, counts  # live inside Zerolag, but its apps need the new one
     if after.legacy_copied_at is None:
         return "failed", UNFINISHED, counts  # inside Zerolag, its copy owed: retried at startup
     return "moved", None, counts
+
+
+async def _wait(task: "asyncio.Task[Any]") -> None:
+    """Wait for the move's deploy to end, however it ends. Unlike `deploy.settle`, a cancel
+    of this run (a shutdown) is never swallowed: it goes on up, and no other agent starts."""
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise  # this run is cancelled, not only the deploy
+    except Exception:  # noqa: BLE001, S110 - read from the task by the caller
+        pass
+
+
+async def _keys_readable(app: Any, rt: AgentRuntime, kind: str) -> bool:
+    """Whether the redeploy can keep the agent's key (and a task agent's webhook secret): from
+    its container, or, once that is gone, from what is sealed on its record. A move never
+    makes a new key that nobody would see."""
+    container = rt.deployed_container
+    assert container is not None
+    try:
+        if await app.state.target.status(container) != "missing":
+            return True  # read from the container by the redeploy, as for any agent
+    except RuntimeUnavailable:
+        return True  # the redeploy refuses it with its own reason
+    found = await deploy.sealed_env(app, rt.project_id)
+    key = found.get("AGENT_API_KEY", "")
+    if not key or rt.agent_key_hash is None or hash_token(key) != rt.agent_key_hash:
+        return False
+    return kind != "tasks" or deploy._webhook_secret_ok(found.get("WEBHOOK_SECRET", ""))
 
 
 async def _finish_copy(

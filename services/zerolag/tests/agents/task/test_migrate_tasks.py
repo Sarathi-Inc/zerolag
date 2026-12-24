@@ -25,6 +25,7 @@ from zerolag.agents import migrate
 from zerolag.agents.scope import AgentScope
 from zerolag.agents.task import durable, messages, webhooks, workflows
 from zerolag.assistant.runtime import unseal
+from zerolag.proxy.tokens import hash_token
 from zerolag.runtime import deploy
 
 PUBLIC = "93.184.216.34"
@@ -140,3 +141,76 @@ async def test_a_task_still_running_at_the_deadline_ends_interrupted(
     assert task.status == "interrupted" and task.error == messages.INTERRUPTED_UPDATE
     assert await store.event_seq(slow, "status:end") is not None
     await a["c"].aclose()
+
+
+async def test_a_gone_task_container_keeps_its_key_and_webhook_secret(
+    app, running, fake_target, quick_move, hooks
+):
+    quick_move(30)
+    async with template_tasks() as t:
+        done = await t.task("running", webhook_url=HOOK)
+        await t.finish(done, "succeeded", result={"report": "ok"}, delivered=None)
+        db = t.bytes()
+    a = await legacy_task_agent(app, fake_target, db)
+    pid, key = a["pid"], a["key"]
+    await _seal_secret(app, pid, SECRET)
+    del fake_target.containers[NAME]
+    fake_target.images[f"zerolag-agent/refund-helper:{a['build_id']}"] = {}
+    run = await finished(app, await migrate.start_move(app, a["owner"]))
+    [m] = await moves_of(app, run.id)
+    assert (m.outcome, m.reason) == ("moved", None) and m.counts["tasks"] == 1
+    rt = await runtime(app, pid)
+    assert rt.deployed_container == AgentScope(pid, "deployed").name()
+    assert rt.agent_key_hash == hash_token(key)
+    assert unseal(rt.webhook_secret_sealed, app.state.settings) == SECRET
+    async with public_client(app) as pub:
+        got = await pub.get(f"/agents/refund-helper/v1/tasks/{done}", headers=bearer(key))
+    assert got.status_code == 200 and got.json()["status"] == "succeeded"
+    # The webhook it owed is signed with the old secret.
+    store = native_store(app, pid)
+    await _until(lambda: store.deliveries(done))
+    [sent] = [q for q in hooks if q.headers["webhook-id"].startswith(done)]
+    assert webhooks.verify(SECRET, sent.headers, sent.content)
+    await a["c"].aclose()
+
+
+async def test_a_gone_task_container_without_its_secret_is_skipped(app, running, fake_target):
+    a = await legacy_task_agent(app, fake_target, None)
+    del fake_target.containers[NAME]
+    run = await finished(app, await migrate.start_move(app, a["owner"]))
+    [m] = await moves_of(app, run.id)
+    assert (m.outcome, m.reason) == ("skipped", migrate.GONE)
+    rt = await runtime(app, a["pid"])
+    assert rt.deployed_container == NAME and rt.webhook_secret_sealed is None
+    await a["c"].aclose()
+
+
+async def test_a_stopped_task_container_is_moved_without_the_wait(
+    app, running, fake_target, quick_move, hooks
+):
+    quick_move(300)
+    async with template_tasks() as t:
+        slow = await t.task("running")
+        db = t.bytes()
+    a = await legacy_task_agent(app, fake_target, db)
+    await fake_target.stop(NAME)  # exited: its tasks can't finish
+    started = time.monotonic()
+    run = await finished(app, await migrate.start_move(app, a["owner"]), timeout=20)
+    assert time.monotonic() - started < 20
+    [m] = await moves_of(app, run.id)
+    assert m.outcome == "moved" and m.counts["interrupted"] == 1
+    task = await native_store(app, a["pid"]).get(slow)
+    assert task.status == "interrupted" and task.error == messages.INTERRUPTED_UPDATE
+    await a["c"].aclose()
+
+
+async def _seal_secret(app, pid: str, secret: str) -> None:
+    from sqlalchemy import select
+
+    from zerolag.assistant.runtime import seal
+    from zerolag.runtime.models import AgentRuntime
+
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        rt.webhook_secret_sealed = seal(secret, app.state.settings)
+        await s.commit()
