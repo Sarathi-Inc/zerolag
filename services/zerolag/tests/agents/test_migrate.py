@@ -586,3 +586,52 @@ async def test_a_fast_background_failure_still_records_unreadable(app, fake_targ
     [m] = await move(app, a["owner"])
     assert (m.outcome, m.reason) == ("failed", migrate.UNREADABLE)
     await a["c"].aclose()
+
+
+async def test_tidy_carries_on_past_one_docker_error_and_counts_only_removals(
+    app, fake_target, monkeypatch
+):
+    a = await moved_agent(app, fake_target)
+    for n in ("a", "b"):
+        await fake_target.run(
+            f"zl-preview-{n}", "img", {}, {"zerolag.owner": a["owner"], "zerolag.project": a["pid"]},
+            "preview", {f"zl-pdata-{n}": "/agent/data"},
+        )  # fmt: skip
+    real_volume = fake_target.remove_volume
+
+    async def bad_volume(name):
+        if name == "zl-pdata-a":
+            raise RuntimeError("secret detail")
+        await real_volume(name)
+
+    async def bad_orphans(role, keep):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(fake_target, "remove_volume", bad_volume)
+    monkeypatch.setattr(fake_target, "remove_orphans", bad_orphans)
+    run, _ = await tidy(app, a["owner"])
+    assert run.counts == {"try_volumes": 1, "orphan_containers": 0}
+    assert "zl-pdata-b" not in fake_target.volumes and "zl-pdata-a" in fake_target.volumes
+
+
+async def test_tidy_removes_orphan_containers_before_images(app, fake_target, monkeypatch):
+    a = await moved_agent(app, fake_target)
+    await fake_target.run(
+        "zl-deployed-ghost", "img", {}, {"zerolag.owner": a["owner"], "zerolag.project": "p"},
+        "deployed", {"zl-data-ghost": "/agent/data"},
+    )  # fmt: skip
+    order: list[str] = []
+    real_orphans, real_image = fake_target.remove_orphans, fake_target.remove_image
+
+    async def orphans(role, keep):
+        order.append("orphans")
+        return await real_orphans(role, keep)
+
+    async def image(tag):
+        order.append("image")
+        return await real_image(tag)
+
+    monkeypatch.setattr(fake_target, "remove_orphans", orphans)
+    monkeypatch.setattr(fake_target, "remove_image", image)
+    await tidy(app, a["owner"])
+    assert order[0] == "orphans" and "image" in order

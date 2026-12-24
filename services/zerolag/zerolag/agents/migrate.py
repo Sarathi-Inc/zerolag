@@ -18,8 +18,11 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -60,6 +63,7 @@ NOT_YOURS = "Its old storage belongs to another agent, so it was left alone."
 TIDY_FAILED = "Its old storage couldn't be removed; tidy again to retry."
 RUNNING = "A move is already running."
 NOT_PENDING = "This agent has nothing left to move."
+NO_DOCKER = "This copy of Zerolag can't reach Docker, so nothing can be moved from here."
 
 # Who the deploy history names for a move's redeploy: the Studio renders only the people
 # and tools it knows ("owner", "agent", "token", "editor", "collaborator"), and the column
@@ -76,6 +80,11 @@ Kind = Literal["runs", "tasks"]
 class MoveRunning(Exception):
     def __init__(self) -> None:
         super().__init__(RUNNING)
+
+
+class NoDocker(Exception):
+    def __init__(self) -> None:
+        super().__init__(NO_DOCKER)
 
 
 class NotPending(Exception):
@@ -136,10 +145,18 @@ async def pending(app: Any) -> list[Pending]:
     return out
 
 
+def _check_docker(app: Any) -> None:
+    if not getattr(app.state.target, "reaches_docker", False):
+        raise NoDocker
+
+
 async def start_move(app: Any, user_id: str, project_id: str | None = None) -> str:
     """Start a move run in the background (every pending agent, or only `project_id`'s) and
     answer its id. `MoveRunning` while a move or tidy runs here; `NotPending` when the agent
-    asked for has nothing left to move."""
+    asked for has nothing left to move; `NoDocker` without a Docker daemon behind the target;
+    `deploy.SecretKeyMissing` without ZEROLAG_SECRET_KEY (a move redeploys, which seals keys)."""
+    _check_docker(app)
+    deploy.check_secret_key(app.state.settings)
     if getattr(app.state, "agent_move_run", None) is not None:
         raise MoveRunning
     app.state.agent_move_run = "starting"  # taken before the first await: no second run
@@ -183,7 +200,8 @@ async def start_tidy(app: Any, user_id: str) -> str:
     """Start a tidy run in the background and answer its id: for each agent whose move is
     complete, its old data volume and images are removed; then the Try volumes and the
     deployed containers no agent owns. Shares the one-run-at-a-time guard with a move
-    (`MoveRunning` while either runs here)."""
+    (`MoveRunning` while either runs here); `NoDocker` without a Docker daemon."""
+    _check_docker(app)
     if getattr(app.state, "agent_move_run", None) is not None:
         raise MoveRunning
     app.state.agent_move_run = "starting"
@@ -206,12 +224,13 @@ async def _tidy_all(app: Any, run_id: str) -> None:
     counts: dict[str, int] = {"try_volumes": 0, "orphan_containers": 0}
     try:
         try:
+            # Orphan containers first: one can hold an image an agent's tidy would remove.
+            counts = await _tidy_shared(app)
             for project_id, slug in await _tidyable(app):
                 try:
                     await _tidy_one(app, run_id, project_id, slug)
                 except Exception:
                     log.exception("could not record the tidy of %s", project_id)
-            counts = await _tidy_shared(app)
         except Exception:
             log.exception("could not tidy")
         status = "done"
@@ -274,23 +293,35 @@ async def _tidy_one(app: Any, run_id: str, project_id: str, slug: str) -> None:
 
 async def _tidy_shared(app: Any) -> dict[str, int]:
     """Try volumes (nothing else uses them: a fresh session starts with none) and the deployed
-    containers no container-served or deploying agent owns."""
+    containers no container-served or deploying agent owns. One Docker error on a volume or on
+    the containers doesn't stop the rest; only what was removed is counted."""
     out = {"try_volumes": 0, "orphan_containers": 0}
     target = app.state.target
     try:
-        for name in await target.preview_volumes():
-            await target.remove_volume(name)
-            out["try_volumes"] += 1
-        keep: set[str] = set()
-        async with app.state.sessionmaker() as s:
-            for rt in await s.scalars(select(AgentRuntime)):
-                if rt.deployed_container is not None and not is_native(rt.deployed_container):
-                    keep.add(rt.deployed_container)
-                if rt.slug and _busy(app, rt):
-                    keep.add(container_name("deployed", rt.slug))
-        out["orphan_containers"] = await target.remove_orphans("deployed", keep)
+        names = await target.preview_volumes()
     except RuntimeUnavailable:
         log.info("no Docker daemon: nothing to tidy")
+        return out
+    except Exception:  # noqa: BLE001 - one Docker error must not stop the rest
+        log.warning("could not list the Try volumes")
+        names = []
+    for name in names:
+        try:
+            await target.remove_volume(name)
+            out["try_volumes"] += 1
+        except Exception:  # noqa: BLE001 - the name only is logged
+            log.warning("could not remove the Try volume %s", name)
+    keep: set[str] = set()
+    async with app.state.sessionmaker() as s:
+        for rt in await s.scalars(select(AgentRuntime)):
+            if rt.deployed_container is not None and not is_native(rt.deployed_container):
+                keep.add(rt.deployed_container)
+            if rt.slug and _busy(app, rt):
+                keep.add(container_name("deployed", rt.slug))
+    try:
+        out["orphan_containers"] = await target.remove_orphans("deployed", keep)
+    except Exception:  # noqa: BLE001 - the tidy goes on
+        log.warning("could not remove the deployed containers no agent owns")
     return out
 
 
@@ -502,3 +533,50 @@ async def startup(app: Any) -> None:
             await s.commit()
     except Exception:
         log.exception("could not mark the interrupted agent moves")
+
+
+# --- the read-only report: `python -m zerolag.agents.migrate` ---------------------------------
+
+
+async def report(sessionmaker: Any, out: Callable[[str], Any] = print) -> int:
+    """Print what is pending and the latest run's rows (from the database only); 1 while
+    container-served agents remain, so a release script can check before plan 3b."""
+    app = SimpleNamespace(state=SimpleNamespace(sessionmaker=sessionmaker))
+    items = await pending(app)
+    out(f"{len(items)} agent{'' if len(items) == 1 else 's'} not yet fully inside Zerolag.")
+    for p in items:
+        out(f"  {p.group}: {p.name or p.slug} ({p.slug})")
+    async with sessionmaker() as s:
+        run = await s.scalar(select(AgentMoveRun).order_by(AgentMoveRun.started_at.desc()))
+        if run is None:
+            out("No move or tidy run yet.")
+        else:
+            out(f"Latest run: {run.kind}, {run.status}, {run.counts}")
+            rows = await s.execute(
+                select(AgentMove, Project.title)
+                .join(Project, Project.id == AgentMove.project_id)
+                .where(AgentMove.run_id == run.id)
+                .order_by(AgentMove.started_at)
+            )
+            for m, title in rows:
+                why = f" ({m.reason})" if m.reason else ""
+                out(f"  {m.outcome}: {title or m.project_id} [{m.group}]{why}")
+    left = sum(1 for p in items if p.group == "container")
+    if left:
+        out(f"{left} agent{'' if left == 1 else 's'} still served by a container.")
+    return 1 if left else 0
+
+
+async def _main() -> int:
+    from zerolag.config import Settings
+    from zerolag.db import make_engine, make_sessionmaker
+
+    engine = make_engine(Settings().database_url, pool_size=2, max_overflow=0)
+    try:
+        return await report(make_sessionmaker(engine))
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(_main()))
