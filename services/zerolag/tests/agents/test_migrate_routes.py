@@ -170,3 +170,29 @@ async def test_migrate_main_exits_1_while_container_agents_remain(app, fake_targ
     assert await migrate.report(app.state.sessionmaker, out=out.append) == 0
     assert any("moved" in line for line in out)
     await a["c"].aclose()
+
+
+async def test_move_report_shows_each_agents_latest_move_across_runs(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db(), slug="first-agent")
+    b = await legacy_agent(app, fake_target, runs_db(), slug="second-agent")
+    d = await legacy_agent(app, fake_target, None, slug="third-agent")  # history unreadable
+    c = await _admin(app, a)
+    for pid in (a["pid"], b["pid"]):  # one agent, then another
+        r = await c.post(f"{BASE}/move", json={"projectId": pid})
+        await finished(app, r.json()["runId"])
+    first = (await c.post(f"{BASE}/move", json={})).json()["runId"]  # Move all: d fails
+    await finished(app, first)
+    last = (await c.post(f"{BASE}/move", json={})).json()["runId"]  # d fails again
+    await finished(app, last)
+    body = (await c.get(BASE)).json()
+    assert body["move"]["run"]["id"] == last
+    got = {m["projectId"]: m["outcome"] for m in body["move"]["moves"]}
+    assert got == {a["pid"]: "moved", b["pid"]: "moved", d["pid"]: "failed"}
+    assert len(body["move"]["moves"]) == 3  # one row per agent: d's latest only
+    out: list[str] = []
+    await migrate.report(app.state.sessionmaker, out=out.append)
+    assert (
+        sum("moved:" in line for line in out) == 2 and sum("failed:" in line for line in out) == 1
+    )
+    for x in (a, b, d):
+        await x["c"].aclose()

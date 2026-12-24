@@ -60,7 +60,11 @@ async def _report(s: Any, run: AgentMoveRun | None) -> tuple[dict[str, Any] | No
             .order_by(AgentMove.started_at)
         )
     ).all()
-    return _run_json(run), [
+    return _run_json(run), _rows_json(rows)
+
+
+def _rows_json(rows: Any) -> list[dict[str, Any]]:
+    return [
         {
             "projectId": m.project_id,
             "name": title or "",
@@ -81,17 +85,25 @@ async def overview(request: Request, _: Admin) -> dict[str, Any]:
     async with app.state.sessionmaker() as s:
         run = await s.scalar(select(AgentMoveRun).order_by(AgentMoveRun.started_at.desc()))
         run_json, moves = await _report(s, run)
-        # The latest move run on its own, so the report stays visible after a tidy.
-        if run is not None and run.kind == "move":
-            move = {"run": run_json, "moves": moves}
-        else:
-            last_move = await s.scalar(
+        # The latest move run, with each agent's latest move across every move run, so one
+        # agent moved, then another, then Move all all stay visible (after a tidy too).
+        last_move = (
+            run
+            if run is not None and run.kind == "move"
+            else await s.scalar(
                 select(AgentMoveRun)
                 .where(AgentMoveRun.kind == "move")
                 .order_by(AgentMoveRun.started_at.desc())
             )
-            move_run, move_rows = await _report(s, last_move)
-            move = None if move_run is None else {"run": move_run, "moves": move_rows}
+        )
+        move = (
+            None
+            if last_move is None
+            else {
+                "run": _run_json(last_move),
+                "moves": _rows_json(await migrate.latest_moves(s)),
+            }
+        )
     return {
         "docker": bool(getattr(app.state.target, "reaches_docker", False)),
         "pending": [

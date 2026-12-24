@@ -597,8 +597,28 @@ async def startup(app: Any) -> None:
 # --- the read-only report: `python -m zerolag.agents.migrate` ---------------------------------
 
 
+async def latest_moves(s: Any) -> list[tuple[AgentMove, str | None]]:
+    """Each agent's latest move row across every move run (a tidy's rows aside), with its
+    agent's title, oldest first: one agent moved, then another, then Move all all show."""
+    latest = (
+        select(AgentMove.id)
+        .join(AgentMoveRun, AgentMoveRun.id == AgentMove.run_id)
+        .where(AgentMoveRun.kind == "move")
+        .order_by(AgentMove.project_id, AgentMove.started_at.desc(), AgentMove.id.desc())
+        .distinct(AgentMove.project_id)
+    )
+    rows = await s.execute(
+        select(AgentMove, Project.title)
+        .join(Project, Project.id == AgentMove.project_id)
+        .where(AgentMove.id.in_(latest))
+        .order_by(AgentMove.started_at, AgentMove.id)
+    )
+    return [(m, title) for m, title in rows]
+
+
 async def report(sessionmaker: Any, out: Callable[[str], Any] = print) -> int:
-    """Print what is pending and the latest run's rows (from the database only); 1 while
+    """Print what is pending, the latest run (a tidy's rows) and each agent's latest move
+    across move runs (from the database only); 1 while
     container-served agents remain, so a release script can check before plan 3b."""
     app = SimpleNamespace(state=SimpleNamespace(sessionmaker=sessionmaker))
     items = await pending(app)
@@ -611,19 +631,31 @@ async def report(sessionmaker: Any, out: Callable[[str], Any] = print) -> int:
             out("No move or tidy run yet.")
         else:
             out(f"Latest run: {run.kind}, {run.status}, {run.counts}")
-            rows = await s.execute(
-                select(AgentMove, Project.title)
-                .join(Project, Project.id == AgentMove.project_id)
-                .where(AgentMove.run_id == run.id)
-                .order_by(AgentMove.started_at)
-            )
-            for m, title in rows:
-                why = f" ({m.reason})" if m.reason else ""
-                out(f"  {m.outcome}: {title or m.project_id} [{m.group}]{why}")
+            rows: list[tuple[AgentMove, str | None]] = []
+            if run.kind == "tidy":
+                rows = list(
+                    await s.execute(
+                        select(AgentMove, Project.title)
+                        .join(Project, Project.id == AgentMove.project_id)
+                        .where(AgentMove.run_id == run.id)
+                        .order_by(AgentMove.started_at)
+                    )
+                )
+            _print_rows(rows, out)
+            moves = await latest_moves(s)
+            if moves:
+                out("Each agent's latest move:")
+                _print_rows(moves, out)
     left = sum(1 for p in items if p.group == "container")
     if left:
         out(f"{left} agent{'' if left == 1 else 's'} still served by a container.")
     return 1 if left else 0
+
+
+def _print_rows(rows: Any, out: Callable[[str], Any]) -> None:
+    for m, title in rows:
+        why = f" ({m.reason})" if m.reason else ""
+        out(f"  {m.outcome}: {title or m.project_id} [{m.group}]{why}")
 
 
 async def _main() -> int:
