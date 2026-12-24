@@ -157,6 +157,9 @@ class Settings(BaseSettings):
     agent_tasks_per_owner_max: int = Field(default=5, ge=0)
     agent_tasks_max: int = Field(default=20, ge=0)
     agent_items_max: int = Field(default=40, ge=0)
+    # one owner's batch items running at once (a build check's are exempt): one owner's wide
+    # batches never take every item slot
+    agent_items_per_owner_max: int = Field(default=16, ge=0)
 
     @property
     def dbos_url(self) -> str:

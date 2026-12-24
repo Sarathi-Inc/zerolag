@@ -11,7 +11,8 @@ of the task template's `durable.py` without its own DBOS, queues or builds.
   never changes a running task and nothing secret sits in DBOS's journal.
 - No DBOS queues: `admission.admit` decides in SQL when a queued task starts (`start`).
   Batch items run as child workflows with ids `{task_id}:item{i}`, at most `window` of one
-  task and `agent_items_max` in all at once (`run_children`).
+  task, `agent_items_per_owner_max` of one owner's and `agent_items_max` in all at once
+  (`run_children`).
 - Recovery is DBOS's own for workflows of this `APP_VERSION`, plus `recover`'s startup pass.
   A change that breaks task workflows bumps `APP_VERSION`: older unfinished tasks end
   `interrupted` (no forking onto a new version, unlike the template).
@@ -63,7 +64,9 @@ _RESTART_ID = re.compile(r"@r(\d+)$")
 sleeper: Callable[[float], Awaitable[None]] | None = None
 
 _running: dict[str, asyncio.Task[Any]] = {}  # workflow id -> its task, in this process
-_item_slots: set[str] = set()  # batch items started and not yet seen to end
+# batch items started and not yet seen to end -> whose item slot each holds (its payer; None
+# for a build check's, outside the owners' ceiling)
+_item_slots: dict[str, str | None] = {}
 _restarting: set[str] = set()  # tasks whose restart is under way
 _stopping: set[str] = set()  # tasks whose workflows start no new step (a restart waits)
 _released: dict[str, asyncio.Event] = {}  # set when a task's hold ends
@@ -124,7 +127,7 @@ def workflow[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
                 if _running.get(wid) is task:
                     del _running[wid]
                 if _ITEM_ID.search(wid):
-                    _item_slots.discard(wid)
+                    _item_slots.pop(wid, None)
 
     _same_names(body, fn)
     jobs.register_workflow(workflow_name(fn), body)
@@ -565,15 +568,19 @@ async def requeue_lost_starts(app: Any, grace_s: float) -> int:
 async def run_children(workflow_name: str, task_id: str, count: int, window: int) -> None:
     """Inside a workflow: run `workflow_name(task_id, i)` for each i below `count` as child
     workflows `{task_id}:item{i}`, at most `window` of them at once (in order: item i starts
-    once item i - window has ended) and at most `agent_items_max` across all tasks; then wait
-    for them all. A child that fails or is cancelled is waited for like any other (its
+    once item i - window has ended), at most `agent_items_per_owner_max` of one owner's tasks
+    (the payer, as admission counts it; a build check's are exempt) and at most
+    `agent_items_max` across all tasks; then wait for them all. A child that fails or is cancelled is waited for like any other (its
     outcome is in the task store). The ids depend on the task only, so a resumed or forked
     parent re-attaches to the same children and starts none twice."""
     from dbos import DBOS, SetWorkflowID
 
     live = _live(workflow_name)
     window = max(1, window)
-    cap = max(1, app().state.settings.agent_items_max)
+    settings = app().state.settings
+    cap = max(1, settings.agent_items_max)
+    per_owner = max(1, settings.agent_items_per_owner_max)
+    owner = await _item_owner(app(), task_id)
     handles: list[Any] = []
     ids: list[str] = []
     waited = 0
@@ -583,10 +590,12 @@ async def run_children(workflow_name: str, task_id: str, count: int, window: int
                 await _wait_child(handles[i - window], ids[i - window])
                 waited = i - window + 1
             child = f"{task_id}:item{i}"
-            while len(_item_slots) >= cap and child not in _item_slots:
+            while child not in _item_slots and (
+                len(_item_slots) >= cap or _owner_full(owner, per_owner)
+            ):
                 await asyncio.sleep(0.05)  # not journaled: the order of steps stays the same
             await _while_held(task_id)  # a restart is under way: start no new item
-            _item_slots.add(child)
+            _item_slots[child] = owner
             ids.append(child)
             _in_flight[task_id] += 1  # the restart waits for a start under way, too
             try:
@@ -598,7 +607,43 @@ async def run_children(workflow_name: str, task_id: str, count: int, window: int
             await _wait_child(handles[j], ids[j])
     finally:
         for child in ids:
-            _item_slots.discard(child)
+            _item_slots.pop(child, None)
+
+
+def _owner_full(owner: str | None, per_owner: int) -> bool:
+    if owner is None:
+        return False
+    return sum(1 for held in _item_slots.values() if held == owner) >= per_owner
+
+
+async def _item_owner(app: Any, task_id: str) -> str | None:
+    """Whose item slots a batch task's items take: its payer, as admission counts it (a Try
+    session's: its token's account; else the project's owner). None for a build check's
+    task (exempt), or when it can't be read (only the global ceiling holds then)."""
+    from zerolag.builder.models import Project
+    from zerolag.proxy.tokens import ModelToken
+
+    try:
+        async with app.state.sessionmaker() as db:
+            row = (
+                await db.execute(
+                    select(NativeTask.env, NativeTask.session, Project.owner_id)
+                    .join(Project, Project.id == NativeTask.project_id)
+                    .where(NativeTask.id == task_id)
+                )
+            ).first()
+            if row is None or row.env == "check":
+                return None
+            if row.env == "preview":
+                payer = await db.scalar(
+                    select(ModelToken.owner_id).where(ModelToken.id == row.session)
+                )
+                if payer:
+                    return payer
+            return row.owner_id
+    except Exception:
+        log.warning("could not read a batch's owner: only the global item ceiling holds")
+        return None
 
 
 async def _wait_child(handle: Any, child: str) -> None:
@@ -609,7 +654,7 @@ async def _wait_child(handle: Any, child: str) -> None:
     except Exception:  # noqa: BLE001, S110  (its outcome is in the task store)
         pass
     finally:
-        _item_slots.discard(child)
+        _item_slots.pop(child, None)
 
 
 async def start_webhook(app: Any, ctx: TaskCtx, task_id: str, event: str) -> None:

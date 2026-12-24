@@ -416,3 +416,55 @@ async def test_a_deployed_agent_that_doesnt_serve_starts_no_queued_task(running)
         rt.deployed_status = "running"
     assert await admission.admit(app) == 1
     assert offline.id in await _started(app)
+
+
+async def test_one_owners_batches_never_take_every_item_slot(running):
+    """Owner A's wide batches hold at most `agent_items_per_owner_max` item slots, so owner
+    B's batch still makes progress inside the global `agent_items_max`."""
+    app = running
+    _limits(app, agent_items_max=6, agent_items_per_owner_max=4)
+    a, owner_a = await make_project(app)
+    a2, _ = await make_project(app, owner_a)
+    slow = {"window": 4, "delay": 0.6}
+    a_tasks = [
+        (store_for(app, p), await new_task(store_for(app, p), slow, items=list(range(8)),
+                                           item_concurrency=4))
+        for p in (a, a2)
+    ]  # fmt: skip
+    peak_a = 0
+
+    def running_a() -> int:
+        return sum(PROBE.items[t.id] for _s, t in a_tasks)
+
+    async with _admitting(app):
+        for _ in range(200):  # A's items fill what they may
+            if running_a() >= 4:
+                break
+            await asyncio.sleep(0.02)
+        b_store = store_for(app, (await make_project(app))[0])
+        b_task = await new_task(b_store, {"window": 2, "delay": 0.05}, items=[0, 1],
+                                item_concurrency=2)  # fmt: skip
+
+        async def b_done():
+            peak = running_a()
+            got = await b_store.get(b_task.id)
+            return (got.status == "succeeded", peak)
+
+        while True:
+            done, peak = await b_done()
+            peak_a = max(peak_a, peak)
+            if done:
+                break
+            await asyncio.sleep(0.02)
+        a_still_running = [(await s.get(t.id)).status for s, t in a_tasks]
+        assert "running" in a_still_running  # B finished while A's batches went on
+        for s, t in a_tasks:
+            assert (await finished(s, t.id, timeout=30)).status == "succeeded"
+    assert peak_a <= 4
+    assert PROBE.peak_items <= 6
+
+
+def test_the_per_owner_items_ceiling_default():
+    from zerolag.config import Settings
+
+    assert Settings(_env_file=None).agent_items_per_owner_max == 16
