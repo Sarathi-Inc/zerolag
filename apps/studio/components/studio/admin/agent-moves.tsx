@@ -188,6 +188,38 @@ export function ReportTable({ rows }: { rows: AgentMoveRow[] }) {
   );
 }
 
+/** What the buttons do. Tidy only opens the confirm; the tidy call waits for onConfirmTidy. */
+export function moveActions(d: {
+  busy: () => boolean;
+  setBusy: (b: boolean) => void;
+  setError: (e: string | null) => void;
+  setConfirm: (open: boolean) => void;
+  reload: () => Promise<unknown>;
+  startMove: (projectId?: string) => Promise<unknown>;
+  startTidy: () => Promise<unknown>;
+}) {
+  async function act(start: () => Promise<unknown>, fallback: string) {
+    if (d.busy()) return;
+    d.setBusy(true);
+    d.setError(null);
+    try {
+      await start();
+      await d.reload();
+    } catch (e) {
+      d.setError(errorMessage(e, fallback));
+    } finally {
+      d.setBusy(false);
+    }
+  }
+  const moveFail = "Couldn't start the move — try again.";
+  return {
+    onMove: (projectId: string) => void act(() => d.startMove(projectId), moveFail),
+    onMoveAll: () => void act(() => d.startMove(), moveFail),
+    onTidy: () => d.setConfirm(true),
+    onConfirmTidy: () => act(() => d.startTidy(), "Couldn't start the tidy — try again."),
+  };
+}
+
 export function AgentMovesSection() {
   const [data, setData] = useState<AgentMovesOverview | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -212,19 +244,15 @@ export function AgentMovesSection() {
 
   const reload = async () => setData(await getAgentMoves());
 
-  async function act(start: () => Promise<unknown>, fallback: string) {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await start();
-      await reload();
-    } catch (e) {
-      setError(errorMessage(e, fallback));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const actions = moveActions({
+    busy: () => busy,
+    setBusy,
+    setError,
+    setConfirm,
+    reload,
+    startMove: startAgentMove,
+    startTidy: startAgentTidy,
+  });
 
   if (loadError && !data) return <p className="text-[15px] text-danger">{loadError}</p>;
   if (!data) return <Skeleton className="h-28 rounded-card" />;
@@ -234,9 +262,9 @@ export function AgentMovesSection() {
         data={data}
         busy={busy}
         error={error}
-        onMove={(id) => void act(() => startAgentMove(id), "Couldn't start the move — try again.")}
-        onMoveAll={() => void act(() => startAgentMove(), "Couldn't start the move — try again.")}
-        onTidy={() => setConfirm(true)}
+        onMove={actions.onMove}
+        onMoveAll={actions.onMoveAll}
+        onTidy={actions.onTidy}
       />
       <ConfirmDialog
         open={confirm}
@@ -245,7 +273,7 @@ export function AgentMovesSection() {
         description={TIDY_CONFIRM}
         confirmLabel="Remove old storage"
         destructive
-        onConfirm={() => act(() => startAgentTidy(), "Couldn't start the tidy — try again.")}
+        onConfirm={actions.onConfirmTidy}
       />
     </>
   );

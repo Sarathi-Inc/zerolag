@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -11,8 +12,8 @@ import {
   AgentMovesView,
   INTRO,
   NO_DOCKER,
-  TIDY_CONFIRM,
   countsLine,
+  moveActions,
   pollWhileRunning,
 } from "@/components/studio/admin/agent-moves";
 
@@ -96,10 +97,6 @@ describe("agent moves view", () => {
     expect(html).toContain(NO_DOCKER.replace(/'/g, "&#x27;"));
     expect(/<button[^>]*>Move all<\/button>/.exec(html)![0]).toContain('disabled=""');
   });
-
-  it("asks for confirmation text without window.confirm", () => {
-    expect(TIDY_CONFIRM).toContain("This can't be undone.");
-  });
 });
 
 describe("agent moves data", () => {
@@ -145,5 +142,51 @@ describe("polling and counts", () => {
   it("formats counts and leaves zeros out", () => {
     expect(countsLine({ runs: 1, memories: 0, tasks: 2 })).toBe("1 run, 2 tasks");
     expect(countsLine(null)).toBe("");
+  });
+});
+
+describe("move actions", () => {
+  const make = () => {
+    const d = {
+      busy: vi.fn(() => false),
+      setBusy: vi.fn(),
+      setError: vi.fn(),
+      setConfirm: vi.fn(),
+      reload: vi.fn(async () => undefined),
+      startMove: vi.fn(async () => ({ runId: "r1" })),
+      startTidy: vi.fn(async () => ({ runId: "r2" })),
+    };
+    return { d, a: moveActions(d) };
+  };
+
+  it("Tidy only opens the confirm; the tidy call waits for the confirm", async () => {
+    const { d, a } = make();
+    a.onTidy();
+    await Promise.resolve();
+    expect(d.setConfirm).toHaveBeenCalledWith(true);
+    expect(d.startTidy).not.toHaveBeenCalled();
+    await a.onConfirmTidy();
+    expect(d.startTidy).toHaveBeenCalledTimes(1);
+    expect(d.reload).toHaveBeenCalled();
+  });
+
+  it("Move all starts every move, then reloads so polling can start; a row's Move sends its id", async () => {
+    const { d, a } = make();
+    a.onMoveAll();
+    await vi.waitFor(() => expect(d.reload).toHaveBeenCalledTimes(1));
+    expect(d.startMove).toHaveBeenCalledWith();
+    a.onMove("p2");
+    await vi.waitFor(() => expect(d.reload).toHaveBeenCalledTimes(2));
+    expect(d.startMove).toHaveBeenLastCalledWith("p2");
+  });
+
+  it("shows the API's sentence when a start is refused, and does nothing while busy", async () => {
+    const { d, a } = make();
+    d.startMove.mockRejectedValueOnce(new ApiError(409, "A move is already running.", true));
+    a.onMoveAll();
+    await vi.waitFor(() => expect(d.setError).toHaveBeenLastCalledWith("A move is already running."));
+    d.busy.mockReturnValue(true);
+    await a.onConfirmTidy();
+    expect(d.startTidy).not.toHaveBeenCalled();
   });
 });
