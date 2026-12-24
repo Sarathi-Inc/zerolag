@@ -245,6 +245,15 @@ class StubVolumes:
             raise docker.errors.NotFound(f"volume {name} not found")
         return self.items[name]
 
+    def list(self, filters: dict[str, Any] | None = None) -> list[StubVolume]:
+        # Like the daemon: every `label` filter ("k=v") must match.
+        want = dict(w.split("=", 1) for w in (filters or {}).get("label", []))
+        return [
+            v
+            for v in self.items.values()
+            if all(((v.attrs or {}).get("Labels") or {}).get(k) == x for k, x in want.items())
+        ]
+
     def create(self, name: str, **kw: Any) -> StubVolume:
         self.created.append((name, kw))
         # Like the daemon: creating a name that exists returns the existing volume.
@@ -809,3 +818,109 @@ async def test_local_other_containers_keep_ten_seconds() -> None:
     [c] = client.containers.items
     await docker_target.remove("zl-deployed-a")
     assert c.calls == [("remove", {"force": True})]  # as before: no graceful stop first
+
+
+PREVIEW_LABELS = {**VOLUME_LABELS, "zerolag.role": "preview"}
+
+
+async def test_remove_data_volume_removes_the_agents_own_volume() -> None:
+    client = StubClient()
+    client.volumes.items["zl-data-a"] = StubVolume("zl-data-a", VOLUME_LABELS)
+    assert await local(client).remove_data_volume("zl-data-a", project_id="prj_1") is True
+    assert client.volumes.items["zl-data-a"].removed
+    fake = FakeTarget(app=agent_app())
+    fake.volumes["zl-data-a"] = dict(VOLUME_LABELS)
+    assert await fake.remove_data_volume("zl-data-a", project_id="prj_1") is True
+    assert fake.volumes == {} and fake.volumes_removed == ["zl-data-a"]
+
+
+async def test_remove_data_volume_refuses_another_projects_volume() -> None:
+    client = StubClient()
+    client.volumes.items["zl-data-a"] = StubVolume("zl-data-a", VOLUME_LABELS)
+    with pytest.raises(target.VolumeNotTheAgents):
+        await local(client).remove_data_volume("zl-data-a", project_id="prj_2")
+    assert not client.volumes.items["zl-data-a"].removed
+    fake = FakeTarget(app=agent_app())
+    fake.volumes["zl-data-a"] = dict(VOLUME_LABELS)
+    with pytest.raises(target.VolumeNotTheAgents):
+        await fake.remove_data_volume("zl-data-a", project_id="prj_2")
+    assert "zl-data-a" in fake.volumes and fake.volumes_removed == []
+    for bad in ("zl-pdata-a", "other", "zl-data-"):
+        with pytest.raises(ValueError):
+            await fake.remove_data_volume(bad, project_id="prj_1")
+        with pytest.raises(ValueError):
+            await local(client).remove_data_volume(bad, project_id="prj_1")
+
+
+@pytest.mark.parametrize("labels", [None, {}, {"zerolag.project": "prj_1"}])
+async def test_remove_data_volume_leaves_an_unlabelled_volume(labels: dict | None) -> None:
+    client = StubClient()
+    client.volumes.items["zl-data-a"] = StubVolume("zl-data-a", labels)
+    assert await local(client).remove_data_volume("zl-data-a", project_id="prj_1") is False
+    assert not client.volumes.items["zl-data-a"].removed
+    fake = FakeTarget(app=agent_app())
+    fake.volumes["zl-data-a"] = dict(labels or {})
+    assert await fake.remove_data_volume("zl-data-a", project_id="prj_1") is False
+    assert "zl-data-a" in fake.volumes and fake.volumes_removed == []
+
+
+async def test_remove_data_volume_missing_is_false() -> None:
+    assert await local(StubClient()).remove_data_volume("zl-data-a", project_id="prj_1") is False
+    fake = FakeTarget(app=agent_app())
+    assert await fake.remove_data_volume("zl-data-a", project_id="prj_1") is False
+
+
+async def test_preview_volumes_lists_only_managed_preview_volumes() -> None:
+    client = StubClient()
+    items = client.volumes.items
+    items["zl-pdata-a"] = StubVolume("zl-pdata-a", PREVIEW_LABELS)
+    items["zl-data-b"] = StubVolume("zl-data-b", VOLUME_LABELS)
+    items["zl-pdata-c"] = StubVolume("zl-pdata-c", {**PREVIEW_LABELS, "zerolag.managed": "false"})
+    items["zl-pdata-d"] = StubVolume("zl-pdata-d", None)
+    items["other"] = StubVolume("other", PREVIEW_LABELS)  # not a preview volume's name
+    assert await local(client).preview_volumes() == ["zl-pdata-a"]
+    fake = FakeTarget(app=agent_app())
+    for name, v in items.items():
+        fake.volumes[name] = dict(v.attrs["Labels"] or {})
+    assert await fake.preview_volumes() == ["zl-pdata-a"]
+
+
+async def test_the_unavailable_target_cannot_remove_or_list_volumes() -> None:
+    with pytest.raises(RuntimeUnavailable):
+        await Unavailable().remove_data_volume("zl-data-a", project_id="prj_1")
+    with pytest.raises(RuntimeUnavailable):
+        await Unavailable().preview_volumes()
+
+
+async def test_targets_say_whether_they_reach_docker() -> None:
+    from zerolag.runtime.inprocess import InProcessTarget
+
+    assert Unavailable().reaches_docker is False
+    assert InProcessTarget().reaches_docker is False
+    assert local(StubClient()).reaches_docker is True
+    assert FakeTarget().reaches_docker is True
+    assert FakeTarget(reaches_docker=False).reaches_docker is False
+    p = InProcessTarget()
+    assert await p.remove_data_volume("zl-data-a", project_id="prj_1") is False
+    assert await p.preview_volumes() == []
+
+
+async def test_the_native_aware_target_delegates_the_volume_calls() -> None:
+    from zerolag.agents.target import NativeAwareTarget
+
+    inner = FakeTarget(reaches_docker=False)
+    inner.volumes["zl-data-a"] = dict(VOLUME_LABELS)
+    inner.volumes["zl-pdata-a"] = dict(PREVIEW_LABELS)
+    wrapped = NativeAwareTarget(inner, FastAPI())
+    assert wrapped.reaches_docker is False
+    assert await wrapped.preview_volumes() == ["zl-pdata-a"]
+    assert await wrapped.remove_data_volume("zl-data-a", project_id="prj_1") is True
+    assert inner.volumes_removed == ["zl-data-a"]
+
+
+async def test_fake_remove_image_and_orphans_say_how_many_went() -> None:
+    fake = FakeTarget()
+    fake.images["zerolag-agent/a:bld_1"] = {}
+    assert await fake.remove_image("zerolag-agent/a:bld_1") is True
+    assert await fake.remove_image("zerolag-agent/a:bld_1") is False
+    assert await fake.remove_orphans("deployed", keep=set()) == 0

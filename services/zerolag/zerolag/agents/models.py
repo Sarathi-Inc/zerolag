@@ -19,9 +19,11 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from zerolag.db import Base
+from zerolag.ids import new_id
 
 ENVS = ("deployed", "preview", "check")
 _ENV_CHECK = "env IN ('deployed','preview','check')"
@@ -276,3 +278,47 @@ class NativeWebhookDelivery(Base):
     status_code: Mapped[int | None] = mapped_column(Integer, default=None)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class AgentMoveRun(Base):
+    """One admin action that moves agents inside Zerolag (`kind` "move") or tidies what the
+    move left behind ("tidy"). `project_id` is set when one agent was asked for; the run
+    outlives that project."""
+
+    __tablename__ = "agent_move_runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("amr"))
+    kind: Mapped[str] = mapped_column(String(8))  # move | tidy
+    started_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), default=None
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running|done|interrupted
+    counts: Mapped[Any] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+
+
+class AgentMove(Base):
+    """What one run did for one agent."""
+
+    __tablename__ = "agent_moves"
+    __table_args__ = (
+        Index("ix_agent_moves_run_started", "run_id", "started_at"),
+        Index("ix_agent_moves_project_finished", "project_id", "finished_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("amv"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("agent_move_runs.id", ondelete="CASCADE"))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    group: Mapped[str] = mapped_column(String(16))  # container | copy_owed | volume | tidy
+    # moved | skipped | failed | tidied | nothing
+    outcome: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(Text, default=None)  # a plain sentence
+    # CopyReport fields (runs, conversations, memories, feedback, tasks, interrupted); for a
+    # tidy: volumes, images
+    counts: Mapped[Any] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

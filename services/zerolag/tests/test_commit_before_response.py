@@ -696,3 +696,34 @@ async def test_native_agent_run_is_visible_immediately(app, upstream_mock):
         assert probed.result == ([r.json()["run_id"]], r.json()["run_id"])
     finally:
         await c.aclose()
+
+
+async def test_admin_agent_move_run_is_visible_immediately(app, fake_target):
+    from agents.legacy_agents import legacy_agent, runs_db
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    from zerolag.accounts.models import User
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    a = await legacy_agent(app, fake_target, runs_db())
+    async with app.state.sessionmaker() as db:
+        (await db.scalar(select(User).where(User.id == a["owner"]))).is_admin = True
+        await db.commit()
+    probed = ProbeOnResponse(app)
+    c = _as(probed, a["c"])
+
+    async def run_row(_: bytes) -> str:
+        async with _as(app, a["c"]) as raw:
+            return (await raw.get("/api/admin/agent-moves")).json()["run"]["kind"]
+
+    try:
+        url = "/api/admin/agent-moves/move"
+        probed.arm("POST", url, run_row)
+        assert (await c.post(url, json={})).status_code == 202
+        assert probed.result == "move"
+    finally:
+        await c.aclose()
+        await a["c"].aclose()

@@ -15,7 +15,9 @@ from fastapi.exceptions import RequestValidationError
 from zerolag.accounts.admin_routes import router as admin_router
 from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
+from zerolag.agents import migrate as agent_moves
 from zerolag.agents import router as native_router
+from zerolag.agents.migrate_routes import router as agent_moves_router
 from zerolag.agents.streaming import StreamingASGITransport
 from zerolag.agents.target import NativeAwareTarget
 from zerolag.agents.task import admission as task_admission
@@ -153,6 +155,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # draining starts at SIGTERM, before uvicorn waits for open streams
     restore_signals = drain_on_signals(app) if admitting is not None else _no_restore
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
+    await agent_moves.startup(app)  # a move run cut short by the restart: `interrupted`
     sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
     warm = (
         asyncio.create_task(_warm_knowledge_models(app))
@@ -418,6 +421,7 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(agent_moves_router)
     app.include_router(token_router)
     app.include_router(proxy_router, prefix=GATEWAY_PREFIX)
     app.include_router(proxy_router, prefix=LEGACY_PREFIX, include_in_schema=False)

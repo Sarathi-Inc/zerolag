@@ -73,12 +73,22 @@ class NativeAwareTarget:
             return router.url(name)
         return await self.inner.url(name)
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
-        await self.inner.remove_orphans(role, keep)
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
+        return await self.inner.remove_orphans(role, keep)
 
     async def remove_volume(self, name: str) -> None:
         if not is_native(name):
             await self.inner.remove_volume(name)
+
+    @property
+    def reaches_docker(self) -> bool:
+        return bool(getattr(self.inner, "reaches_docker", False))
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        return await self.inner.remove_data_volume(volume, project_id=project_id)
+
+    async def preview_volumes(self) -> list[str]:
+        return await self.inner.preview_volumes()
 
     async def env(self, name: str) -> dict[str, str] | None:
         scope = parse(name)
@@ -123,6 +133,7 @@ class NativeAwareTarget:
     async def own_image(self) -> str | None:
         return await self.inner.own_image()
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         if not is_native(tag):
-            await self.inner.remove_image(tag)
+            return await self.inner.remove_image(tag)
+        return False

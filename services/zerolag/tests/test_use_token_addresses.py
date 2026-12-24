@@ -186,7 +186,7 @@ async def test_a_deployment_from_before_sealed_keys_asks_for_a_redeploy(
     """Keys were sealed only from outside-access plan 3 on, so such a deployment is a
     container: its key lives in the container's environment and its record holds only the
     hash. The redeploy (which moves it inside Zerolag) keeps the key and seals it."""
-    from agents.test_legacy import DB_PATH, runs_db
+    from agents.legacy_agents import DB_PATH, runs_db
 
     c, owner, pid, out = await deployed(app, upstream_mock)
     _t, plaintext = await _token(app, owner, [pid])

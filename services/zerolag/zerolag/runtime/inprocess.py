@@ -49,6 +49,13 @@ class InProcessTarget(FakeTarget):
     # Where volumes live: a directory per volume, made on first use and never removed (the
     # in-process stand-in for `zl-data-<slug>`). Defaults to a temp dir per target.
     volume_root: Path | None = None
+    reaches_docker: bool = False  # no Docker volumes here: nothing to tidy
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        return False
+
+    async def preview_volumes(self) -> list[str]:
+        return []
 
     def volume_dir(self, volume: str) -> Path:
         if self.volume_root is None:
@@ -91,10 +98,12 @@ class InProcessTarget(FakeTarget):
     async def remove(self, name: str) -> None:
         await self._close(name)
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
         _check_role(role)
-        for name in [n for n, c in self.containers.items() if c.role == role and n not in keep]:
+        gone = [n for n, c in self.containers.items() if c.role == role and n not in keep]
+        for name in gone:
             await self._close(name)
+        return len(gone)
 
     async def remove_volume(self, name: str) -> None:
         _check_preview_volume(name)

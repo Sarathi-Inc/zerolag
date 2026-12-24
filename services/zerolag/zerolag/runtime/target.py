@@ -9,6 +9,7 @@ re-checks it, so nothing else on the daemon is listed, stopped or removed.
 import asyncio
 import io
 import itertools
+import logging
 import os
 import re
 import secrets
@@ -27,6 +28,8 @@ import requests.exceptions
 
 from zerolag.employees.plan import never_employee
 from zerolag.runtime import images
+
+log = logging.getLogger(__name__)
 
 Status = Literal["running", "exited", "missing"]
 ROLES = ("preview", "deployed")
@@ -194,6 +197,25 @@ def _check_preview_volume(name: str) -> None:
         raise ValueError(f"only {PREVIEW_VOLUME_PREFIX!r} volumes are removed: {name!r}")
 
 
+def _is_deployed_volume(have: Mapping[str, str] | None) -> bool:
+    """Whether labels say Zerolag made the volume for a deployed agent (and whose)."""
+    have = have or {}
+    return (
+        have.get(MANAGED) == "true"
+        and have.get(ROLE, "deployed") == "deployed"
+        and all(have.get(k) for k in REQUIRED_LABELS)
+    )
+
+
+def _is_preview_volume(name: str, labels: Mapping[str, str] | None) -> bool:
+    labels = labels or {}
+    return (
+        name.startswith(PREVIEW_VOLUME_PREFIX)
+        and labels.get(MANAGED) == "true"
+        and labels.get(ROLE) == "preview"
+    )
+
+
 def _volume_labels(labels: dict[str, str]) -> dict[str, str]:
     """The labels a volume is made with: managed, the agent's, and the container's role."""
     return {MANAGED: "true", **{k: labels[k] for k in REQUIRED_LABELS}, ROLE: labels[ROLE]}
@@ -246,12 +268,25 @@ class DeployTarget(Protocol):
 
     async def url(self, name: str) -> str: ...
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None: ...
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
+        """Remove Zerolag's containers of `role` not named in `keep`; how many."""
+        ...
 
     async def remove_volume(self, name: str) -> None:
         """Delete a task preview's `zl-pdata-*` volume (a fresh session starts with none; a
         restart keeps it). Missing is fine; only one labelled as Zerolag's preview volume is
         ever removed."""
+        ...
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        """Delete a deployed agent's data volume (`zl-data-*`), only when Zerolag made it for
+        a deployed agent and its project label is `project_id`. False when there is no such
+        volume or it carries no Zerolag labels (never removed; only its name is logged);
+        `VolumeNotTheAgents` when it is labelled for another project."""
+        ...
+
+    async def preview_volumes(self) -> list[str]:
+        """Names of the Try (preview) volumes Zerolag made, `zl-pdata-*` labelled preview."""
         ...
 
     async def env(self, name: str) -> dict[str, str] | None:
@@ -282,10 +317,11 @@ class DeployTarget(Protocol):
         isn't in a container here."""
         ...
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         """Delete one of Zerolag's agent images (`zerolag-agent/<ref>:<build id>`, labelled
-        as Zerolag's). Missing is fine; any other tag raises ValueError and nothing is
-        touched. An image a container still uses raises the daemon's error."""
+        as Zerolag's); whether one was removed. Missing is fine (False); any other tag raises
+        ValueError and nothing is touched. An image a container still uses raises the
+        daemon's error."""
         ...
 
 
@@ -296,6 +332,8 @@ def docker_available() -> bool:
 
 class Unavailable:
     """The target when the API has no Docker daemon: every call says so plainly."""
+
+    reaches_docker = False
 
     async def build(self, tag: str, files: dict[str, str]) -> str:
         raise RuntimeUnavailable
@@ -318,10 +356,16 @@ class Unavailable:
     async def url(self, name: str) -> str:
         raise RuntimeUnavailable
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
         raise RuntimeUnavailable
 
     async def remove_volume(self, name: str) -> None:
+        raise RuntimeUnavailable
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        raise RuntimeUnavailable
+
+    async def preview_volumes(self) -> list[str]:
         raise RuntimeUnavailable
 
     async def env(self, name: str) -> dict[str, str] | None:
@@ -338,12 +382,15 @@ class Unavailable:
     async def own_image(self) -> str | None:
         return None
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         _check_agent_image(tag)  # no daemon: no image to remove
+        return False
 
 
 class LocalDocker:
     """docker-py on the local daemon. The client is made on first use, never at startup."""
+
+    reaches_docker = True
 
     def __init__(self, network: str, *, client_factory: Callable[[], Any] | None = None) -> None:
         self.network = network
@@ -562,23 +609,50 @@ class LocalDocker:
         _ignore_missing(volume.remove, force=True)
 
     @staticmethod
-    def _remove_image(client: Any, tag: str) -> None:
+    def _remove_data_volume(client: Any, volume: str, project_id: str) -> bool:
+        _check_deployed_volume(volume)
+        try:
+            found = client.volumes.get(volume)
+        except docker.errors.NotFound:
+            return False
+        have = (found.attrs or {}).get("Labels") or {}
+        if not _is_deployed_volume(have):
+            log.warning("leaving the volume %s: not labelled as a deployed agent's", volume)
+            return False
+        if not _volume_of(have, project_id):
+            raise VolumeNotTheAgents(volume)
+        _ignore_missing(found.remove, force=True)
+        return True
+
+    @staticmethod
+    def _preview_volumes(client: Any) -> list[str]:
+        found = client.volumes.list(filters={"label": [f"{MANAGED}=true", f"{ROLE}=preview"]})
+        return sorted(
+            v.name for v in found if _is_preview_volume(v.name, (v.attrs or {}).get("Labels"))
+        )
+
+    @staticmethod
+    def _remove_image(client: Any, tag: str) -> bool:
         try:
             image = client.images.get(tag)
         except docker.errors.ImageNotFound:
-            return
+            return False
         if (image.labels or {}).get(MANAGED) != "true":
-            return  # never an image Zerolag didn't build
+            return False  # never an image Zerolag didn't build
         try:
             client.images.remove(image=tag)
         except docker.errors.ImageNotFound:
-            pass
+            return False
+        return True
 
-    def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> None:
+    def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> int:
         _check_role(role)
+        gone = 0
         for c in self._managed(client, [f"zerolag.role={role}"]):
             if c.name not in keep:
                 _ignore_missing(c.remove, force=True)
+                gone += 1
+        return gone
 
     # --- DeployTarget -------------------------------------------------------------------------
 
@@ -605,11 +679,18 @@ class LocalDocker:
     async def url(self, name: str) -> str:
         return f"http://{name}:{AGENT_PORT}"
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
-        await self._call(self._remove_orphans, role, keep)
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
+        return int(await self._call(self._remove_orphans, role, keep))
 
     async def remove_volume(self, name: str) -> None:
         await self._call(self._remove_volume, name)
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        _check_deployed_volume(volume)  # before touching the daemon
+        return await self._call(self._remove_data_volume, volume, project_id)
+
+    async def preview_volumes(self) -> list[str]:
+        return await self._call(self._preview_volumes)
 
     async def env(self, name: str) -> dict[str, str] | None:
         return await self._call(self._env, name)
@@ -642,9 +723,9 @@ class LocalDocker:
         except (docker.errors.NotFound, docker.errors.APIError):
             return None
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         _check_agent_image(tag)  # before touching the daemon
-        await self._call(self._remove_image, tag)
+        return bool(await self._call(self._remove_image, tag))
 
 
 def _archived_file(c: Any, path: str) -> bytes | None:
@@ -724,6 +805,7 @@ class FakeTarget:
     # volume name -> {absolute path in the container: content}: what `read_volume_file` finds
     volume_files: dict[str, dict[str, bytes]] = field(default_factory=dict)
     api_image: str | None = None  # what `own_image` answers (an image in `images`, or not)
+    reaches_docker: bool = True  # whether a Docker daemon is behind this target
     _ids: Any = field(default_factory=lambda: itertools.count(1))
 
     async def build(self, tag: str, files: dict[str, str]) -> str:
@@ -770,16 +852,32 @@ class FakeTarget:
     async def url(self, name: str) -> str:
         return f"http://{name}:{AGENT_PORT}"
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
         _check_role(role)
-        for name in [n for n, c in self.containers.items() if c.role == role and n not in keep]:
+        gone = [n for n, c in self.containers.items() if c.role == role and n not in keep]
+        for name in gone:
             del self.containers[name]
+        return len(gone)
 
     async def remove_volume(self, name: str) -> None:
         _check_preview_volume(name)
         if name in self.volumes and _removable(self.volumes[name]):
             del self.volumes[name]
             self.volumes_removed.append(name)
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        _check_deployed_volume(volume)
+        have = self.volumes.get(volume)
+        if have is None or not _is_deployed_volume(have):
+            return False
+        if not _volume_of(have, project_id):
+            raise VolumeNotTheAgents(volume)
+        del self.volumes[volume]
+        self.volumes_removed.append(volume)
+        return True
+
+    async def preview_volumes(self) -> list[str]:
+        return sorted(n for n, labels in self.volumes.items() if _is_preview_volume(n, labels))
 
     async def env(self, name: str) -> dict[str, str] | None:
         c = self.containers.get(name)
@@ -809,9 +907,9 @@ class FakeTarget:
     async def own_image(self) -> str | None:
         return self.api_image
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         _check_agent_image(tag)
-        self.images.pop(tag, None)
+        return self.images.pop(tag, None) is not None
 
     @property
     def transport(self) -> httpx.AsyncBaseTransport:
