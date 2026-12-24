@@ -78,3 +78,11 @@ def test_searxng_settings_baked_in():
 def test_no_env_file():
     for name, service in compose()["services"].items():
         assert "env_file" not in service, name
+
+
+def test_api_stops_gracefully():
+    """The API gives running task steps time to finish: uvicorn waits 20 s for open requests
+    (event streams), and the container gets 30 s before it is killed."""
+    assert compose()["services"]["api"]["stop_grace_period"] == "30s"
+    dockerfile = (ROOT / "services/zerolag/Dockerfile").read_text()
+    assert "--timeout-graceful-shutdown 20" in dockerfile

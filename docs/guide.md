@@ -53,18 +53,19 @@ download.
 
 ## Test and deploy an agent
 
-Open a Ready agent. The **Test** tab starts a throwaway container with your agent and lets
-you chat with it (or fill in its form, for input/output agents) before anything is public.
+Open a Ready agent. The **Test** tab starts a throwaway test session of your agent (inside
+Zerolag, no container) and lets you chat with it (or fill in its form, for input/output agents) before anything is public.
 When it behaves, open **Deploy**, press Deploy, and **copy the API key: it is shown once**
 (deploy again with a new key from the same page if you lose it). Stop takes the agent down.
 A deploy answers at once with the key and builds and starts the agent in the background (the
 first build can take a few minutes); the page follows it until the agent is live, or says why
 it failed.
 
-Agents run as Docker containers on the machine that runs Zerolag, on their own network
-(`zerolag_agents`). They reach models only through Zerolag's gateway (`http://api:8000/gateway`),
-are not on Postgres's network (Postgres itself listens on `127.0.0.1` only), and publish no
-ports: every call goes through the API at `http://localhost:8000/agents/<slug>/...`.
+Chat, io and task agents run inside the Zerolag API process (task agents on Zerolag's own
+durable job runtime, DBOS), not as containers. They reach models only through Zerolag's
+gateway, and every call goes through the API at `http://localhost:8000/agents/<slug>/...`.
+Only an older task agent still on a container (awaiting its move on the next redeploy) uses the
+`zerolag_agents` network.
 The compose file pins `ZEROLAG_RUNTIME=docker`; `inprocess` is for e2e/dev only.
 
 > **Warning: local use only.** To start those containers, `docker-compose.yml` mounts the Docker
@@ -1391,8 +1392,10 @@ a list of a few hundred items. Describe one and the plan gets a **Kind of task**
 (you send a question; the agent searches, reads and writes a report with sources) or **batch**
 (you send a list of items and an instruction; the agent works through each item). Zerolag
 builds it as a `task` agent. You start a task and it answers at once with a task id; the agent
-keeps working in the background, and tasks survive a restart of the agent (they carry on from
-the last step that finished).
+keeps working in the background, and tasks survive a restart of Zerolag (they carry on from
+the last step that finished). When the API stops, it refuses new tasks, ends open event streams
+(clients reconnect with their last event id) and gives the steps running a few seconds to finish
+before it stops.
 
 **Limits.** Each task has limits so it can't run away. The plan sets the agent's limits, and
 a task can ask for lower ones, never higher. A task that hits a limit ends as `stopped`, with
@@ -1448,7 +1451,7 @@ deployed again with it; the API key stays) and shows it once, again.
 **Test before you deploy.** The Try tab runs tasks too (`POST /api/projects/{id}/preview/tasks`,
 with the same status, items, events and cancel routes beside it). A preview task's time limit
 is capped at 15 minutes. **Simulate a restart** (`POST /api/projects/{id}/preview/restart`)
-stops the test container mid-task and starts it again, so you can see the task resume. Each new
+stops the test session mid-task and starts it again, so you can see the task resume. Each new
 test session starts with fresh data; only a simulated restart keeps it.
 
 **Activity** lists a long-running agent's tasks (`GET /api/projects/{id}/tasks`, with `status`,
@@ -1488,7 +1491,8 @@ package, Starting the agent, Running test cases, Ready. Zerolag runs the checks 
 2. `prompt.md` is non-empty and has no TODO/FIXME/placeholder text.
 3. `cases.yaml` parses and covers every example in the plan, one case each.
 4. The package renders and its code parses.
-5. The agent starts in-process and `/health` answers.
+5. The agent starts in-process and `/health` answers (for a task agent, a short run of the
+   agent's own task code inside Zerolag, with no subprocess).
 6. Every test case passes.
 
 A test case is an input plus deterministic checks on the reply: `contains`, `not_contains`

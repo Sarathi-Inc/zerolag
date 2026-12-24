@@ -38,4 +38,4 @@ USER zerolag
 
 EXPOSE 8000
 # Apply migrations, then serve.
-CMD ["sh", "-c", "alembic -c services/zerolag/alembic.ini upgrade head && exec uvicorn zerolag.app:create_app --factory --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "alembic -c services/zerolag/alembic.ini upgrade head && exec uvicorn zerolag.app:create_app --factory --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 20"]

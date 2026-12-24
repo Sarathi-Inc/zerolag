@@ -24,6 +24,7 @@ import contextvars
 import inspect
 import logging
 import re
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
@@ -67,6 +68,7 @@ _restarting: set[str] = set()  # tasks whose restart is under way
 _stopping: set[str] = set()  # tasks whose workflows start no new step (a restart waits)
 _released: dict[str, asyncio.Event] = {}  # set when a task's hold ends
 _in_flight: Counter[str] = Counter()  # steps running now, per task
+_paused = False  # the API is draining: no new step starts (parked until DBOS stops)
 
 
 class NotRunning(RuntimeError):
@@ -146,6 +148,8 @@ def step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
             return await live(*args, **kwargs)
         task_id = _base_id(wid)
         await _while_held(task_id)  # a restart is under way: start no new step
+        while _paused:  # the API is draining: the step waits for the stop (it runs after)
+            await asyncio.sleep(0.05)
         _in_flight[task_id] += 1
         try:
             return await live(*args, **kwargs)
@@ -154,6 +158,25 @@ def step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
 
     _same_names(call, fn)
     return call  # type: ignore[return-value]
+
+
+def resume_steps() -> None:
+    """Steps may start again (the API started; a drain ended without a stop)."""
+    global _paused
+    _paused = False
+
+
+async def drain(timeout_s: float) -> bool:
+    """The API is stopping (it has set `service.set_draining`: new tasks refused, event
+    streams end): no new step starts, and the steps running now get up to `timeout_s` to
+    finish. True when they all did; either way DBOS is stopped next (an unfinished step
+    runs again on the next start)."""
+    global _paused
+    _paused = True
+    deadline = time.monotonic() + timeout_s
+    while _in_flight and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    return not _in_flight
 
 
 def jobs_workflow_id() -> str | None:

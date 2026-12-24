@@ -52,6 +52,8 @@ services:
       retries: 10
 
   api:
+    # Running task steps get ~15 s to finish at a stop (ZEROLAG_TASK_DRAIN_S), then DBOS stops.
+    stop_grace_period: 30s
     build:
       context: .
       dockerfile: services/zerolag/Dockerfile

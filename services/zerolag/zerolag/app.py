@@ -18,6 +18,7 @@ from zerolag.agents.streaming import StreamingASGITransport
 from zerolag.agents.target import NativeAwareTarget
 from zerolag.agents.task import admission as task_admission
 from zerolag.agents.task import durable as task_durable
+from zerolag.agents.task import service as task_service
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
 from zerolag.autonomy import pools
@@ -138,6 +139,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         log.exception("could not seed invites")
     await _start_jobs(app)  # the Assistant's durable jobs: unfinished ones resume
+    task_durable.resume_steps()
+    task_service.set_draining(app, False)
     admitting = await _start_task_agents(app)  # task agents' tasks, on the same DBOS
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
@@ -154,6 +157,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         ):
             yield
     finally:
+        if admitting is not None:  # the API is stopping: refuse new tasks, let running steps end
+            try:
+                task_service.set_draining(app, True)
+                await task_durable.drain(app.state.settings.task_drain_s)
+            except Exception:
+                log.exception("could not drain the task agents")
         sweeper.cancel()
         if warm is not None:
             warm.cancel()
@@ -163,6 +172,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await jobs.shutdown()  # unfinished jobs stay pending and resume on the next start
         except Exception:
             log.exception("could not stop the Assistant's jobs")
+        task_durable.resume_steps()  # nothing runs now; a later start in this process is clear
         try:
             await browser_runs.shutdown(app)
         except Exception:
@@ -264,7 +274,11 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Zerolag", lifespan=_lifespan)
-    engine = make_engine(settings.database_url)
+    engine = make_engine(
+        settings.database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+    )
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = make_sessionmaker(engine)

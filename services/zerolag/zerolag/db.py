@@ -41,8 +41,12 @@ def import_all_models() -> None:
     import zerolag.versions.models  # noqa: F401
 
 
-def make_engine(url: str) -> AsyncEngine:
-    return create_async_engine(url, pool_pre_ping=True)
+def make_engine(url: str, *, pool_size: int = 20, max_overflow: int = 20) -> AsyncEngine:
+    """Every agent runs inside the API and shares this pool (chat and io agents' runs, task
+    steps), so it is wider than SQLAlchemy's 5 + 10."""
+    return create_async_engine(
+        url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow
+    )
 
 
 def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

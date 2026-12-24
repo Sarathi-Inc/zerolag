@@ -16,6 +16,12 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag"
+    # The API's connection pool (agents run inside it): this many kept, this many more at peak.
+    db_pool_size: int = 20
+    db_max_overflow: int = 20
+    # At stop, how long running task steps get to finish before DBOS stops (the container's
+    # stop_grace_period, 30 s, and uvicorn's --timeout-graceful-shutdown, 20 s, bound it).
+    task_drain_s: float = 15.0
     anthropic_api_key: SecretStr = Field(
         default=SecretStr(""),
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "ZEROLAG_ANTHROPIC_API_KEY"),

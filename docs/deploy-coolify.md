@@ -12,8 +12,20 @@ Postgres password, secure cookies.
 > `ZEROLAG_STUDIO_BASE_URL`). Replace them with your own domains before deploying.
 
 > **The Docker socket.** Like the local stack, this one mounts the Docker socket so the API can
-> start agent containers. Access to it is root-equivalent on the server: run it only on a server
+> retire the old agent containers still awaiting their move. Access to it is root-equivalent on the server: run it only on a server
 > dedicated to Zerolag, and keep sign-up invite-only.
+
+## One API process
+
+Run exactly one API container: no replicas and no rolling updates. Agents run inside the API,
+and its startup sweeps Try and check rows and resumes tasks, which a second process would race.
+A redeploy stops the old container and starts the new one; running task steps get a short
+grace period first. The compose file sets `stop_grace_period: 30s` on the API, uvicorn waits
+20 s for open requests (`--timeout-graceful-shutdown 20`), and running task steps get
+`ZEROLAG_TASK_DRAIN_S` (15 s) to finish; unfinished tasks resume at the next start. If you
+change those, keep the container's grace period longer than the other two. The API's database
+pool is `ZEROLAG_DB_POOL_SIZE` (20) plus `ZEROLAG_DB_MAX_OVERFLOW` (20): keep Postgres's
+`max_connections` above 40 plus the Assistant's own.
 
 ## Variables
 

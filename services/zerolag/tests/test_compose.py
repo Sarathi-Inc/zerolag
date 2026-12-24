@@ -44,3 +44,7 @@ def test_testdb_keeps_nothing_and_skips_disk_syncs():
     assert "volumes" not in svc  # data lives on tmpfs only
     assert svc["tmpfs"] == ["/var/lib/postgresql/data:size=8g"]
     assert svc["environment"]["POSTGRES_DB"] == "zerolag_test"
+
+
+def test_the_api_stops_gracefully():
+    assert compose()["services"]["api"]["stop_grace_period"] == "30s"
