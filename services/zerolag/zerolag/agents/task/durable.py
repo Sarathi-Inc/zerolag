@@ -160,6 +160,12 @@ def step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
     return call  # type: ignore[return-value]
 
 
+def pause_steps() -> None:
+    """No new step starts (the API is stopping); the ones running go on."""
+    global _paused
+    _paused = True
+
+
 def resume_steps() -> None:
     """Steps may start again (the API started; a drain ended without a stop)."""
     global _paused
@@ -171,8 +177,7 @@ async def drain(timeout_s: float) -> bool:
     streams end): no new step starts, and the steps running now get up to `timeout_s` to
     finish. True when they all did; either way DBOS is stopped next (an unfinished step
     runs again on the next start)."""
-    global _paused
-    _paused = True
+    pause_steps()
     deadline = time.monotonic() + timeout_s
     while _in_flight and time.monotonic() < deadline:
         await asyncio.sleep(0.05)

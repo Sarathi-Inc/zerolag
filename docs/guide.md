@@ -1393,9 +1393,9 @@ a list of a few hundred items. Describe one and the plan gets a **Kind of task**
 (you send a list of items and an instruction; the agent works through each item). Zerolag
 builds it as a `task` agent. You start a task and it answers at once with a task id; the agent
 keeps working in the background, and tasks survive a restart of Zerolag (they carry on from
-the last step that finished). When the API stops, it refuses new tasks, ends open event streams
-(clients reconnect with their last event id) and gives the steps running a few seconds to finish
-before it stops.
+the last step that finished). When the API stops, it refuses new tasks at once, ends open event
+streams (clients reconnect with their last event id) and gives the steps running 15 seconds
+(`ZEROLAG_TASK_DRAIN_S`) to finish before it stops.
 
 **Limits.** Each task has limits so it can't run away. The plan sets the agent's limits, and
 a task can ask for lower ones, never higher. A task that hits a limit ends as `stopped`, with

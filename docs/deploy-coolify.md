@@ -20,10 +20,14 @@ Postgres password, secure cookies.
 Run exactly one API container: no replicas and no rolling updates. Agents run inside the API,
 and its startup sweeps Try and check rows and resumes tasks, which a second process would race.
 A redeploy stops the old container and starts the new one; running task steps get a short
-grace period first. The compose file sets `stop_grace_period: 30s` on the API, uvicorn waits
-20 s for open requests (`--timeout-graceful-shutdown 20`), and running task steps get
-`ZEROLAG_TASK_DRAIN_S` (15 s) to finish; unfinished tasks resume at the next start. If you
-change those, keep the container's grace period longer than the other two. The API's database
+grace period first. At SIGTERM the API at once refuses new tasks, ends open event streams
+(clients reconnect with their last event id) and starts no new step. Then uvicorn waits for the
+remaining open requests (at most `--timeout-graceful-shutdown 20`, usually a moment), the API
+gives running task steps `ZEROLAG_TASK_DRAIN_S` (15 s) to finish, and DBOS and the other
+workers stop. These stages run one after the other, so the container's `stop_grace_period`
+(30 s in the compose file) must exceed their sum: uvicorn's wait, plus the drain, plus a few
+seconds for DBOS and the closers. If you raise either setting, raise it too; unfinished tasks
+resume at the next start. The API's database
 pool is `ZEROLAG_DB_POOL_SIZE` (20) plus `ZEROLAG_DB_MAX_OVERFLOW` (20): keep Postgres's
 `max_connections` above 40 plus the Assistant's own.
 

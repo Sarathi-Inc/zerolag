@@ -1,7 +1,8 @@
 import asyncio
 import logging
 import os
-from collections.abc import AsyncIterator, Mapping
+import signal
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -141,7 +142,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _start_jobs(app)  # the Assistant's durable jobs: unfinished ones resume
     task_durable.resume_steps()
     task_service.set_draining(app, False)
-    admitting = await _start_task_agents(app)  # task agents' tasks, on the same DBOS
+    admitting = await _start_task_agents(app)
+    restore_signals = (
+        drain_on_signals(app) if admitting is not None else _no_restore
+    )  # draining starts at SIGTERM, before uvicorn waits for open streams  # task agents' tasks, on the same DBOS
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
@@ -158,11 +162,15 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             yield
     finally:
         if admitting is not None:  # the API is stopping: refuse new tasks, let running steps end
-            try:
+            try:  # the signal handler did this at SIGTERM; this is the fallback
                 task_service.set_draining(app, True)
+            except Exception:
+                log.exception("could not start draining the task agents")
+            try:
                 await task_durable.drain(app.state.settings.task_drain_s)
             except Exception:
                 log.exception("could not drain the task agents")
+        restore_signals()
         sweeper.cancel()
         if warm is not None:
             warm.cancel()
@@ -228,6 +236,47 @@ async def _start_jobs(app: FastAPI) -> None:
         await jobs.launch(app, ticks=True)  # with AI employees' routines, every minute
     except Exception:
         log.exception("could not start the Assistant's job runtime")
+
+
+def _no_restore() -> None:
+    return None
+
+
+def drain_on_signals(app: FastAPI) -> Callable[[], None]:
+    """At SIGTERM and SIGINT, before uvicorn's own wait for open connections: new tasks get a
+    503, open event streams end (clients reconnect with their last id) and no new step starts;
+    then the previous handler (uvicorn's) runs. The lifespan's stop then drains the running
+    steps. Returns what puts the old handlers back. Off the main thread (tests) it does
+    nothing: signals can't be set there."""
+    previous: dict[int, Any] = {}
+
+    def handler(signum: int, frame: Any) -> None:
+        task_service.set_draining(app, True)
+        task_durable.pause_steps()
+        old = previous.get(signum)
+        if callable(old):
+            old(signum, frame)
+        elif old == signal.SIG_DFL:  # nobody handled it before: the default is to stop
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous[sig] = signal.signal(sig, handler)
+        except ValueError:  # not the main thread
+            previous.clear()
+            return _no_restore
+
+    def restore() -> None:
+        for sig, old in previous.items():
+            try:
+                if signal.getsignal(sig) is handler and old is not None:
+                    signal.signal(sig, old)
+            except ValueError:
+                pass
+
+    app.state.signal_drain = handler
+    return restore
 
 
 async def _start_task_agents(app: FastAPI) -> asyncio.Task | None:

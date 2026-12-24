@@ -3,13 +3,15 @@ first (new tasks 503, event streams end), steps already running get the grace pe
 finish and no new one starts, then DBOS stops; the task resumes after the next launch."""
 
 import asyncio
+import signal
 import time
 
 from agents.task.conftest import finished, make_project, new_task, steps_of, store_for, wait_for
 from agents.task.served import proxied
 from agents.task.test_api import ids, read_events
 from agents.task.test_durable import _at_least, _events_ok, _start
-from zerolag.agents.task import durable, service
+from zerolag.agents.task import durable, messages, service
+from zerolag.app import drain_on_signals
 from zerolag.assistant import runtime as jobs
 from zerolag.config import Settings
 
@@ -74,6 +76,46 @@ async def test_a_stream_open_while_the_api_stops_ends_in_time_and_resumes(runnin
         assert closed and ids(head)
         await jobs.shutdown()
         assert time.monotonic() - started < 10
+        service.set_draining(running, False)
+        durable.resume_steps()
+        await jobs.launch(running)
+        await durable.recover(running)
+        tail, _ = await read_events(s.client, task.id, count=1, last_id=ids(head)[-1])
+        seen = ids(head) + ids(tail)
+        assert seen == list(range(1, len(seen) + 1))
+        assert (await finished(s.store, task.id)).status == "succeeded"
+
+
+async def test_sigterm_drains_before_uvicorn_waits_for_streams(running):
+    """The handler runs at SIGTERM, before uvicorn waits for open connections: draining flips
+    at once, the open stream ends, new tasks get a 503, and the whole stop fits in the
+    container's grace period."""
+    async with proxied(running) as s:
+        s.state.poll_s = 0.05
+        task = await new_task(s.store, {"steps": 8, "delay": 0.3})
+        await _start(running, s.store, task.id)
+        reading = asyncio.create_task(read_events(s.client, task.id, timeout=15))
+        await wait_for(lambda: _at_least(s.store, task.id, 2))
+        chained = []
+        before = signal.signal(signal.SIGTERM, lambda *a: chained.append(a))  # uvicorn's, here
+        restore = drain_on_signals(running)
+        try:
+            handler = running.state.signal_drain
+            assert signal.getsignal(signal.SIGTERM) is handler
+            started = time.monotonic()
+            handler(signal.SIGTERM, None)  # what the signal does; the old handler is the default
+            assert service.draining(running) and len(chained) == 1  # then uvicorn's handler
+            head, closed = await asyncio.wait_for(reading, 3)  # not after uvicorn's 20 s wait
+            assert closed and ids(head)
+            refused = await s.client.post("/v1/tasks", json={"input": "a"})
+            assert (refused.status_code, refused.json()) == (503, {"detail": messages.DRAINING})
+            await durable.drain(5.0)
+            await jobs.shutdown()
+            assert time.monotonic() - started < 10
+        finally:
+            restore()
+            signal.signal(signal.SIGTERM, before)
+        assert signal.getsignal(signal.SIGTERM) is not handler
         service.set_draining(running, False)
         durable.resume_steps()
         await jobs.launch(running)
