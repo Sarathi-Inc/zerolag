@@ -17,6 +17,7 @@ from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
 from zerolag.agents import migrate as agent_moves
 from zerolag.agents import router as native_router
+from zerolag.agents.migrate_routes import router as agent_moves_router
 from zerolag.agents.streaming import StreamingASGITransport
 from zerolag.agents.target import NativeAwareTarget
 from zerolag.agents.task import admission as task_admission
@@ -420,6 +421,7 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(agent_moves_router)
     app.include_router(token_router)
     app.include_router(proxy_router, prefix=GATEWAY_PREFIX)
     app.include_router(proxy_router, prefix=LEGACY_PREFIX, include_in_schema=False)
