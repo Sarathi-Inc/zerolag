@@ -426,7 +426,6 @@ async def test_lifespan_clears_try_and_check_rows_before_dbos_and_recovery(app, 
 
     async def start_task_agents(app):
         order.append("recover")
-        return None
 
     monkeypatch.setattr(preview, "startup", startup)
     monkeypatch.setattr(api, "_start_jobs", start_jobs)
