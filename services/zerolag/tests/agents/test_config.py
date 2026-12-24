@@ -32,7 +32,7 @@ def _files(**over):
 
 
 def test_runtime_version():
-    assert RUNTIME_VERSION == "agents-1"
+    assert RUNTIME_VERSION == "agents-2"
 
 
 def test_from_rendered_chat():
@@ -55,14 +55,14 @@ def test_from_rendered_io_json():
     assert c.memory is None
 
 
-def test_task_package_refused():
+def test_unknown_template_refused():
     files = _files()
-    files["agent.yaml"] = files["agent.yaml"].replace("template: chat@", "template: task@")
+    files["agent.yaml"] = files["agent.yaml"].replace("template: chat@", "template: other@")
     with pytest.raises(ValueError):
         cfg.from_files(files)
     with pytest.raises(ValueError):
         cfg.from_files({"prompt.md": "x"})
-    assert cfg.is_native_template("io") and not cfg.is_native_template("task")
+    assert cfg.is_native_template("io") and cfg.is_native_template("task")
 
 
 async def test_for_build_is_cached(app, monkeypatch):

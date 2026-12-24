@@ -16,6 +16,13 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag"
+    # The API's connection pool (agents run inside it): this many kept, this many more at peak.
+    db_pool_size: int = 20
+    db_max_overflow: int = 20
+    # At stop, how long running task steps get to finish before DBOS stops; never past 30 s
+    # after SIGTERM (`app.DRAIN_DEADLINE_S`: uvicorn's 20 s wait comes first), inside the
+    # container's 45 s stop_grace_period.
+    task_drain_s: float = 15.0
     anthropic_api_key: SecretStr = Field(
         default=SecretStr(""),
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "ZEROLAG_ANTHROPIC_API_KEY"),
@@ -146,6 +153,13 @@ class Settings(BaseSettings):
     # conversation messages, MCP and A2A calls) going at once, per owner and in all.
     agent_runs_per_owner_max: int = Field(default=10, ge=0)
     agent_runs_max: int = Field(default=50, ge=0)
+    # Native task agents: tasks running at once per owner and in all; items of a batch at once.
+    agent_tasks_per_owner_max: int = Field(default=5, ge=0)
+    agent_tasks_max: int = Field(default=20, ge=0)
+    agent_items_max: int = Field(default=40, ge=0)
+    # one owner's batch items running at once (a build check's are exempt): one owner's wide
+    # batches never take every item slot
+    agent_items_per_owner_max: int = Field(default=16, ge=0)
 
     @property
     def dbos_url(self) -> str:

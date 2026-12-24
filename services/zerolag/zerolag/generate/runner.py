@@ -1,5 +1,6 @@
 """Run a rendered agent package in-process and check it against its test cases.
 
+A task package's cases run as tasks inside Zerolag, on its DBOS (`run_task_cases`, below).
 A chat or io package runs inside Zerolag: its version is read into an `AgentConfig` and
 served by Zerolag's own agent app (`agents.app.create_agent_app`) in a `check` scope of its
 project, a session of its own, registered in the native router for the run
@@ -17,18 +18,20 @@ import hmac
 import importlib
 import importlib.util
 import inspect
+import json
 import logging
 import secrets
 import shutil
 import sys
 import tempfile
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Self
 
 import httpx2
 import yaml
@@ -43,9 +46,20 @@ from zerolag.agents.app import create_agent_app
 from zerolag.agents.scope import AgentScope
 from zerolag.builder.client import BASE_URL
 from zerolag.builder.models import Project
+from zerolag.builder.prd import TaskPlan
 from zerolag.employees.plan import never_employee
 from zerolag.employees.who import shared_level
-from zerolag.generate.cases import MAX_OUTPUT_CHARS, Case, Judge, evaluate, owner_criteria
+from zerolag.generate.cases import (
+    MAX_OUTPUT_CHARS,
+    BatchTask,
+    Case,
+    Judge,
+    TaskCase,
+    effective_limits,
+    evaluate,
+    evaluate_task,
+    owner_criteria,
+)
 from zerolag.proxy.limits import helper_refusal_in, limit_message, spend_refusal
 from zerolag.proxy.metering import Usage, cost_usd
 from zerolag.proxy.tokens import ModelToken, issue_token
@@ -413,6 +427,7 @@ async def _run_native(
                     model_token=plaintext,
                     agent_key_check=_key_check(agent_key),
                     build_id=None,
+                    host=app,
                 )
                 lifespan = agent.router.lifespan_context(agent)
                 await lifespan.__aenter__()
@@ -926,3 +941,447 @@ async def _revoke(app: FastAPI, token_id: str) -> None:
         if token is not None and token.revoked_at is None:
             token.revoked_at = datetime.now(UTC)
         await s.commit()
+
+
+# --- task builds ----------------------------------------------------------------------------
+#
+# A task package's cases run as tasks of its own native task app (`create_agent_app(...,
+# host=app)`), in a fresh `check` scope of its project, on this app's DBOS. Its steps reach the
+# gateways through the app's in-process clients (`native_model_http`, `native_tools_http`)
+# with the check's `preview` token (long-running, the plan's tool-call limit), registered for
+# the scope with the package's config (`durable.register_check`): the tasks are stored with no
+# build, as the build's files are stored only once its checks end. A kill case restarts the
+# task from its checkpoint (`durable.restart_task`), as an API restart would, and checks that
+# no finished tool call ran again (`redid`). When the run ends the scope's unfinished tasks are
+# cancelled and its rows removed. Check tasks are exempt from the owner's and Zerolag's task
+# ceilings (only their agent's `concurrency` holds them: `agents.task.admission`).
+
+CASE_TIMEOUT_S = 10 * 60.0  # one attempt of a case, its restart included
+RESTART_WAIT_S = 120.0  # for a restart to land: the steps in flight finish first (tests lower it)
+TASK_POLL_S = 0.2
+NO_RESTART_MESSAGE = "The agent didn't come back after a restart."
+REDID_MESSAGE = "The agent redid finished work after a restart."
+STOPPED_MESSAGE = "The agent stopped while it was working on the task."
+TASK_REFUSED_MESSAGE = "The agent refused the task ({status}){detail}"
+NOT_KILLED_MESSAGE = (
+    "The task ended after {seen} events, before the restart planned after event {kill}."
+)
+NO_TASK_RUNTIME_MESSAGE = (
+    "The agent didn't start: Zerolag can't run tasks right now. Try again in a minute."
+)
+# A call finished before the restart may run again once after it (the call in flight).
+REDO_AFTER_KILL = 1
+_TASK_TERMINAL = frozenset({"succeeded", "failed", "stopped", "cancelled", "interrupted"})
+
+
+@dataclass
+class ToolCall:
+    run_id: str | None  # the X-Zerolag-Run-Id sent (a task's id)
+    name: str
+    body: bytes
+    status: int | None = None  # Zerolag's answer; None when never answered
+
+
+class _CheckTap:
+    """What a check's own calls through the app's shared gateway clients came back with: each
+    tool call (run id, tool, input, status) and how many calls were refused with a 429. Only
+    requests carrying the check's token are noted. Installed for the run, then removed."""
+
+    def __init__(self, token: str, clients: Sequence[httpx2.AsyncClient]) -> None:
+        self._token = token
+        self._clients = list(clients)
+        self.tool_calls: list[ToolCall] = []
+        self.refused = 0
+
+    def _ours(self, request: httpx2.Request) -> bool:
+        given = request.headers.get("x-api-key") or request.headers.get("authorization", "")
+        given = given.removeprefix("Bearer ")
+        return hmac.compare_digest(given.encode(), self._token.encode())
+
+    async def on_response(self, response: httpx2.Response) -> None:
+        request = response.request
+        if not self._ours(request):
+            return
+        if response.status_code == 429:
+            self.refused += 1
+        path = request.url.path
+        if "/tools/" in path:
+            self.tool_calls.append(
+                ToolCall(
+                    request.headers.get("x-zerolag-run-id"),
+                    path.rsplit("/tools/", 1)[1],
+                    bytes(request.content),
+                    response.status_code,
+                )
+            )
+
+    def __enter__(self) -> Self:
+        for c in self._clients:
+            c.event_hooks["response"].append(self.on_response)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        for c in self._clients:
+            with contextlib.suppress(ValueError):
+                c.event_hooks["response"].remove(self.on_response)
+
+
+async def run_task_cases(
+    app: FastAPI,
+    owner_id: str,
+    files: dict[str, str],
+    cases: list[TaskCase],
+    on_case: OnCase,
+    on_started: OnStarted | None = None,
+    project_id: str | None = None,
+    tools: Sequence[str] = (),
+    actor_user_id: str | None = None,
+    personal_token_id: str | None = None,
+) -> list[CaseResult]:
+    """Serve the task agent from `files` inside Zerolag, check /health (then call
+    `on_started`), run every case as a task (a failure is rerun once; passing then marks it
+    flaky) and call `on_case` after each. Raises `StartFailed`, `CapReached` and
+    `SearchUnavailable` as `run_cases` does. `project_id` must be a project's (the check
+    scope's rows belong to it); `actor_user_id`: the collaborator who started the build."""
+    from zerolag.agents.task import durable
+    from zerolag.assistant import runtime as jobs
+
+    try:
+        config = agent_config.from_files(files)
+    except ValueError as e:
+        raise StartFailed(f"The agent didn't start: {e}") from e
+    plan = _task_plan(files)
+    if project_id is None or not await _project_exists(app, project_id):
+        raise StartFailed(NO_PROJECT_MESSAGE)
+    scope = AgentScope(project_id, "check", uuid.uuid4().hex)
+    name = scope.name()
+    token_id: str | None = None
+    try:
+        plaintext, token_id = await issue_preview_token(
+            app,
+            owner_id,
+            project_id,
+            tools,
+            max_tool_calls=plan.limits.tool_calls,
+            long_running=True,
+            actor_user_id=actor_user_id,
+            personal_token_id=personal_token_id,
+        )
+        if not jobs.running(app):
+            raise StartFailed(NO_TASK_RUNTIME_MESSAGE)
+        durable.register_check(
+            app, scope, durable.CheckSecrets(model_token=plaintext, config=config)
+        )
+        agent_key = secrets.token_urlsafe(32)
+        try:
+            agent = create_agent_app(
+                config,
+                scope,
+                sessionmaker=app.state.sessionmaker,
+                model_http=app.state.native_model_http,
+                tools_http=app.state.native_tools_http,
+                model_token=plaintext,
+                agent_key_check=_key_check(agent_key),
+                build_id=None,
+                host=app,
+            )
+            lifespan = agent.router.lifespan_context(agent)
+            await lifespan.__aenter__()
+        except Exception as e:
+            raise StartFailed(f"The agent didn't start: {e}") from e
+        app.state.native_checks[name] = agent
+        try:
+            with _CheckTap(
+                plaintext, [app.state.native_model_http, app.state.native_tools_http]
+            ) as tap:
+                async with httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=agent),
+                    base_url=AGENT_BASE_URL,
+                    headers={"Authorization": f"Bearer {agent_key}"},
+                    timeout=httpx2.Timeout(30.0),
+                ) as client:
+                    await _health(client)
+                    if on_started is not None:
+                        started = on_started()
+                        if inspect.isawaitable(started):
+                            await started
+                    run = _TaskRun(app, owner_id, plan, agent, client, tap, token_id)
+                    results: list[CaseResult] = []
+                    for index, case in enumerate(cases):
+                        result = await run.case(index, case)
+                        results.append(result)
+                        done = on_case(result)
+                        if inspect.isawaitable(done):
+                            await done
+                    return results
+        finally:
+            app.state.native_checks.pop(name, None)
+            try:
+                await lifespan.__aexit__(None, None, None)
+            except Exception:
+                # Never let shutdown replace the real outcome (CapReached, StartFailed).
+                log.warning("the check agent didn't shut down cleanly", exc_info=True)
+    finally:
+        try:
+            await _shielded(_end_check(app, scope), "could not remove a build check's tasks")
+        finally:
+            if token_id is not None:
+                await _revoke_shielded(app, token_id)
+
+
+async def _end_check(app: FastAPI, scope: AgentScope) -> None:
+    """The check's tasks end with it: its unfinished ones cancelled (status first, then their
+    workflows), its rows removed, then its secrets and config forgotten (a step still running
+    sees the task gone and stops). Each tried on its own."""
+    from zerolag.agents.task import durable
+    from zerolag.agents.task import store as task_store
+
+    try:
+        await durable.cancel_scope(app, scope)
+    except Exception:
+        log.exception("could not cancel a build check's tasks")
+    try:
+        await task_store.delete_task_scope(app.state.sessionmaker, scope)
+    except Exception:
+        log.exception("could not remove a build check's tasks")
+    try:
+        await agent_store.delete_scope(app.state.sessionmaker, scope)
+    except Exception:
+        log.exception("could not remove a build check's rows")
+    durable.forget_check(app, scope)
+
+
+def _task_plan(files: dict[str, str]) -> TaskPlan:
+    """The plan's task settings, from the package's agent.yaml (rendered from the plan)."""
+    try:
+        task = yaml.safe_load(files["agent.yaml"])["task"]
+        return TaskPlan.model_validate(
+            {
+                "shape": task["shape"],
+                "limits": task["limits"],
+                "concurrency": task["concurrency"],
+                "item_concurrency": task["item_concurrency"],
+                "summary": task["summary"],
+            }
+        )
+    except Exception as e:
+        raise StartFailed("The package's agent.yaml has no valid task section.") from e
+
+
+@dataclass
+class _Followed:
+    """What following one task saw."""
+
+    seen: int = 0  # events shown to a client (the hidden bookkeeping not counted)
+    last_seq: int = 0
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)  # tool_call event data
+    killed: bool = False
+    kill_at: int | None = None  # the tap's tool-call count when the restart was asked for
+    failure: str | None = None
+
+
+class _TaskRun:
+    def __init__(
+        self,
+        app: FastAPI,
+        owner_id: str,
+        plan: TaskPlan,
+        agent: FastAPI,
+        client: httpx2.AsyncClient,
+        tap: _CheckTap,
+        token_id: str | None,
+    ) -> None:
+        self.app, self.owner_id, self.plan = app, owner_id, plan
+        self.state = agent.state.task_agent
+        self.client, self.tap, self.token_id = client, tap, token_id
+
+    async def case(self, index: int, case: TaskCase) -> CaseResult:
+        shown = task_shown(case)
+        failures = await self._timed_attempt(case)
+        if not failures:
+            return CaseResult(index, shown, passed=True)
+        if NO_RESTART_MESSAGE in failures:  # not flakiness: say so now, not after a rerun
+            return CaseResult(index, shown, passed=False, failures=failures)
+        if not await self._timed_attempt(case):
+            return CaseResult(index, shown, passed=True, flaky=True)
+        return CaseResult(index, shown, passed=False, failures=failures)
+
+    async def _timed_attempt(self, case: TaskCase) -> list[str]:
+        task_id: list[str] = []
+        try:
+            async with asyncio.timeout(CASE_TIMEOUT_S):
+                return await self._attempt(case, task_id)
+        except TimeoutError:
+            if task_id:
+                await self._cancel_quietly(task_id[0])
+            return [TIMEOUT_MESSAGE]
+
+    async def _cancel_quietly(self, task_id: str) -> None:
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(10):
+                await self.client.post(f"/v1/tasks/{task_id}/cancel")
+
+    async def _attempt(self, case: TaskCase, out_id: list[str]) -> list[str]:
+        refused_before = self.tap.refused
+        calls_before = len(self.tap.tool_calls)
+        r = await self.client.post("/v1/tasks", json=_task_body(case, self.plan))
+        if r.status_code not in (200, 202):
+            return [TASK_REFUSED_MESSAGE.format(status=r.status_code, detail=_detail(r))]
+        task_id = r.json()["id"]
+        out_id.append(task_id)
+        seen = await self._follow(task_id, case)
+        if seen.failure is not None:
+            await self._cancel_quietly(task_id)
+            return [seen.failure]
+        r = await self.client.get(f"/v1/tasks/{task_id}")
+        if r.status_code != 200:
+            return [STOPPED_MESSAGE]
+        task_json = r.json()
+        trace = tool_trace({"tool_calls": seen.tool_calls})
+        if _search_down(trace):
+            raise SearchUnavailable()
+        if self.tap.refused > refused_before and (
+            message := await _cap_message(self.app, self.owner_id, self.token_id)
+        ):
+            raise CapReached(message)
+        failures = await asyncio.to_thread(evaluate_task, case, task_json, trace)
+        if case.kill_after_events is not None:
+            if not seen.killed:
+                failures.append(
+                    NOT_KILLED_MESSAGE.format(seen=seen.seen, kill=case.kill_after_events)
+                )
+            elif seen.kill_at is not None and redid(
+                self.tap.tool_calls[calls_before : seen.kill_at],
+                self.tap.tool_calls[seen.kill_at :],
+                task_id,
+            ):
+                failures.append(REDID_MESSAGE)
+        return failures
+
+    async def _follow(self, task_id: str, case: TaskCase) -> _Followed:
+        """Follow the task's events (as its event stream sends them) to its end: its final
+        `status` event, or the task found ended with nothing more written. After the case's
+        number of events, restart the task from its checkpoint (and wait for the restart to
+        land) or cancel it."""
+        from zerolag.agents.task import durable
+        from zerolag.agents.task.service import HIDDEN, PAGE
+
+        store = self.state.store
+        seen = _Followed()
+        cancelled = False
+        restarting: str | None = None  # the workflow id a restart replaces
+        restart_by = 0.0
+        ended_before = False
+        loop = asyncio.get_running_loop()
+        while True:
+            task = await store.get(task_id)
+            if task is None:
+                seen.failure = STOPPED_MESSAGE
+                return seen
+            ended = task.status in _TASK_TERMINAL
+            if restarting is not None and task.workflow_id != restarting:
+                restarting = None  # the fork is stored: it is back
+            events = await store.events_after(task_id, seen.last_seq, PAGE)
+            for e in events:
+                seen.last_seq = e.seq
+                if e.type in HIDDEN:
+                    continue
+                if restarting is not None and e.key == f"restart:{restarting}":
+                    seen.failure = NO_RESTART_MESSAGE  # the restart gave up
+                    return seen
+                seen.seen += 1
+                if e.type == "tool_call" and isinstance(e.data, dict):
+                    seen.tool_calls.append(e.data)
+                if e.type == "status" and e.key == "status:end":
+                    return seen
+                if case.kill_after_events == seen.seen and not seen.killed:
+                    seen.killed = True
+                    seen.kill_at = len(self.tap.tool_calls)
+                    current = await store.get(task_id)
+                    try:
+                        under_way = await durable.restart_task(self.app, task_id)
+                    except Exception:
+                        log.warning("a build check couldn't restart its task", exc_info=True)
+                        seen.failure = NO_RESTART_MESSAGE
+                        return seen
+                    if not under_way:  # it ended (or never ran): there was nothing to restart
+                        seen.killed = False
+                    elif current is not None and current.workflow_id:
+                        restarting = current.workflow_id
+                        restart_by = loop.time() + RESTART_WAIT_S
+                if case.cancel_after_events == seen.seen and not cancelled:
+                    cancelled = True
+                    r = await self.client.post(f"/v1/tasks/{task_id}/cancel")
+                    if r.status_code != 200:
+                        seen.failure = f"The agent couldn't cancel the task ({r.status_code})."
+                        return seen
+            if len(events) == PAGE:
+                continue
+            if restarting is not None and ended:
+                restarting = None  # ended meanwhile (a cancel): nothing comes back
+            if restarting is not None and loop.time() > restart_by:
+                seen.failure = NO_RESTART_MESSAGE
+                return seen
+            if not events and ended_before and restarting is None:
+                return seen  # ended a poll ago, and no final event: it was never written
+            ended_before = ended
+            await asyncio.sleep(TASK_POLL_S)
+
+
+def redid(before: Sequence[Any], after: Sequence[Any], run_id: str) -> bool:
+    """Whether the restarted task redid finished work in the run `run_id` (the task): a tool
+    call (same tool, same input) that Zerolag answered with a 2xx before the restart ran
+    again after it more than REDO_AFTER_KILL times. One rerun is allowed: the call in flight
+    when the restart was asked for may have been answered without the task seeing it. Calls
+    repeated before the restart, or never answered, are the agent's own business."""
+    done = {_call_key(c) for c in before if c.run_id == run_id and _ok(c.status)}
+    again = Counter(_call_key(c) for c in after if c.run_id == run_id and _call_key(c) in done)
+    return any(n > REDO_AFTER_KILL for n in again.values())
+
+
+def _ok(status: int | None) -> bool:
+    return status is not None and 200 <= status < 300
+
+
+def _call_key(call: Any) -> tuple[str, str]:
+    try:
+        body = json.dumps(json.loads(call.body), sort_keys=True)
+    except ValueError:
+        body = call.body.decode("utf-8", "replace")
+    return call.name, body
+
+
+def _task_body(case: TaskCase, plan: TaskPlan) -> dict[str, Any]:
+    limits = effective_limits(case, plan)
+    body: dict[str, Any] = {
+        "limits": {
+            "time_minutes": limits.time_minutes,
+            "tool_calls": limits.tool_calls,
+            "cost_usd": limits.cost_usd,
+        }
+    }
+    if isinstance(case.task, BatchTask):
+        body["items"] = case.task.items
+        if case.task.instruction is not None:
+            body["instruction"] = case.task.instruction
+    else:
+        body["input"] = case.task.input
+    return body
+
+
+def task_shown(case: TaskCase) -> str:
+    """A task case as a result shows it: its input, or its items (and instruction)."""
+    if isinstance(case.task, BatchTask):
+        text = f"{len(case.task.items)} items"
+        if case.task.instruction:
+            text += f": {case.task.instruction}"
+        return text
+    return case.task.input
+
+
+def _detail(r: httpx2.Response) -> str:
+    try:
+        d = r.json().get("detail")
+    except ValueError:
+        return "."
+    return f": {d}" if isinstance(d, str) else "."

@@ -412,10 +412,11 @@ async def test_a_use_token_hands_an_employee_tasks_over_a2a(client, running_app)
 async def test_without_a_secret_key_agents_deploy_and_tokens_are_refused(
     app, upstream_mock, agents, fake_target
 ):
-    """Without a secret key a chat agent can't deploy (its key and token are kept sealed); a
-    task agent still deploys, and tokens can't call it."""
+    """Without a secret key no agent deploys (its key and token are kept sealed), a task agent
+    neither since plan 2; one deployed as a container before still serves its own key, and
+    tokens can't call it."""
     from pydantic import SecretStr
-    from test_runtime_deploy import login
+    from test_runtime_deploy import login, task_containers
     from test_runtime_preview import StubTaskAgent, _ready_task_project
 
     app.state.settings = app.state.settings.model_copy(update={"zerolag_secret_key": SecretStr("")})
@@ -427,7 +428,11 @@ async def test_without_a_secret_key_agents_deploy_and_tokens_are_refused(
 
     fake_target.app_factory = lambda env: StubTaskAgent()
     pid, _ = await _ready_task_project(app, owner)
-    r, shown = await deploy_now(app, c, pid)
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 503
+    assert r.json() == {"detail": "Agents need ZEROLAG_SECRET_KEY set."}
+    with task_containers():  # as before plan 2
+        r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200 and shown["status"] == "running", shown
     assert (await _runtime(app, pid)).agent_key_sealed is None
     _t, plaintext = await _token(app, owner, [pid])

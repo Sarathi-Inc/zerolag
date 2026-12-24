@@ -493,7 +493,7 @@ platform-approved organisation's invites open invite-only sign-up.
 
 - Open source, plus a hosted version.
 - Agents run inside Zerolag, hosted or a self-hosted copy of it. The package download is gone
-  (2026-12-22); task agents still run as containers until a later plan.
+  (2026-12-22); task agents run inside Zerolag too, on its own DBOS (2026-12-23); only old task containers await their move.
 - Database and servers on demand, to keep cost low.
 - Builder uses skills so agents are built correctly.
 - Logs and traces of every step.

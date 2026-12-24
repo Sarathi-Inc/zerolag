@@ -22,6 +22,10 @@ agent), or the owner's use token.
   and headers that act on the origin (cookies, service workers, clear-site-data, CORS,
   refresh, off-agent redirects) are dropped, as are hop-by-hop headers. Level 1 agents are
   called server-to-server, so no CORS header of the agent's gets through.
+- A task container being moved inside Zerolag (its project in `task_moves`, while the deploy
+  waits for its tasks) takes no new task: `POST /v1/tasks`, an MCP `start_task` call and an
+  A2A message are answered 503 with the template's draining sentence here, before they reach
+  it; everything else (reading tasks, events, cancelling) still does.
 - A native agent (chat and io inside Zerolag: its container is a `native/…` scope name) is
   reached in-process through the native router (`app.state.native_http`), after the same
   checks; its path follows the scope name. Every rule here applies to it the same way.
@@ -35,6 +39,7 @@ The timeouts are read when a request comes in, so tests can shorten them.
 
 import asyncio
 import http.cookiejar
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -48,6 +53,7 @@ from sqlalchemy import select
 from starlette.background import BackgroundTask
 
 from zerolag.agents.scope import is_native
+from zerolag.agents.task.messages import DRAINING
 from zerolag.proxy.tokens import hash_token
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
@@ -172,6 +178,7 @@ def make_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.Asyn
 
 
 def init_state(app: FastAPI) -> None:
+    app.state.task_moves = set()  # project ids of task containers being moved (no new tasks)
     app.state.proxy_http = None  # made on first use
     app.state.proxy_in_flight = {}  # slug -> requests in flight
     app.state.proxy_streams = {}  # slug -> event streams open
@@ -321,6 +328,37 @@ def _is_task_create(method: str, agent_path: str) -> bool:
     return method == "POST" and agent_path in ("/v1/tasks", "/v1/tasks/")
 
 
+# A2A methods that start a task (a2a-sdk 1.x names, and the 0.3 ones).
+_A2A_STARTS = frozenset({"SendMessage", "SendStreamingMessage", "message/send", "message/stream"})
+
+
+def _starts_task(method: str, agent_path: str, body: bytes) -> bool:
+    """Whether the request would start a task on a task agent: REST, MCP or A2A."""
+    if _is_task_create(method, agent_path):
+        return True
+    path = agent_path.rstrip("/")
+    if method != "POST" or path not in ("/mcp", "/a2a"):
+        return False
+    try:
+        message = json.loads(body)
+    except ValueError:
+        return False
+    for call in message if isinstance(message, list) else [message]:
+        if not isinstance(call, dict):
+            continue
+        params = call.get("params")
+        if path == "/a2a" and call.get("method") in _A2A_STARTS:
+            return True
+        if (
+            path == "/mcp"
+            and call.get("method") == "tools/call"
+            and isinstance(params, dict)
+            and params.get("name") == "start_task"
+        ):
+            return True
+    return False
+
+
 async def _read_body(request: Request, max_body: int = MAX_BODY) -> bytes:
     declared = request.headers.get("content-length")
     if declared is not None:
@@ -453,13 +491,16 @@ async def agent_proxy(slug: str, path: str, request: Request):
         return _error(408, SLOW_BODY_MESSAGE)
 
     app = request.app
+    native = is_native(container)
+    moving = getattr(app.state, "task_moves", set())
+    if not native and agent.project_id in moving and _starts_task(request.method, agent_path, body):
+        return _error(503, DRAINING)
     try:
         base = httpx.URL(await app.state.target.url(container))
     except RuntimeUnavailable:
         return _error(503, NOT_RUNNING_MESSAGE)
     # Only the path and query change: scheme, host and port stay the container's own. A
     # native agent's path follows its name on the router.
-    native = is_native(container)
     url = base.copy_with(
         path=base.path + agent_path if native else agent_path,
         query=request.url.query.encode() or None,

@@ -8,15 +8,24 @@ from typing import Any, Literal
 
 import yaml
 
+from zerolag.agents.task.settings import TaskSpec, task_spec
 from zerolag.runtime import images
 
-NATIVE_TEMPLATES = ("chat", "io")
+# The kinds of agent whose packages run inside Zerolag (`from_files` reads them).
+NATIVE_TEMPLATES = ("chat", "io", "task")
+# The kinds whose build checks (and `versions.runs.runtime_of`) take the native path: every
+# kind, since plan 2 (task agents too: `generate.runner.run_task_cases`).
+ROUTED_NATIVE = ("chat", "io", "task")
+# The kinds whose Try sessions run inside Zerolag: every kind, since plan 2 (task agents too).
+TRIED_NATIVE = ("chat", "io", "task")
+# The kinds deployed inside Zerolag: every kind, since plan 2 (task agents too).
+DEPLOYED_NATIVE = ("chat", "io", "task")
 CACHE_SIZE = 256
 
 
 @dataclass(frozen=True)
 class AgentConfig:
-    template: Literal["chat", "io"]
+    template: Literal["chat", "io", "task"]
     name: str
     model: str
     prompt: str
@@ -33,10 +42,23 @@ class AgentConfig:
     skill_index: tuple[dict, ...] = field(
         default=()
     )  # agent.yaml `skills`: name, description, version
+    # A task agent's task section, from agent.yaml; None for chat and io.
+    task: TaskSpec | None = None
 
 
 def is_native_template(template: str) -> bool:
-    return template in NATIVE_TEMPLATES
+    """Whether builds of this kind are checked inside Zerolag (Try: `tried_natively`)."""
+    return template in ROUTED_NATIVE
+
+
+def tried_natively(template: str) -> bool:
+    """Whether builds of this kind are tried (the Try tab's sessions) inside Zerolag."""
+    return template in TRIED_NATIVE
+
+
+def deploys_natively(template: str) -> bool:
+    """Whether builds of this kind are deployed inside Zerolag (no container)."""
+    return template in DEPLOYED_NATIVE
 
 
 def from_files(files: Mapping[str, str]) -> AgentConfig:
@@ -48,8 +70,13 @@ def from_files(files: Mapping[str, str]) -> AgentConfig:
     if not isinstance(spec, dict):
         raise ValueError("This agent's package can't be read.")  # noqa: TRY004
     template = str(spec.get("template") or "").split("@")[0]
-    if not is_native_template(template):
+    if template not in NATIVE_TEMPLATES:
         raise ValueError("This kind of agent doesn't run inside Zerolag.")
+    # A task section out of bounds says what is wrong, as the template's settings did.
+    try:
+        task = task_spec(spec) if template == "task" else None
+    except (TypeError, AttributeError, KeyError):  # task_spec's own are plain sentences
+        raise ValueError("This agent's package can't be read.") from None
     try:
         memory = json.loads(files["memory.json"]) if "memory.json" in files else None
     except ValueError:
@@ -77,6 +104,7 @@ def from_files(files: Mapping[str, str]) -> AgentConfig:
             out_of_scope=tuple(spec.get("out_of_scope") or ()),
             tone=str(spec.get("tone") or ""),
             skill_index=tuple(spec.get("skills") or ()),
+            task=task,
         )
     except (KeyError, TypeError, ValueError):
         raise ValueError("This agent's package can't be read.") from None

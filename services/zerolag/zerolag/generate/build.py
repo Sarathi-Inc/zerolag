@@ -49,9 +49,9 @@ from zerolag.generate.runner import (
     SearchUnavailable,
     StartFailed,
     run_cases,
+    run_task_cases,
+    task_shown,
 )
-from zerolag.generate.task_runner import _shown as _task_shown
-from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import for_coeditor, limit_message
 from zerolag.proxy.tokens import (
@@ -1058,7 +1058,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
 
 def _case_shown(case: Case | TaskCase) -> Any:
     if isinstance(case, TaskCase):
-        return _task_shown(case)
+        return task_shown(case)
     return case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
 
 

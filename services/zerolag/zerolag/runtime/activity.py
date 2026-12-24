@@ -623,7 +623,7 @@ async def _read_events(app: FastAPI, src: _Source, task_id: str) -> tuple[list[d
     ended = False
     try:
         async with asyncio.timeout(EVENTS_TOTAL_S):
-            async with app.state.agent_http.stream(
+            async with agents._http(app, src.container).stream(
                 "GET", url, headers=headers, timeout=agents.READ_TIMEOUT_S
             ) as r:
                 if r.status_code != 200:

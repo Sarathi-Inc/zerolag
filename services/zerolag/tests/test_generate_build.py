@@ -869,7 +869,7 @@ TASK_CASES = """\
 
 
 async def test_build_uses_task_runner_for_task_plans(app, upstream_mock, monkeypatch):
-    from zerolag.generate import runner, task_runner
+    from zerolag.generate import runner
     from zerolag.proxy.tokens import TASK_BUILD_TOKEN_TTL, token_ttl
 
     seen: list[Any] = []
@@ -899,7 +899,7 @@ async def test_build_uses_task_runner_for_task_plans(app, upstream_mock, monkeyp
     # Timeouts: a task build 30 min with 10 min per case; quick builds keep 15 min and 150 s.
     assert build_mod.build_timeout("task") == 30 * 60
     assert build_mod.build_timeout("chat") == build_mod.build_timeout("io") == 15 * 60
-    assert task_runner.CASE_TIMEOUT_S == 10 * 60
+    assert runner.CASE_TIMEOUT_S == 10 * 60
     assert runner.ATTEMPT_TIMEOUT_S == 150
     # Its tokens outlive the build (>= 35 min); quick builds' stay at 15 min.
     assert TASK_BUILD_TOKEN_TTL.total_seconds() >= 35 * 60

@@ -3,14 +3,16 @@
 Each person trying an agent has their own test session, keyed (project, person): the owner,
 a co-editor, or (for a built chat or io agent) someone it is shared with for use.
 
-A chat or io agent's session runs inside Zerolag: no image, no container. The native router
-serves it at its `preview` scope, `AgentScope(project, "preview", session=<token id>)`, whose
-name is the session's `container`; its runs, conversations and memories are rows of that
-scope, removed when the session ends (and, for sessions of an earlier process, on startup).
-Agents need ZEROLAG_SECRET_KEY, so a session is refused without it, as a deploy is.
+Every session runs inside Zerolag: no image, no container. The native router serves it at
+its `preview` scope, `AgentScope(project, "preview", session=<token id>)`, whose name is the
+session's `container`; its runs, conversations, memories and tasks are rows of that scope,
+removed when the session ends (and, for sessions of an earlier process, on startup). A task
+agent's tasks run on Zerolag's DBOS; ending the session cancels them first (their status,
+then their workflows). Agents need ZEROLAG_SECRET_KEY, so a session is refused without it,
+as a deploy is.
 
-A long-running (`task`) agent's session runs the project's current build as
-`zl-preview-<slug or project id>` (the owner's; anyone else's adds `-p<a tag of their id>`).
+The container path (`zl-preview-<slug or project id>`, the owner's; anyone else's adds
+`-p<a tag of their id>`) is kept until plan 3 for kinds not in `config.TRIED_NATIVE`.
 
 Every session's `AGENT_API_KEY` is made per session and held in memory only
 (`app.state.preview_keys`): Zerolag calls the agent server-side with it, so it never reaches
@@ -20,9 +22,11 @@ long-running token), so a session is capped at that (then the person starts agai
 stops sessions past that cap, idle for 30 minutes, or of someone who no longer reaches the
 agent, every 60 seconds.
 
-A `task` agent's preview also gets a data volume (`zl-pdata-<ref>`, tagged like the
-container), so "Simulate a restart" can run the same agent again over the same tasks and
-checkpoints. Task agents are tried by the owner and co-editors only.
+"Simulate a restart" restarts each of a task session's running tasks from its checkpoint
+(`durable.restart_task`: no step runs twice); a container session (the kept path) got a data
+volume (`zl-pdata-<ref>`) so the same agent ran again over the same tasks. Task agents are
+tried by the owner and co-editors only; a task session's payer is its person, for the task
+ceilings too (`agents.task.admission`). A Try task agent has no webhook secret.
 
 Sessions never touch each other: one person's start, end or expiry leaves everyone else's
 running, and each person's requests reach only their own session. An outside collaborator
@@ -30,7 +34,8 @@ tries the agent as the owner (the owner's session, on the helper allowance). Onl
 version (a revert or a release) stops every session of the project.
 
 Assumes a single API process (sessions live in this process's memory); on startup every
-preview container is removed, since no session survives a restart.
+session's rows (and every preview container) are removed, since no session survives a
+restart.
 """
 
 import asyncio
@@ -60,6 +65,8 @@ from zerolag.agents import config as agent_config
 from zerolag.agents import router as native_router
 from zerolag.agents import store
 from zerolag.agents.scope import AgentScope, is_native, parse
+from zerolag.agents.task import durable as task_durable
+from zerolag.agents.task import store as task_store
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.generate.models import Build
@@ -232,7 +239,7 @@ async def _start_locked(app: FastAPI, key: Key, allow_task: bool = True) -> Prev
         tools = await agents.tools_of(s, build)
         task = await agents.task_of(s, build)
         plan = await agents.plan_of(s, build)
-        native = agent_config.is_native_template(str(plan.get("template") or ""))
+        native = agent_config.tried_natively(str(plan.get("template") or ""))
         await s.commit()  # no connection held from here while the agent starts
     if task and not allow_task:
         raise _NotForUse
@@ -250,7 +257,7 @@ async def _start_locked(app: FastAPI, key: Key, allow_task: bool = True) -> Prev
         await _stop_locked(app, key, old)
 
     if native:
-        return await _start_native(app, key, owner_id, build_id, runtime_id, tools)
+        return await _start_native(app, key, owner_id, build_id, runtime_id, tools, task)
     name, volume = _names(ref, person, owner_id)
     tag = await agents.ensure_image(app, ref, build_id)
     if task:  # a new session starts with no data: only a restart keeps the volume
@@ -314,10 +321,13 @@ async def _start_native(
     build_id: str,
     runtime_id: str,
     tools: list[str],
+    task: Any = None,
 ) -> PreviewSession:
-    """A chat or io session, served by the native router: no image, no container. Its scope
-    is named after its model token, so each session's rows are its own. The token is the
-    person's, as `_start_locked`'s."""
+    """A session served by the native router: no image, no container. Its scope is named
+    after its model token, so each session's rows are its own. The token is the person's, as
+    `_start_locked`'s; a task agent's (`task`: its plan's task section) is long-running, with
+    the plan's tool-call limit, and the session is the token's. It is always there: the
+    session's tasks read it (`durable.task_ctx`) while the session lives."""
     project_id, person = key
     async with app.state.sessionmaker() as s:
         plaintext, token = await issue_token(
@@ -327,13 +337,16 @@ async def _start_native(
             TOKEN_NAME,
             agent_id=runtime_id if person == owner_id else project_id,  # as `_start_locked`
             tools=tools,
+            max_tool_calls=agents.tool_call_limit(task) if task else None,
+            long_running=task is not None,
         )
         await s.commit()
     started = token.created_at
-    lifetime = token_ttl("preview") or SESSION_LIMIT
+    lifetime = token_ttl("preview", long_running=task is not None) or SESSION_LIMIT
     name = AgentScope(project_id, "preview", session=token.id).name()
     session = PreviewSession(
         name, token.id, build_id, owner_id, started, started + lifetime, plaintext,
+        task=task is not None, plan_minutes=plan_time_minutes(task) if task else None,
         project_id=project_id, person_id=person,
     )  # fmt: skip
     app.state.previews[key] = session
@@ -460,12 +473,13 @@ async def _stop_locked(app: FastAPI, key: Key, expected: Any = ANY) -> None:
         name = session.container if session else recorded
         await s.commit()  # no connection held while the container is removed
         scope = parse(name) if name else None
-        if name and scope is not None:  # a chat or io session: its agent app and rows go
+        if name and scope is not None:  # a native session: its agent app and rows go
             try:
                 await native_router.forget(app, name)
                 await store.delete_scope(app.state.sessionmaker, scope)
             except Exception:
                 log.exception("could not remove the test session %s", name)
+            await _end_tasks(app, scope)
         elif name:
             try:
                 await app.state.target.remove(name)
@@ -489,6 +503,21 @@ async def _stop_locked(app: FastAPI, key: Key, expected: Any = ANY) -> None:
                 token.revoked_at = _now()
         await s.execute(delete(PreviewRecord).where(mine))
         await s.commit()
+
+
+async def _end_tasks(app: FastAPI, scope: AgentScope) -> None:
+    """A native session's tasks end with it: cancelled (status first, then their workflows),
+    then the scope's task rows go. Each tried on its own: the rows never outlive the session
+    because a workflow couldn't be cancelled (a task whose row is gone stops at its next
+    step)."""
+    try:
+        await task_durable.cancel_scope(app, scope)
+    except Exception:
+        log.exception("could not cancel the test session's tasks")
+    try:
+        await task_store.delete_task_scope(app.state.sessionmaker, scope)
+    except Exception:
+        log.exception("could not remove the test session's tasks")
 
 
 def _limit_of(app: FastAPI, key: Key) -> timedelta:
@@ -567,9 +596,11 @@ async def _reap_forever(app: FastAPI) -> None:
 
 async def startup(app: FastAPI) -> None:
     """No session survives a restart: clear preview records and remove every preview
-    container (only Zerolag-labelled ones) and every chat or io session's rows, and the rows
-    of build checks a restart cut short, then start the reaper. Each cleanup is tried on its
-    own."""
+    container (only Zerolag-labelled ones) and every native session's rows (its tasks too),
+    and the rows of build checks a restart cut short, then start the reaper. Each cleanup is
+    tried on its own. The API's startup runs it before DBOS launches (and so before the
+    task agents' `recover`): a removed task's workflow that DBOS resumes finds no task and
+    stops, and `recover` never sees it."""
     try:
         await store.delete_env(app.state.sessionmaker, "preview")
     except Exception:
@@ -578,6 +609,14 @@ async def startup(app: FastAPI) -> None:
         await store.delete_env(app.state.sessionmaker, "check")
     except Exception:
         log.exception("could not clear the build checks' rows")
+    try:
+        await task_store.delete_task_env(app.state.sessionmaker, "preview")
+    except Exception:
+        log.exception("could not clear the Try sessions' tasks")
+    try:
+        await task_store.delete_task_env(app.state.sessionmaker, "check")
+    except Exception:
+        log.exception("could not clear the build checks' tasks")
     try:
         async with app.state.sessionmaker() as s:
             await s.execute(delete(PreviewRecord))
@@ -986,7 +1025,7 @@ async def preview_task_events(task_id: AgentId, request: Request, project: Owned
     last = request.headers.get("last-event-id", "")
     if last and len(last) <= LAST_EVENT_ID_MAX and last.isprintable():
         headers["Last-Event-ID"] = last
-    client: httpx.AsyncClient = app.state.agent_http
+    client = agents._http(app, session.container)  # the native router for a native agent
     try:
         url = f"{await app.state.target.url(session.container)}/v1/tasks/{task_id}/events"
         upstream = await client.send(
@@ -1107,12 +1146,23 @@ class _ClosingStream(StreamingResponse):
 
 
 async def restart_preview(app: FastAPI, project_id: str, session: PreviewSession) -> None:
-    """Kill the agent and run it again with the same image, env and volume: the session,
-    its keys and its token stay. A failed restart ends the session."""
+    """The Try tab's "Simulate a restart". A native task session: each of its running tasks restarts from
+    its checkpoint (`durable.restart_task`, in the background: no step runs twice); the
+    session, its keys and its token stay. Raises `RestartFailed` when DBOS can't take the
+    restarts (the tasks carry on; the session stays). A container session (kept until plan
+    3): kill the agent and run it again with the same image, env and volume; a failed
+    restart ends the session."""
     async with _lock(app, session.key):
         if app.state.previews.get(session.key) is not session:
             raise _Gone
-        if is_native(session.container):  # a chat or io session: nothing to restart
+        if is_native(session.container):  # its tasks restart; a chat or io session's: nothing
+            scope = parse(session.container)
+            if session.task and scope is not None:
+                try:
+                    await task_durable.restart_scope(app, scope)
+                except Exception as e:
+                    log.exception("could not restart the test session's tasks")
+                    raise RestartFailed from e
             return
         try:
             await app.state.target.remove(session.container)
@@ -1135,6 +1185,13 @@ class _Gone(Exception):
     pass
 
 
+RESTART_FAILED_MESSAGE = "Zerolag couldn't restart your agent's tasks — try again in a minute."
+
+
+class RestartFailed(Exception):
+    pass
+
+
 @router.post("/{project_id}/preview/restart")
 async def restart(request: Request, _json: Json, project: Owned) -> dict[str, Any]:
     session, _key = await _open_session(request, project, task=True)
@@ -1142,6 +1199,8 @@ async def restart(request: Request, _json: Json, project: Owned) -> dict[str, An
         await restart_preview(request.app, project.id, session)
     except _Gone:
         raise HTTPException(status_code=409, detail=ENDED_MESSAGE) from None
+    except RestartFailed:
+        raise HTTPException(status_code=503, detail=RESTART_FAILED_MESSAGE) from None
     except (RuntimeUnavailable, RunFailed) as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
     except agents.AgentDidNotStart as e:

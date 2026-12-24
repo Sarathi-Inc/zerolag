@@ -4,9 +4,10 @@ are answered here from the router's records; every other name goes to the real t
 
 For a native name: `status` is `running` while the router finds its deployed record, Try
 session or registered check, else `missing`; `url` is the router's address for it; `env`
-holds the agent's key and model token (`AGENT_API_KEY`, `MODEL_API_KEY`) read from the sealed
-values or the Try session, as a container's environment would, so activity and a redeploy's
-key reuse read them unchanged (a sealed value that won't open is left out); stopping and
+holds the agent's key and model token (`AGENT_API_KEY`, `MODEL_API_KEY`) and, for a deployed
+task agent, its webhook secret (`WEBHOOK_SECRET`), read from the sealed values or the Try
+session, as a container's environment would, so activity and a redeploy's key and secret
+reuse read them unchanged (a sealed value that won't open is left out); stopping and
 removing are no-ops and `read_file` finds nothing: there is no container.
 """
 
@@ -92,6 +93,7 @@ class NativeAwareTarget:
             for var, sealed in (
                 ("AGENT_API_KEY", rt.agent_key_sealed),
                 ("MODEL_API_KEY", rt.agent_token_sealed),
+                ("WEBHOOK_SECRET", rt.webhook_secret_sealed),
             ):
                 try:
                     out[var] = router.open_sealed(app, sealed)

@@ -199,7 +199,9 @@ async def test_a_deploy_token_carries_the_builds_tools(app, upstream_mock, fake_
 
 
 async def test_the_tools_url_is_a_setting(app, fake_target):
-    """A task agent's container is pointed at the gateway by ZEROLAG_TOOLS_URL."""
+    """A task agent's container (the deploy path from before plan 2) is pointed at the
+    gateway by ZEROLAG_TOOLS_URL."""
+    from test_runtime_deploy import task_containers
     from test_runtime_preview import StubTaskAgent, _ready_task_project
 
     fake_target.app_factory = lambda env: StubTaskAgent()
@@ -208,7 +210,8 @@ async def test_the_tools_url_is_a_setting(app, fake_target):
     )
     c, owner = await login(app)
     pid, _ = await _ready_task_project(app, owner)
-    await deploy_now(app, c, pid)
+    with task_containers():
+        await deploy_now(app, c, pid)
     assert fake_target.containers[NAME].env["ZEROLAG_TOOLS_URL"] == "http://zerolag-api:9000"
     await c.aclose()
 

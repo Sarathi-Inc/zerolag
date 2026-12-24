@@ -1599,6 +1599,39 @@ _STEPS = {
 }
 
 
+# Other packages' workflows and steps (task agents: `agents.task.*`), wrapped at each launch
+# exactly like the ones above, so DBOS knows them before it launches and recovers them.
+_WORKFLOWS: dict[str, Callable[..., Any]] = {}
+_EXTRA_STEPS: dict[str, Callable[..., Any]] = {}
+
+
+def register_workflow(name: str, fn: Callable[..., Any]) -> None:
+    """Run `fn` as the DBOS workflow `name` from the next `launch` on."""
+    _register(_WORKFLOWS, name, fn)
+
+
+def register_step(name: str, fn: Callable[..., Any]) -> None:
+    """Run `fn` as the DBOS step `name` from the next `launch` on."""
+    _register(_EXTRA_STEPS, name, fn)
+
+
+def _register(table: dict[str, Callable[..., Any]], name: str, fn: Callable[..., Any]) -> None:
+    """The same function registered again (its module imported again) replaces itself;
+    another function with that name is refused, since DBOS's journal knows workflows and
+    steps by name only."""
+    if name in _STEPS or name == WORKFLOW or name in _TICKS:
+        raise ValueError(f"{name} is already registered.")
+    old = table.get(name) or (_EXTRA_STEPS if table is _WORKFLOWS else _WORKFLOWS).get(name)
+    if old is not None and (old.__module__, old.__qualname__) != (fn.__module__, fn.__qualname__):
+        raise ValueError(f"{name} is already registered by {old.__module__}.")
+    table[name] = fn
+
+
+def live(name: str) -> Any | None:
+    """The launched DBOS function registered as `name` (None while DBOS isn't running)."""
+    return _rt.live.get(name) if _rt is not None else None
+
+
 def _copy_names(to: Callable[..., Any], fn: Callable[..., Any], name: str) -> None:
     # No functools.wraps: DBOS follows __wrapped__ and would find a previous launch's state.
     to.__name__ = fn.__name__
@@ -1607,8 +1640,8 @@ def _copy_names(to: Callable[..., Any], fn: Callable[..., Any], name: str) -> No
 
 
 def _step_body(name: str, fn: Callable[..., Any]) -> Any:
-    async def body(*args: Any) -> Any:
-        return await fn(*args)
+    async def body(*args: Any, **kwargs: Any) -> Any:
+        return await fn(*args, **kwargs)
 
     _copy_names(body, fn, name)  # a new function per launch: DBOS keeps state on it
     return body
@@ -1678,6 +1711,21 @@ def _workflow_body(rt: _Runtime) -> Any:
     return body
 
 
+def _extra_workflow_body(rt: _Runtime, name: str, fn: Callable[..., Any]) -> Any:
+    async def body(*args: Any, **kwargs: Any) -> Any:
+        task = asyncio.current_task()
+        if task is not None:
+            rt.tasks.add(task)  # a shutdown cancels it: DBOS keeps it pending
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            if task is not None:
+                rt.tasks.discard(task)
+
+    _copy_names(body, fn, name)
+    return body
+
+
 async def launch(
     app: Any,
     *,
@@ -1697,7 +1745,11 @@ async def launch(
 
     if dbos_internal._dbos_global_instance is not None:
         raise RuntimeError("DBOS is already running in this process.")
-    # Register the job kinds (`assistant` and its waiters, `employee`).
+    # Register the job kinds (`assistant` and its waiters, `employee`), and task agents'
+    # workflows and steps (`register_workflow`, `register_step`).
+    import zerolag.agents.task.batch
+    import zerolag.agents.task.durable
+    import zerolag.agents.task.workflows
     import zerolag.assistant.tools
     import zerolag.employees.routines
     import zerolag.employees.spec
@@ -1714,6 +1766,10 @@ async def launch(
     for name, fn in _STEPS.items():
         rt.live[name] = DBOS.step(name=name)(_step_body(name, fn))
     rt.live[WORKFLOW] = DBOS.workflow(name=WORKFLOW)(_workflow_body(rt))
+    for name, fn in _EXTRA_STEPS.items():
+        rt.live[name] = DBOS.step(name=name)(_step_body(name, fn))
+    for name, fn in _WORKFLOWS.items():
+        rt.live[name] = DBOS.workflow(name=name)(_extra_workflow_body(rt, name, fn))
     for name, (_cron, run) in _TICKS.items():
         rt.live[name] = DBOS.workflow(name=name)(_tick_body(rt, name, run))
     _rt = rt

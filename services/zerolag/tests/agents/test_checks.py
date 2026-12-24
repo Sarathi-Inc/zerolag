@@ -1,7 +1,7 @@
 """Build checks and saved tests of chat and io agents run inside Zerolag: the build's cases go
 to its own native agent app in a `check` scope (registered in the router for the run), never
-to an imported package; the scope's rows go when the run ends. Task agents keep the package
-path (tests/test_generate_task_runner.py)."""
+to an imported package; the scope's rows go when the run ends. Task agents' checks run inside
+Zerolag too, as tasks (tests/agents/task/test_checks.py)."""
 
 import uuid
 
@@ -162,8 +162,8 @@ async def test_owner_case_run_records_runtime_version(app, upstream_mock):
     assert row is not None and row.runtime_version == RUNTIME_VERSION
 
 
-async def test_runtime_of_is_native_only_for_chat_and_io_builds(app):
-    """A task build's saved cases still run in a subprocess or container: no native runtime."""
+async def test_runtime_of_is_native_for_every_build(app):
+    """Every build kind is checked inside Zerolag since plan 2 (task builds too)."""
     from test_generate_runner import _owner
     from test_runtime_preview import _ready_task_project
 
@@ -174,7 +174,7 @@ async def test_runtime_of_is_native_only_for_chat_and_io_builds(app):
     _pid, task_build = await _ready_task_project(app, owner)
     async with app.state.sessionmaker() as s:
         assert await runs.runtime_of(s, chat.build_id) == RUNTIME_VERSION
-        assert await runs.runtime_of(s, task_build) is None
+        assert await runs.runtime_of(s, task_build) == RUNTIME_VERSION
         assert await runs.runtime_of(s, None) is None
 
 

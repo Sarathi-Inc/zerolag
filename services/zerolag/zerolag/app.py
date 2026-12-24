@@ -1,7 +1,9 @@
 import asyncio
 import logging
 import os
-from collections.abc import AsyncIterator, Mapping
+import signal
+import time
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,11 @@ from zerolag.accounts.admin_routes import router as admin_router
 from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
 from zerolag.agents import router as native_router
+from zerolag.agents.streaming import StreamingASGITransport
 from zerolag.agents.target import NativeAwareTarget
+from zerolag.agents.task import admission as task_admission
+from zerolag.agents.task import durable as task_durable
+from zerolag.agents.task import service as task_service
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
 from zerolag.autonomy import pools
@@ -134,8 +140,18 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await session.commit()
     except Exception:
         log.exception("could not seed invites")
+    # Try sessions' and build checks' rows (their tasks too) go before DBOS launches, so
+    # neither DBOS nor `recover` carries on with a task of theirs; orphaned preview
+    # containers go; the idle reaper starts.
+    await preview.startup(app)
     await _start_jobs(app)  # the Assistant's durable jobs: unfinished ones resume
-    await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
+    task_durable.resume_steps()
+    task_service.set_draining(app, False)
+    app.state.stop_signal_at = None
+    # task agents' tasks, on the same DBOS: recovery, then admission every 2 s
+    admitting = await _start_task_agents(app)
+    # draining starts at SIGTERM, before uvicorn waits for open streams
+    restore_signals = drain_on_signals(app) if admitting is not None else _no_restore
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
     warm = (
@@ -150,13 +166,26 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         ):
             yield
     finally:
+        if admitting is not None:  # the API is stopping: refuse new tasks, let running steps end
+            try:  # the signal handler did this at SIGTERM; this is the fallback
+                task_service.set_draining(app, True)
+            except Exception:
+                log.exception("could not start draining the task agents")
+            try:  # measured from SIGTERM: uvicorn's wait came out of the same grace period
+                await task_durable.drain(drain_budget(app))
+            except Exception:
+                log.exception("could not drain the task agents")
+        restore_signals()
         sweeper.cancel()
         if warm is not None:
             warm.cancel()
+        if admitting is not None:
+            admitting.cancel()
         try:
             await jobs.shutdown()  # unfinished jobs stay pending and resume on the next start
         except Exception:
             log.exception("could not stop the Assistant's jobs")
+        task_durable.resume_steps()  # nothing runs now; a later start in this process is clear
         try:
             await browser_runs.shutdown(app)
         except Exception:
@@ -214,6 +243,81 @@ async def _start_jobs(app: FastAPI) -> None:
         log.exception("could not start the Assistant's job runtime")
 
 
+def _no_restore() -> None:
+    return None
+
+
+# The stop's timeline, from SIGTERM: uvicorn waits up to 20 s for open requests
+# (--timeout-graceful-shutdown), then running task steps get up to `task_drain_s` (15 s) but
+# never past DRAIN_DEADLINE_S after SIGTERM, then DBOS and the closers stop. The container's
+# stop_grace_period (45 s) leaves them at least 15 s after that deadline.
+DRAIN_DEADLINE_S = 30.0
+
+
+def drain_budget(app: FastAPI, now: float | None = None) -> float:
+    """How long the stop gives running task steps: `task_drain_s`, cut so the drain ends by
+    DRAIN_DEADLINE_S after SIGTERM (when the signal handler saw one; else the whole
+    `task_drain_s`)."""
+    drain = app.state.settings.task_drain_s
+    at = getattr(app.state, "stop_signal_at", None)
+    if at is None:
+        return drain
+    now = time.monotonic() if now is None else now
+    return max(0.0, min(drain, at + DRAIN_DEADLINE_S - now))
+
+
+def drain_on_signals(app: FastAPI) -> Callable[[], None]:
+    """At SIGTERM and SIGINT, before uvicorn's own wait for open connections: new tasks get a
+    503, open event streams end (clients reconnect with their last id) and no new step starts;
+    then the previous handler (uvicorn's) runs, and the stop's clock starts (`drain_budget`).
+    The lifespan's stop then drains the running steps. Returns what puts the old handlers back. Off the main thread (tests) it does
+    nothing: signals can't be set there."""
+    previous: dict[int, Any] = {}
+
+    def handler(signum: int, frame: Any) -> None:
+        if getattr(app.state, "stop_signal_at", None) is None:  # the stop's clock starts here
+            app.state.stop_signal_at = time.monotonic()
+        task_service.set_draining(app, True)
+        task_durable.pause_steps()
+        old = previous.get(signum)
+        if callable(old):
+            old(signum, frame)
+        elif old == signal.SIG_DFL:  # nobody handled it before: the default is to stop
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous[sig] = signal.signal(sig, handler)
+        except ValueError:  # not the main thread
+            previous.clear()
+            return _no_restore
+
+    def restore() -> None:
+        for sig, old in previous.items():
+            try:
+                if signal.getsignal(sig) is handler and old is not None:
+                    signal.signal(sig, old)
+            except ValueError:
+                pass
+
+    app.state.signal_drain = handler
+    return restore
+
+
+async def _start_task_agents(app: FastAPI) -> asyncio.Task | None:
+    """Task agents run on the jobs' DBOS: the startup recovery pass, then admission every
+    2 s (queued tasks start as slots free). Nothing while DBOS isn't running here."""
+    if not jobs.running(app):
+        return None
+    try:
+        report = await task_durable.recover(app)
+        log.info("task agents recovered: %s", report)
+    except Exception:
+        log.exception("could not recover task agents' tasks")
+    return asyncio.create_task(task_admission.run_admission(app))
+
+
 async def _close_owned(app: FastAPI) -> None:
     """Close what create_app made itself (never a client or target a caller passed in)."""
     for close in app.state.owned:
@@ -245,7 +349,11 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Zerolag", lifespan=_lifespan)
-    engine = make_engine(settings.database_url)
+    engine = make_engine(
+        settings.database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+    )
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = make_sessionmaker(engine)
@@ -283,7 +391,7 @@ def create_app(
     # The native router: every chat and io agent served inside this process, in-process only.
     native_router.init_state(app)
     app.state.native_http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=native_router.build_router(app)),
+        transport=StreamingASGITransport(native_router.build_router(app)),
         base_url=native_router.NATIVE_BASE,
         cookies=agent_proxy.no_cookies(),
         trust_env=False,

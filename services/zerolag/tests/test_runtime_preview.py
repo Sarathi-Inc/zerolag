@@ -1,6 +1,8 @@
 """Test sessions for the Test tab: a chat or io agent's is served inside Zerolag (the native
-router, no container); a long-running (`task`) agent's is a FakeTarget container running the
-real rendered agent in-process."""
+router, no container). A long-running (`task`) agent's is too since plan 2 (tested in
+`tests/agents/task/test_preview.py`); the tests here marked with `container_task_previews`
+(or the `stub` agent) keep the container path covered while it stays (plan 3): a FakeTarget
+container running a stub or the real rendered agent in-process."""
 
 import asyncio
 import contextlib
@@ -17,6 +19,7 @@ from agents.native_helpers import _close_native, settings  # noqa: F401  (fixtur
 from sqlalchemy import func, select, update
 from test_generate_runner import PRD, Upstream, package
 
+from zerolag.agents import config as agent_config
 from zerolag.agents.scope import AgentScope
 from zerolag.app import create_app
 from zerolag.builder.client import BASE_URL
@@ -30,6 +33,24 @@ from zerolag.runtime.models import AgentRuntime, PreviewRecord
 from zerolag.runtime.target import UNAVAILABLE_MESSAGE, FakeTarget, Unavailable
 
 PW = "correct-horse-battery"
+
+
+@contextlib.contextmanager
+def task_preview_containers():
+    """Task agents' Try sessions run as containers in the block, as they did before plan 2."""
+    before = agent_config.TRIED_NATIVE
+    agent_config.TRIED_NATIVE = tuple(t for t in before if t != "task")
+    try:
+        yield
+    finally:
+        agent_config.TRIED_NATIVE = before
+
+
+@pytest.fixture
+def container_task_previews():
+    """The whole test tries task agents in containers (the path kept until plan 3)."""
+    with task_preview_containers():
+        yield
 
 
 class Recorder:
@@ -388,6 +409,32 @@ async def test_lifespan_runs_the_reaper_and_sweeps_orphans(app, fake_target, mon
     await c.aclose()
 
 
+async def test_lifespan_clears_try_and_check_rows_before_dbos_and_recovery(app, monkeypatch):
+    """Try sessions' and build checks' rows (their tasks too) go before DBOS launches and the
+    task agents' recovery runs, so neither carries on with a task about to be deleted."""
+    import zerolag.app as api
+
+    order: list[str] = []
+    real_startup = preview.startup
+
+    async def startup(app):
+        order.append("cleanup")
+        await real_startup(app)
+
+    async def start_jobs(app):
+        order.append("dbos")
+
+    async def start_task_agents(app):
+        order.append("recover")
+
+    monkeypatch.setattr(preview, "startup", startup)
+    monkeypatch.setattr(api, "_start_jobs", start_jobs)
+    monkeypatch.setattr(api, "_start_task_agents", start_task_agents)
+    async with app.router.lifespan_context(app):
+        pass
+    assert order == ["cleanup", "dbos", "recover"]
+
+
 async def test_lifespan_without_docker_still_starts(app):
     app.state.target = Unavailable()
     async with app.router.lifespan_context(app):
@@ -415,7 +462,7 @@ async def test_another_users_project_is_404(app, upstream_mock, fake_target, age
     await other.aclose()
 
 
-async def test_runtime_unavailable_is_503(app, upstream_mock, agents):
+async def test_runtime_unavailable_is_503(app, upstream_mock, agents, container_task_previews):
     app.state.target.inner = Unavailable()  # no Docker: a task agent can't be tried
     chatter, chatter_id = await _login(app)
     chat, _ = await _ready_project(app, chatter_id)  # a chat agent needs no Docker
@@ -434,7 +481,9 @@ async def test_runtime_unavailable_is_503(app, upstream_mock, agents):
     await c.aclose()
 
 
-async def test_agent_that_never_gets_healthy_is_cleaned_up(app, fake_target, monkeypatch):
+async def test_agent_that_never_gets_healthy_is_cleaned_up(
+    app, fake_target, monkeypatch, container_task_previews
+):
     fake_target.app_factory = lambda env: None  # the container runs but nothing answers
     monkeypatch.setattr(preview, "HEALTH_TIMEOUT_S", 0.2)
     c, owner = await _login(app)
@@ -612,7 +661,7 @@ async def test_at_most_two_sessions_per_person(app, upstream_mock, fake_target, 
 
 
 async def test_shutdown_cancels_a_start_in_flight_and_cleans_up(
-    app, upstream_mock, fake_target, agents, monkeypatch
+    app, upstream_mock, fake_target, agents, monkeypatch, container_task_previews
 ):
     Upstream(upstream_mock)
     c, owner = await _login(app)
@@ -684,7 +733,7 @@ class StubTaskAgent:
 async def _ready_task_project(
     app, owner_id: str, task: dict[str, Any] | None = None
 ) -> tuple[str, str]:
-    from test_generate_task_runner import TASK, cases, task_package
+    from task_build_support import TASK, cases, task_package
 
     files, _ = task_package(cases())
     data = PrdView.model_validate(
@@ -704,10 +753,12 @@ async def _ready_task_project(
 
 
 @pytest.fixture
-def stub(fake_target: FakeTarget) -> StubTaskAgent:
+def stub(fake_target: FakeTarget):
+    """A stub task agent in a container: the test tries task agents in containers."""
     agent = StubTaskAgent()
     fake_target.app_factory = lambda env: agent
-    return agent
+    with task_preview_containers():
+        yield agent
 
 
 async def test_a_task_preview_has_a_volume_a_long_token_and_a_long_session(app, fake_target, stub):
@@ -785,7 +836,7 @@ async def test_a_missing_time_limit_follows_a_plan_under_fifteen_minutes(
 ):
     """The plan allows 10 minutes: a task that names no time gets 10, not the 15-minute
     cap the agent would refuse as raising its limit."""
-    from test_generate_task_runner import TASK
+    from task_build_support import TASK
 
     c, owner = await _login(app)
     task = {**TASK, "limits": {**TASK["limits"], "timeMinutes": 10}}
@@ -950,7 +1001,9 @@ class StreamingTransport(httpx.AsyncBaseTransport):
         return httpx.Response(m["status"], headers=m["headers"], stream=Body())
 
 
-async def test_the_event_stream_is_not_buffered_and_ends_with_the_client(app, fake_target):
+async def test_the_event_stream_is_not_buffered_and_ends_with_the_client(
+    app, fake_target, container_task_previews
+):
     """The first event reaches the client while the agent still holds the stream open, and
     the agent's stream is closed once the client goes."""
     opened, closed, gate = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -1079,10 +1132,12 @@ async def test_a_restart_that_does_not_come_back_ends_the_session(app, fake_targ
     await c.aclose()
 
 
-async def test_a_task_survives_a_simulated_restart(app, upstream_mock, monkeypatch):
+async def test_a_task_survives_a_simulated_restart(
+    app, upstream_mock, monkeypatch, container_task_previews
+):
     """The real task agent, in-process: a task made before /preview/restart is still there
     after it, because the agent's data lives on the preview's volume."""
-    from test_generate_task_runner import Script
+    from task_build_support import Script
 
     from zerolag.runtime.inprocess import InProcessTarget
 
@@ -1138,7 +1193,9 @@ async def test_a_fresh_session_starts_with_no_data_and_a_restart_keeps_it(app, f
     await c.aclose()
 
 
-async def test_the_in_process_data_dir_is_fresh_per_session_but_kept_on_restart(app, upstream_mock):
+async def test_the_in_process_data_dir_is_fresh_per_session_but_kept_on_restart(
+    app, upstream_mock, container_task_previews
+):
     from zerolag.runtime.inprocess import InProcessTarget
 
     t = InProcessTarget()
@@ -1172,7 +1229,7 @@ def test_secret_prefix_len():
     assert f(b"", [b"k"]) == 0
 
 
-async def test_a_secret_split_across_chunks_never_leaks(app, fake_target):
+async def test_a_secret_split_across_chunks_never_leaks(app, fake_target, container_task_previews):
     sent: dict[str, bytes] = {}
 
     def factory(env: dict[str, str]) -> Any:
@@ -1217,7 +1274,9 @@ async def test_a_secret_split_across_chunks_never_leaks(app, fake_target):
     await c.aclose()
 
 
-async def test_a_read_timeout_ends_the_event_stream_cleanly(app, fake_target):
+async def test_a_read_timeout_ends_the_event_stream_cleanly(
+    app, fake_target, container_task_previews
+):
     """The agent keeps the stream alive every 15 s; if it goes silent the read times out
     after 60 s and the stream just ends: no error, and the agent's side is closed."""
     seen: dict[str, Any] = {}
