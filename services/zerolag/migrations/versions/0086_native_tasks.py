@@ -2,6 +2,8 @@
 batch items, model turns, notes, webhook deliveries), now in Zerolag's Postgres, scoped by
 project, env and session like the chat and io tables, and the sealed secret that signs a
 task agent's webhooks. Partial index on the preview and check tasks (the startup cleanup).
+Task ids are unique on their own (steps, cancels and restarts find a task by id), and a
+partial index covers the unfinished tasks (admission and recovery scan only those).
 
 The downgrade drops the tables and the column.
 
@@ -19,6 +21,7 @@ depends_on = None
 
 ENV_CHECK = "env IN ('deployed','preview','check')"
 TEMP_ENVS = "env <> 'deployed'"
+UNFINISHED = "status NOT IN ('succeeded','failed','cancelled','stopped','interrupted')"
 
 
 def _task_pk() -> sa.Column:
@@ -64,6 +67,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("seq"),
         sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"),
         sa.UniqueConstraint("project_id", "env", "session", "id", name="uq_native_tasks_scope_id"),
+        sa.UniqueConstraint("id", name="uq_native_tasks_id"),
         sa.UniqueConstraint(
             "project_id", "env", "session", "idempotency_key", name="uq_native_tasks_scope_idem"
         ),
@@ -76,6 +80,12 @@ def upgrade() -> None:
         "native_tasks",
         ["env", "project_id", "session"],
         postgresql_where=sa.text(TEMP_ENVS),
+    )
+    op.create_index(
+        "ix_native_tasks_unfinished",
+        "native_tasks",
+        ["project_id", "env", "session", "seq"],
+        postgresql_where=sa.text(UNFINISHED),
     )
 
     op.create_table(

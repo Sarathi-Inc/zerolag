@@ -30,6 +30,11 @@ _ENV_CHECK = "env IN ('deployed','preview','check')"
 TEMP_ENVS = "env <> 'deployed'"
 
 
+# A task's final statuses (`agents.task.store.TERMINAL`, kept equal by a test): admission and
+# recovery scan the unfinished tasks only, by this partial index.
+UNFINISHED_TASKS = "status NOT IN ('succeeded','failed','cancelled','stopped','interrupted')"
+
+
 def _temp_envs_index(table: str) -> Index:
     return Index(
         f"ix_{table}_temp_envs", "env", "project_id", "session", postgresql_where=text(TEMP_ENVS)
@@ -153,10 +158,20 @@ class NativeTask(Base):
     __tablename__ = "native_tasks"
     __table_args__ = (
         UniqueConstraint("project_id", "env", "session", "id", name="uq_native_tasks_scope_id"),
+        # Steps, cancels and restarts find a task by its id alone (ids are made unique).
+        UniqueConstraint("id", name="uq_native_tasks_id"),
         UniqueConstraint(
             "project_id", "env", "session", "idempotency_key", name="uq_native_tasks_scope_idem"
         ),
         _temp_envs_index("native_tasks"),
+        Index(
+            "ix_native_tasks_unfinished",
+            "project_id",
+            "env",
+            "session",
+            "seq",
+            postgresql_where=text(UNFINISHED_TASKS),
+        ),
         CheckConstraint(_ENV_CHECK, name="ck_native_tasks_env"),
     )
 

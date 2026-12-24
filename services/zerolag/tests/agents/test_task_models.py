@@ -1,7 +1,7 @@
 """Native task agents' tables: a row each, the scope key, and cascade with the project."""
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from zerolag.accounts.models import User
@@ -13,6 +13,7 @@ from zerolag.agents.models import (
     NativeTaskTurn,
     NativeWebhookDelivery,
 )
+from zerolag.agents.task.store import TERMINAL
 from zerolag.agents.version import RUNTIME_VERSION
 from zerolag.builder.models import Project
 from zerolag.config import Settings
@@ -144,6 +145,30 @@ async def test_idempotency_key_unique_per_scope(app) -> None:
         db.add(_task(pid, id="task_1", key="z"))
         with pytest.raises(IntegrityError):
             await db.commit()
+
+
+async def test_task_ids_are_unique_across_scopes_and_indexed(app) -> None:
+    """Steps, cancels and restarts find a task by its id alone: one id, one row, by index;
+    and the admission scan over unfinished tasks has its own partial index."""
+    pid = await _project(app)
+    async with app.state.sessionmaker() as db:
+        db.add(_task(pid, id="task_same"))
+        await db.commit()
+    async with app.state.sessionmaker() as db:
+        db.add(_task(pid, env="preview", session="s1", id="task_same"))
+        with pytest.raises(IntegrityError):
+            await db.commit()
+    async with app.state.sessionmaker() as db:
+        rows = (
+            await db.execute(
+                text("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'native_tasks'")
+            )
+        ).all()
+    defs = {name: d for name, d in rows}
+    assert any("UNIQUE" in d and d.endswith("(id)") for d in defs.values()), defs
+    unfinished = defs.get("ix_native_tasks_unfinished", "")
+    assert "WHERE" in unfinished
+    assert all(f"'{status}'" in unfinished for status in TERMINAL), unfinished
 
 
 async def test_env_is_checked(app) -> None:
