@@ -80,6 +80,16 @@ class NativeAwareTarget:
         if not is_native(name):
             await self.inner.remove_volume(name)
 
+    @property
+    def reaches_docker(self) -> bool:
+        return bool(getattr(self.inner, "reaches_docker", False))
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        return await self.inner.remove_data_volume(volume, project_id=project_id)
+
+    async def preview_volumes(self) -> list[str]:
+        return await self.inner.preview_volumes()
+
     async def env(self, name: str) -> dict[str, str] | None:
         scope = parse(name)
         if scope is None:

@@ -49,6 +49,13 @@ class InProcessTarget(FakeTarget):
     # Where volumes live: a directory per volume, made on first use and never removed (the
     # in-process stand-in for `zl-data-<slug>`). Defaults to a temp dir per target.
     volume_root: Path | None = None
+    reaches_docker: bool = False  # no Docker volumes here: nothing to tidy
+
+    async def remove_data_volume(self, volume: str, *, project_id: str) -> bool:
+        return False
+
+    async def preview_volumes(self) -> list[str]:
+        return []
 
     def volume_dir(self, volume: str) -> Path:
         if self.volume_root is None:
