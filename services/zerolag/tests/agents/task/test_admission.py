@@ -338,3 +338,53 @@ async def test_check_tasks_skip_the_owner_and_global_ceilings_but_keep_concurren
     assert second.id not in started  # its agent's concurrency of 1
     assert waiting.id not in started  # the check took no deployed slot, nor freed one
     assert await admission.admit(app) == 0
+
+
+async def test_a_request_cancelled_mid_admit_leaves_no_stuck_slot(running, monkeypatch):
+    """A request that creates a task and is cancelled between storing the workflow id and
+    starting the workflow (a proxy timeout, a client gone) leaves no task counted as running
+    without a workflow: the start goes on without it, and the task runs."""
+    from agents.task.native_agent import agent_config
+    from zerolag.agents.task import service
+
+    app = running
+    store = store_for(app, (await make_project(app))[0])
+    state = service.TaskAgent(host=app, config=agent_config([]), scope=store.scope, store=store)
+
+    async def any_body(state, body):
+        return None
+
+    monkeypatch.setattr(service, "check_body", any_body)
+    reached, gate = asyncio.Event(), asyncio.Event()
+    real = durable._start_workflow
+
+    async def slow(task_id, name):
+        reached.set()
+        await gate.wait()
+        await real(task_id, name)
+
+    monkeypatch.setattr(durable, "_start_workflow", slow)
+    request = asyncio.create_task(service.create_task(state, {"input": {"steps": 1}}))
+    await asyncio.wait_for(reached.wait(), 10)
+    request.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await request
+    gate.set()
+    async with app.state.sessionmaker() as db:
+        [task_id] = (await db.scalars(select(NativeTask.id))).all()
+    assert (await finished(store, task_id)).status == "succeeded"
+
+
+async def test_the_tick_requeues_a_task_whose_workflow_never_started(running, monkeypatch):
+    """A row with a workflow id but no DBOS workflow (its start was lost) counts as running;
+    past a short grace the admission tick gives it back to the queue, and it starts."""
+    app = running
+    monkeypatch.setattr(admission, "ORPHAN_GRACE_S", 0.2)
+    store = store_for(app, (await make_project(app))[0])
+    task = await new_task(store, {"steps": 1, "delay": 0}, concurrency=1)
+    await store.set_workflow(task.id, task.id, jobs.APP_VERSION)  # stored, never started
+    other = await new_task(store, {"steps": 1, "delay": 0}, concurrency=1)
+    assert await admission.admit(app) == 0  # the lost start holds the agent's one slot
+    async with _admitting(app):
+        assert (await finished(store, task.id)).status == "succeeded"
+        assert (await finished(store, other.id)).status == "succeeded"

@@ -475,29 +475,91 @@ async def start(app: Any, ctx: TaskCtx, task_id: str, workflow_name: str) -> str
         return task.workflow_id
     if task.status in TERMINAL:  # ended (a cancel) after admission chose it: nothing starts
         return ""
-    await ctx.store.set_workflow(task_id, task_id, jobs.APP_VERSION)
-    try:
-        await _start_workflow(task_id, workflow_name)
-    except Exception as e:
-        if isinstance(e, NotRunning) or not _launched() or jobs.live(workflow_name) is None:
-            await _unqueue(app, task_id)
-            raise NotRunning from None
-        log.exception("could not start a task's workflow")
-        await end_outside(app, task, "failed", messages.UNEXPECTED)
-        raise
-    return task_id
+
+    async def store_and_start() -> str:
+        await ctx.store.set_workflow(task_id, task_id, jobs.APP_VERSION)
+        try:
+            await _start_workflow(task_id, workflow_name)
+        except Exception as e:
+            if isinstance(e, NotRunning) or not _launched() or jobs.live(workflow_name) is None:
+                await _unqueue(app, task_id)
+                raise NotRunning from None
+            log.exception("could not start a task's workflow")
+            await end_outside(app, task, "failed", messages.UNEXPECTED)
+            raise
+        return task_id
+
+    # One unit a cancelled caller (a request cut off, a client gone) never splits: a stored
+    # workflow id without its workflow would count as running until the next API start.
+    return await shielded(store_and_start())
 
 
-async def _unqueue(app: Any, task_id: str) -> None:
-    """Give a task's slot back: it waits for admission again."""
+def _retrieve(fut: "asyncio.Future[Any]") -> None:
+    if not fut.cancelled() and fut.exception() is not None:
+        log.debug("a shielded task operation failed after its caller left")
+
+
+async def shielded[T](coro: Coroutine[Any, Any, T]) -> T:
+    """Await `coro` to the end even if the caller is cancelled: the caller sees the
+    cancellation, the work goes on (its failure, once nobody waits, is only logged)."""
+    fut = asyncio.ensure_future(coro)
+    fut.add_done_callback(_retrieve)
+    return await asyncio.shield(fut)
+
+
+async def _unqueue(app: Any, task_id: str, workflow_id: str | None = None) -> bool:
+    """Give a task's slot back: it waits for admission again (only while it still names
+    `workflow_id`, when given). True when it was given back."""
     from sqlalchemy import update
 
+    where = [NativeTask.id == task_id, NativeTask.status.notin_(TERMINAL)]
+    if workflow_id is not None:
+        where.append(NativeTask.workflow_id == workflow_id)
     async with app.state.sessionmaker.begin() as db:
-        await db.execute(
-            update(NativeTask)
-            .where(NativeTask.id == task_id, NativeTask.status.notin_(TERMINAL))
-            .values(workflow_id=None, app_version=None)
+        done = await db.execute(
+            update(NativeTask).where(*where).values(workflow_id=None, app_version=None)
         )
+    return bool(done.rowcount)
+
+
+async def requeue_lost_starts(app: Any, grace_s: float) -> int:
+    """Unfinished tasks that name a workflow DBOS has never heard of (a start lost between
+    storing its id and starting it) count as running without running. One seen so for more
+    than `grace_s` (a start under way takes milliseconds) goes back to the queue. Returns
+    how many went back."""
+    from dbos import DBOS
+
+    async with app.state.sessionmaker() as db:
+        rows = (
+            await db.execute(
+                select(NativeTask.id, NativeTask.workflow_id).where(
+                    NativeTask.status.notin_(TERMINAL), NativeTask.workflow_id.is_not(None)
+                )
+            )
+        ).all()
+    seen: dict[str, float] = app.state.__dict__.setdefault("agent_lost_starts", {})
+    named = {wid: task_id for task_id, wid in rows}
+    known = set()
+    if named:
+        found = await DBOS.list_workflows_async(
+            workflow_ids=list(named), load_input=False, load_output=False
+        )
+        known = {w.workflow_id for w in found}
+    now = time.monotonic()
+    lost = {wid for wid in named if wid not in known}
+    for wid in list(seen):
+        if wid not in lost:
+            del seen[wid]
+    requeued = 0
+    for wid in lost:
+        first = seen.setdefault(wid, now)
+        if now - first < grace_s:
+            continue
+        del seen[wid]
+        if await _unqueue(app, named[wid], wid):
+            log.warning("a task's workflow never started: it waits for admission again")
+            requeued += 1
+    return requeued
 
 
 async def run_children(workflow_name: str, task_id: str, count: int, window: int) -> None:

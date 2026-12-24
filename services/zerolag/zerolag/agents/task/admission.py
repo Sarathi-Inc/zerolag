@@ -12,8 +12,9 @@ owner at its limit contributes none, so one backlog never hides another owner's 
 check's tasks (`check` scopes) are the owner's metered test work, exempt from the owner's and
 Zerolag's task ceilings as check runs are from the run ceilings: they neither wait for nor take
 those slots (`_check_candidates`), but their agent's own `concurrency` still holds.
-`run_admission` admits every 2 s while DBOS runs; a request that
-creates a task admits at once. Batch items have their own ceiling (`durable.run_children`).
+`run_admission` admits every 2 s while DBOS runs, first re-queueing a task whose stored
+workflow DBOS never started (`durable.requeue_lost_starts`); a request that creates a task
+admits at once (shielded: a request cut off never cuts a start in two). Batch items have their own ceiling (`durable.run_children`).
 """
 
 import asyncio
@@ -33,6 +34,9 @@ from zerolag.proxy.tokens import ModelToken
 log = logging.getLogger(__name__)
 
 INTERVAL_S = 2.0
+# How long a task may name a workflow DBOS doesn't know before the tick re-queues it (a
+# start lost between storing the id and starting the workflow; a start takes milliseconds).
+ORPHAN_GRACE_S = 10.0
 
 
 def _lock(app: Any) -> asyncio.Lock:
@@ -310,6 +314,7 @@ async def run_admission(app: Any, *, interval_s: float = INTERVAL_S) -> None:
     """Admit every `interval_s` seconds while DBOS runs in this process (a stop ends it)."""
     while jobs.running(app):
         try:
+            await durable.requeue_lost_starts(app, ORPHAN_GRACE_S)
             await admit(app)
         except asyncio.CancelledError:
             raise

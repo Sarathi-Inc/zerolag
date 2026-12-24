@@ -237,7 +237,9 @@ async def create_task(
         raise TaskError(409, str(e)) from None
     if created:
         try:
-            await admission.admit(state.host)
+            # shielded: a request cut off here (a proxy timeout, a client gone) never stops
+            # an admission half-way; it finishes without the request
+            await durable.shielded(admission.admit(state.host))
         except Exception:  # it stays queued: the admission tick starts it
             log.exception("could not admit a new task")
         task = await found(store, task.id)
