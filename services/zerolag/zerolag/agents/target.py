@@ -73,8 +73,8 @@ class NativeAwareTarget:
             return router.url(name)
         return await self.inner.url(name)
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
-        await self.inner.remove_orphans(role, keep)
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
+        return await self.inner.remove_orphans(role, keep)
 
     async def remove_volume(self, name: str) -> None:
         if not is_native(name):
@@ -133,6 +133,7 @@ class NativeAwareTarget:
     async def own_image(self) -> str | None:
         return await self.inner.own_image()
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         if not is_native(tag):
-            await self.inner.remove_image(tag)
+            return await self.inner.remove_image(tag)
+        return False

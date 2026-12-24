@@ -268,7 +268,9 @@ class DeployTarget(Protocol):
 
     async def url(self, name: str) -> str: ...
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None: ...
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
+        """Remove Zerolag's containers of `role` not named in `keep`; how many."""
+        ...
 
     async def remove_volume(self, name: str) -> None:
         """Delete a task preview's `zl-pdata-*` volume (a fresh session starts with none; a
@@ -315,10 +317,11 @@ class DeployTarget(Protocol):
         isn't in a container here."""
         ...
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         """Delete one of Zerolag's agent images (`zerolag-agent/<ref>:<build id>`, labelled
-        as Zerolag's). Missing is fine; any other tag raises ValueError and nothing is
-        touched. An image a container still uses raises the daemon's error."""
+        as Zerolag's); whether one was removed. Missing is fine (False); any other tag raises
+        ValueError and nothing is touched. An image a container still uses raises the
+        daemon's error."""
         ...
 
 
@@ -353,7 +356,7 @@ class Unavailable:
     async def url(self, name: str) -> str:
         raise RuntimeUnavailable
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
         raise RuntimeUnavailable
 
     async def remove_volume(self, name: str) -> None:
@@ -379,8 +382,9 @@ class Unavailable:
     async def own_image(self) -> str | None:
         return None
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         _check_agent_image(tag)  # no daemon: no image to remove
+        return False
 
 
 class LocalDocker:
@@ -628,23 +632,27 @@ class LocalDocker:
         )
 
     @staticmethod
-    def _remove_image(client: Any, tag: str) -> None:
+    def _remove_image(client: Any, tag: str) -> bool:
         try:
             image = client.images.get(tag)
         except docker.errors.ImageNotFound:
-            return
+            return False
         if (image.labels or {}).get(MANAGED) != "true":
-            return  # never an image Zerolag didn't build
+            return False  # never an image Zerolag didn't build
         try:
             client.images.remove(image=tag)
         except docker.errors.ImageNotFound:
-            pass
+            return False
+        return True
 
-    def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> None:
+    def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> int:
         _check_role(role)
+        gone = 0
         for c in self._managed(client, [f"zerolag.role={role}"]):
             if c.name not in keep:
                 _ignore_missing(c.remove, force=True)
+                gone += 1
+        return gone
 
     # --- DeployTarget -------------------------------------------------------------------------
 
@@ -671,8 +679,8 @@ class LocalDocker:
     async def url(self, name: str) -> str:
         return f"http://{name}:{AGENT_PORT}"
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
-        await self._call(self._remove_orphans, role, keep)
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
+        return int(await self._call(self._remove_orphans, role, keep))
 
     async def remove_volume(self, name: str) -> None:
         await self._call(self._remove_volume, name)
@@ -715,9 +723,9 @@ class LocalDocker:
         except (docker.errors.NotFound, docker.errors.APIError):
             return None
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         _check_agent_image(tag)  # before touching the daemon
-        await self._call(self._remove_image, tag)
+        return bool(await self._call(self._remove_image, tag))
 
 
 def _archived_file(c: Any, path: str) -> bytes | None:
@@ -844,10 +852,12 @@ class FakeTarget:
     async def url(self, name: str) -> str:
         return f"http://{name}:{AGENT_PORT}"
 
-    async def remove_orphans(self, role: str, keep: set[str]) -> None:
+    async def remove_orphans(self, role: str, keep: set[str]) -> int:
         _check_role(role)
-        for name in [n for n, c in self.containers.items() if c.role == role and n not in keep]:
+        gone = [n for n, c in self.containers.items() if c.role == role and n not in keep]
+        for name in gone:
             del self.containers[name]
+        return len(gone)
 
     async def remove_volume(self, name: str) -> None:
         _check_preview_volume(name)
@@ -897,9 +907,9 @@ class FakeTarget:
     async def own_image(self) -> str | None:
         return self.api_image
 
-    async def remove_image(self, tag: str) -> None:
+    async def remove_image(self, tag: str) -> bool:
         _check_agent_image(tag)
-        self.images.pop(tag, None)
+        return self.images.pop(tag, None) is not None
 
     @property
     def transport(self) -> httpx.AsyncBaseTransport:

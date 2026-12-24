@@ -916,3 +916,11 @@ async def test_the_native_aware_target_delegates_the_volume_calls() -> None:
     assert await wrapped.preview_volumes() == ["zl-pdata-a"]
     assert await wrapped.remove_data_volume("zl-data-a", project_id="prj_1") is True
     assert inner.volumes_removed == ["zl-data-a"]
+
+
+async def test_fake_remove_image_and_orphans_say_how_many_went() -> None:
+    fake = FakeTarget()
+    fake.images["zerolag-agent/a:bld_1"] = {}
+    assert await fake.remove_image("zerolag-agent/a:bld_1") is True
+    assert await fake.remove_image("zerolag-agent/a:bld_1") is False
+    assert await fake.remove_orphans("deployed", keep=set()) == 0

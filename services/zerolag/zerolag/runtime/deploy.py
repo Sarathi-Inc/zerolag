@@ -936,18 +936,22 @@ async def _start_deploy(
     build_id: str | None = None,
     actor: str = "owner",
     rollback: bool = False,
+    task_out: "list[asyncio.Task[Any]] | None" = None,
 ) -> tuple[AgentRuntime, str | None, str | None]:
     """Start a deploy; answer as soon as its quick part is done (the rest carries on):
     the runtime, and the key and webhook secret when they were made. `actor` is who moved the
     agent ("agent" for a rollback or an automatic release, `rollback` telling them apart),
-    kept in the deploy history."""
+    kept in the deploy history. A caller that must see how the rest ended (even when it ends
+    before this returns) passes a list: the deploy's task is appended to it at once."""
     ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     ready.add_done_callback(_retrieve_future)
-    _track(
+    task = _track(
         app,
         project_id,
         _deploy(app, project_id, rotate_key, ready, rotate_secret, build_id, actor, rollback),
     )
+    if task_out is not None:
+        task_out.append(task)
     return await asyncio.shield(ready)
 
 

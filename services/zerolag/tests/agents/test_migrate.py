@@ -25,6 +25,7 @@ from zerolag.ids import new_id
 from zerolag.proxy.tokens import hash_token
 from zerolag.runtime import deploy
 from zerolag.runtime.models import AgentRuntime
+from zerolag.runtime.target import RuntimeUnavailable
 
 
 async def _seed(app) -> tuple[str, str, str]:
@@ -207,7 +208,7 @@ async def test_move_keeps_the_deployed_build_not_the_latest(app, fake_target, mo
     real = deploy._start_deploy
 
     async def spy(*args, **kwargs):
-        calls.append(kwargs)
+        calls.append({k: v for k, v in kwargs.items() if k != "task_out"})
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(deploy, "_start_deploy", spy)
@@ -422,3 +423,166 @@ async def test_a_run_cut_short_by_a_restart_is_marked_and_the_next_run_finishes(
     assert await migrate.pending(app) == []
     for x in (a, b):
         await x["c"].aclose()
+
+
+# --- tidy ---------------------------------------------------------------------------------
+
+
+async def tidy(app, user_id: str) -> tuple[AgentMoveRun, list[AgentMove]]:
+    run_id = await migrate.start_tidy(app, user_id)
+    run = await finished(app, run_id)
+    assert run.kind == "tidy" and run.status == "done" and run.finished_at is not None
+    return run, await moves_of(app, run_id)
+
+
+async def another_build(app, a: dict) -> str:
+    async with app.state.sessionmaker() as db:
+        b = Build(project_id=a["pid"], owner_id=a["owner"], prd_version=1, status="build_failed")
+        db.add(b)
+        await db.commit()
+        return b.id
+
+
+async def moved_agent(app, fake_target, slug: str = "refund-helper") -> dict:
+    """A container agent that has been moved: its volume and images are still there."""
+    a = await legacy_agent(app, fake_target, runs_db(), slug=slug)
+    [m] = await move(app, a["owner"], a["pid"])
+    assert m.outcome == "moved"
+    a["other_build"] = await another_build(app, a)
+    for build in (a["build_id"], a["other_build"]):
+        fake_target.images[f"zerolag-agent/{slug}:{build}"] = {}
+    return a
+
+
+async def test_tidy_removes_a_moved_agents_volume_and_images(app, fake_target):
+    a = await moved_agent(app, fake_target)
+    assert a["volume"] in fake_target.volumes
+    run, [m] = await tidy(app, a["owner"])
+    assert (m.project_id, m.group, m.outcome, m.reason) == (a["pid"], "tidy", "tidied", None)
+    assert m.counts == {"volumes": 1, "images": 2}
+    assert a["volume"] not in fake_target.volumes
+    assert not [t for t in fake_target.images if t.startswith("zerolag-agent/refund-helper:")]
+    assert run.counts == {"try_volumes": 0, "orphan_containers": 0}
+    rt = await runtime(app, a["pid"])  # the agent itself is untouched
+    assert is_native(rt.deployed_container) and rt.deployed_status == "running"
+    assert await counts(app, a["pid"]) == {
+        "runs": 3, "conversations": 1, "memories": 3, "feedback": 1,
+    }  # fmt: skip
+    await a["c"].aclose()
+
+
+async def test_tidy_leaves_an_agent_whose_move_is_not_complete(app, fake_target):
+    owed = await copy_owed_agent(app, fake_target, slug="copy-owed")  # copy still owed
+    onbox = await legacy_agent(app, fake_target, runs_db(), slug="in-a-container")
+    fake_target.images[image_of(onbox)] = {}
+    fake_target.images[image_of(owed)] = {}
+    fake_target.volumes[owed["volume"]] = fake_target.volumes.get(owed["volume"], {})
+    run, moves = await tidy(app, onbox["owner"])
+    assert moves == [] and run.counts == {"try_volumes": 0, "orphan_containers": 0}
+    for x in (owed, onbox):
+        assert x["volume"] in fake_target.volumes and image_of(x) in fake_target.images
+    assert onbox["name"] in fake_target.containers  # a container-served agent keeps it
+    assert await fake_target.status(onbox["name"]) == "running"
+    for x in (owed, onbox):
+        await x["c"].aclose()
+
+
+async def test_tidy_never_removes_a_volume_labelled_for_another_project(app, fake_target):
+    a = await moved_agent(app, fake_target)
+    fake_target.volumes[a["volume"]] = {**fake_target.volumes[a["volume"]]} | {
+        "zerolag.project": "prj_someone_else"
+    }
+    _, [m] = await tidy(app, a["owner"])
+    assert (m.outcome, m.reason) == ("failed", migrate.NOT_YOURS)
+    assert migrate.NOT_YOURS == "Its old storage belongs to another agent, so it was left alone."
+    assert a["volume"] in fake_target.volumes
+    await a["c"].aclose()
+
+
+async def test_tidy_removes_try_volumes(app, fake_target):
+    a = await moved_agent(app, fake_target)
+    await fake_target.run(
+        "zl-preview-x", "img", {}, {"zerolag.owner": a["owner"], "zerolag.project": a["pid"]},
+        "preview", {"zl-pdata-x": "/agent/data"},
+    )  # fmt: skip
+    await fake_target.run(
+        "zl-deployed-ghost", "img", {}, {"zerolag.owner": a["owner"], "zerolag.project": "p"},
+        "deployed", {"zl-data-ghost": "/agent/data"},
+    )  # fmt: skip
+    assert "zl-pdata-x" in fake_target.volumes
+    run, _ = await tidy(app, a["owner"])
+    assert run.counts == {"try_volumes": 1, "orphan_containers": 1}
+    assert "zl-pdata-x" not in fake_target.volumes
+    assert "zl-deployed-ghost" not in fake_target.containers
+    assert "zl-preview-x" in fake_target.containers  # a preview container isn't an orphan
+    await a["c"].aclose()
+
+
+async def test_tidy_twice_removes_nothing_more(app, fake_target):
+    a = await moved_agent(app, fake_target)
+    await tidy(app, a["owner"])
+    removed = list(fake_target.volumes_removed)
+    run, moves = await tidy(app, a["owner"])
+    assert moves == [] and run.counts == {"try_volumes": 0, "orphan_containers": 0}
+    assert fake_target.volumes_removed == removed
+    await a["c"].aclose()
+
+
+async def test_tidy_and_move_refuse_each_other(app, fake_target, monkeypatch):
+    a = await legacy_agent(app, fake_target, runs_db())
+    go = asyncio.Event()
+    real_one, real_tidy = migrate._move_one, migrate._tidy_one
+
+    async def held_move(*args):
+        await go.wait()
+        await real_one(*args)
+
+    async def held_tidy(*args):
+        await go.wait()
+        await real_tidy(*args)
+
+    monkeypatch.setattr(migrate, "_move_one", held_move)
+    run_id = await migrate.start_move(app, a["owner"])
+    with pytest.raises(migrate.MoveRunning):
+        await migrate.start_tidy(app, a["owner"])
+    go.set()
+    await finished(app, run_id)
+    go.clear()
+    monkeypatch.setattr(migrate, "_move_one", real_one)
+    b = await moved_agent(app, fake_target, slug="second-agent")
+    monkeypatch.setattr(migrate, "_tidy_one", held_tidy)
+    tidy_id = await migrate.start_tidy(app, a["owner"])
+    with pytest.raises(migrate.MoveRunning):
+        await migrate.start_move(app, a["owner"])
+    go.set()
+    await finished(app, tidy_id)
+    for x in (a, b):
+        await x["c"].aclose()
+
+
+async def test_a_failed_deploy_leaves_the_agent_on_its_container(app, fake_target, monkeypatch):
+    a = await legacy_agent(app, fake_target, runs_db())
+
+    async def broken(*args, **kwargs):
+        raise ValueError("no")
+
+    monkeypatch.setattr(deploy, "_start_deploy", broken)
+    [m] = await move(app, a["owner"])
+    assert (m.outcome, m.reason) == ("failed", migrate.STAYS)
+    assert migrate.STAYS == "The move didn't finish, so it stays where it is. Try moving it again."
+    rt = await runtime(app, a["pid"])
+    assert rt.deployed_container == a["name"] and await fake_target.status(a["name"]) == "running"
+    await a["c"].aclose()
+
+
+async def test_a_fast_background_failure_still_records_unreadable(app, fake_target, monkeypatch):
+    a = await legacy_agent(app, fake_target, runs_db())
+
+    async def quick_failure(app_, pid, rotate_key, ready, *rest):
+        ready.set_result((None, None, None))  # the quick part answers, then fails at once
+        raise RuntimeUnavailable
+
+    monkeypatch.setattr(deploy, "_deploy", quick_failure)
+    [m] = await move(app, a["owner"])
+    assert (m.outcome, m.reason) == ("failed", migrate.UNREADABLE)
+    await a["c"].aclose()

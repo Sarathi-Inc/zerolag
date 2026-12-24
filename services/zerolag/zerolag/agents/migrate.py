@@ -40,9 +40,14 @@ from zerolag.agents.scope import is_native
 from zerolag.assistant import runtime as jobs
 from zerolag.builder.models import Project
 from zerolag.generate.models import Build
-from zerolag.runtime import deploy
+from zerolag.runtime import deploy, images
 from zerolag.runtime.models import AgentRuntime
-from zerolag.runtime.target import RuntimeUnavailable
+from zerolag.runtime.target import (
+    RuntimeUnavailable,
+    VolumeNotTheAgents,
+    container_name,
+    volume_name,
+)
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +55,9 @@ BUSY = "Someone is deploying this agent; move it again in a minute."
 CANT_RUN = "This version can't run inside Zerolag. Open the agent and deploy a newer version."
 UNREADABLE = "Its history couldn't be read, so it stays where it is."
 UNFINISHED = "The move didn't finish; it will be retried when Zerolag next starts."
+STAYS = "The move didn't finish, so it stays where it is. Try moving it again."
+NOT_YOURS = "Its old storage belongs to another agent, so it was left alone."
+TIDY_FAILED = "Its old storage couldn't be removed; tidy again to retry."
 RUNNING = "A move is already running."
 NOT_PENDING = "This agent has nothing left to move."
 
@@ -171,7 +179,124 @@ async def _move_all(app: Any, run_id: str, items: list[Pending]) -> None:
         app.state.agent_move_run = None
 
 
-async def _finish_run(app: Any, run_id: str, status: str) -> None:
+async def start_tidy(app: Any, user_id: str) -> str:
+    """Start a tidy run in the background and answer its id: for each agent whose move is
+    complete, its old data volume and images are removed; then the Try volumes and the
+    deployed containers no agent owns. Shares the one-run-at-a-time guard with a move
+    (`MoveRunning` while either runs here)."""
+    if getattr(app.state, "agent_move_run", None) is not None:
+        raise MoveRunning
+    app.state.agent_move_run = "starting"
+    try:
+        async with app.state.sessionmaker() as s:
+            run = AgentMoveRun(kind="tidy", started_by=user_id)
+            s.add(run)
+            await s.commit()
+            run_id = run.id
+    except BaseException:
+        app.state.agent_move_run = None
+        raise
+    app.state.agent_move_run = run_id
+    jobs.run_detached(_tidy_all(app, run_id))
+    return run_id
+
+
+async def _tidy_all(app: Any, run_id: str) -> None:
+    status = "interrupted"
+    counts: dict[str, int] = {"try_volumes": 0, "orphan_containers": 0}
+    try:
+        try:
+            for project_id, slug in await _tidyable(app):
+                try:
+                    await _tidy_one(app, run_id, project_id, slug)
+                except Exception:
+                    log.exception("could not record the tidy of %s", project_id)
+            counts = await _tidy_shared(app)
+        except Exception:
+            log.exception("could not tidy")
+        status = "done"
+    finally:
+        with contextlib.suppress(Exception):
+            await asyncio.shield(_finish_run(app, run_id, status, counts))
+        app.state.agent_move_run = None
+
+
+async def _tidyable(app: Any) -> list[tuple[str, str]]:
+    """The agents whose move is complete (history copied, no container serving them): only
+    these ever lose their old storage."""
+    async with app.state.sessionmaker() as s:
+        rows = await s.execute(
+            select(AgentRuntime.project_id, AgentRuntime.slug, AgentRuntime.deployed_container)
+            .where(AgentRuntime.slug.is_not(None), AgentRuntime.legacy_copied_at.is_not(None))
+            .order_by(AgentRuntime.slug)
+        )
+        return [(pid, slug) for pid, slug, c in rows if c is None or is_native(c)]
+
+
+async def _tidy_one(app: Any, run_id: str, project_id: str, slug: str) -> None:
+    started = _now()
+    outcome, reason, counts = "tidied", None, {"volumes": 0, "images": 0}
+    try:
+        counts["volumes"] = int(
+            await app.state.target.remove_data_volume(volume_name(slug), project_id=project_id)
+        )
+        async with app.state.sessionmaker() as s:
+            builds = list(await s.scalars(select(Build.id).where(Build.project_id == project_id)))
+        for build_id in builds:
+            tag = images.image_tag(slug, build_id)
+            if await app.state.target.remove_image(tag):
+                counts["images"] += 1
+            app.state.agent_images.discard(tag)
+    except VolumeNotTheAgents:
+        outcome, reason = "failed", NOT_YOURS
+    except RuntimeUnavailable:
+        return  # no Docker here: nothing to tidy, nothing to report
+    except Exception:
+        log.exception("could not tidy %s", project_id)
+        outcome, reason = "failed", TIDY_FAILED
+    if outcome == "tidied" and not any(counts.values()):
+        return  # nothing left of it: no row
+    async with app.state.sessionmaker() as s:
+        s.add(
+            AgentMove(
+                run_id=run_id,
+                project_id=project_id,
+                group="tidy",
+                outcome=outcome,
+                reason=reason,
+                counts=counts,
+                started_at=started,
+                finished_at=_now(),
+            )
+        )
+        await s.commit()
+
+
+async def _tidy_shared(app: Any) -> dict[str, int]:
+    """Try volumes (nothing else uses them: a fresh session starts with none) and the deployed
+    containers no container-served or deploying agent owns."""
+    out = {"try_volumes": 0, "orphan_containers": 0}
+    target = app.state.target
+    try:
+        for name in await target.preview_volumes():
+            await target.remove_volume(name)
+            out["try_volumes"] += 1
+        keep: set[str] = set()
+        async with app.state.sessionmaker() as s:
+            for rt in await s.scalars(select(AgentRuntime)):
+                if rt.deployed_container is not None and not is_native(rt.deployed_container):
+                    keep.add(rt.deployed_container)
+                if rt.slug and _busy(app, rt):
+                    keep.add(container_name("deployed", rt.slug))
+        out["orphan_containers"] = await target.remove_orphans("deployed", keep)
+    except RuntimeUnavailable:
+        log.info("no Docker daemon: nothing to tidy")
+    return out
+
+
+async def _finish_run(
+    app: Any, run_id: str, status: str, counts: dict[str, int] | None = None
+) -> None:
     async with app.state.sessionmaker() as s:
         tally = dict(
             (
@@ -186,7 +311,7 @@ async def _finish_run(app: Any, run_id: str, status: str) -> None:
         if run is not None:
             run.status = status
             run.finished_at = _now()
-            run.counts = tally
+            run.counts = tally if counts is None else counts
         await s.commit()
 
 
@@ -197,7 +322,7 @@ async def _move_one(app: Any, run_id: str, p: Pending) -> None:
         outcome, reason, counts = await _move(app, p)
     except Exception:
         log.exception("could not move %s inside Zerolag", p.project_id)
-        outcome, reason, counts = "failed", UNFINISHED, {}
+        outcome, reason, counts = "failed", await _unfinished(app, p.project_id), {}
     async with app.state.sessionmaker() as s:
         s.add(
             AgentMove(
@@ -212,6 +337,18 @@ async def _move_one(app: Any, run_id: str, p: Pending) -> None:
             )
         )
         await s.commit()
+
+
+async def _unfinished(app: Any, project_id: str) -> str:
+    """Why a move ended without finishing: retried at the next startup only when the agent
+    is served inside Zerolag with its copy still owed (what `deploy.startup` retries);
+    otherwise it is still on its old container."""
+    try:
+        rt = await _runtime(app, project_id)
+    except Exception:  # noqa: BLE001 - a reason is still owed
+        return STAYS
+    owed = rt is not None and is_native(rt.deployed_container) and rt.legacy_copied_at is None
+    return UNFINISHED if owed else STAYS
 
 
 async def _runtime(app: Any, project_id: str) -> AgentRuntime | None:
@@ -248,9 +385,10 @@ async def _move_container(app: Any, rt: AgentRuntime) -> tuple[str, str | None, 
     except ValueError:
         return "skipped", CANT_RUN, {}
     before = await _rows(app, rt.project_id)
+    started: list[asyncio.Task[Any]] = []  # the deploy's task, taken before it can finish
     try:
         await deploy._start_deploy(
-            app, rt.project_id, rotate_key=False, build_id=build_id, actor=ACTOR
+            app, rt.project_id, rotate_key=False, build_id=build_id, actor=ACTOR, task_out=started
         )
     except RuntimeUnavailable:  # no Docker, no secret key, or the history unreadable
         return "failed", UNREADABLE, {}
@@ -258,20 +396,17 @@ async def _move_container(app: Any, rt: AgentRuntime) -> tuple[str, str | None, 
         if e.status_code == 409:  # an owner's deploy got in first
             return "skipped", BUSY, {}
         raise  # recorded as unfinished (`_move_one`)
-    task = app.state.deploys.get(rt.project_id)
+    task = started[0] if started else None
     await deploy.settle(app, rt.project_id)
     error = task.exception() if task is not None and task.done() and not task.cancelled() else None
     after = await _runtime(app, rt.project_id)
     counts = _delta(before, await _rows(app, rt.project_id))
     if isinstance(error, RuntimeUnavailable):  # the agent keeps serving from its container
         return "failed", UNREADABLE, counts
-    if (
-        after is None
-        or not is_native(after.deployed_container)
-        or after.legacy_copied_at is None
-        or after.deployed_build_id != build_id
-    ):
-        return "failed", UNFINISHED, counts
+    if after is None or not is_native(after.deployed_container):
+        return "failed", STAYS, counts  # still served by its old container
+    if after.legacy_copied_at is None:
+        return "failed", UNFINISHED, counts  # inside Zerolag, its copy owed: retried at startup
     return "moved", None, counts
 
 
