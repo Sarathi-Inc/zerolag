@@ -161,6 +161,18 @@ export function currentStep(messages: Msg[], plan: Msg): number {
   return step;
 }
 
+/** The plan's job has posted its final answer (a `result` after the plan, from the same job when
+ *  both carry one), so every step shows done, even ones it never marked with a progress message. */
+export function planFinished(messages: Msg[], plan: Msg): boolean {
+  const at = messages.findIndex((m) => m.id === plan.id);
+  if (at < 0) return false;
+  for (const m of messages.slice(at + 1)) {
+    if (m.kind === "plan") return false;
+    if (m.kind === "result" && (!plan.job_id || !m.job_id || m.job_id === plan.job_id)) return true;
+  }
+  return false;
+}
+
 /** What the employee card's button says and whether it can be clicked. */
 export function employeeButton(body: EmployeeBody, creating: boolean): { label: string; disabled: boolean } {
   if (body.project_id) return { label: "Open", disabled: false };
