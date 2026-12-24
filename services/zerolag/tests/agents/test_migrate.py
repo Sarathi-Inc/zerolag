@@ -1,11 +1,30 @@
-"""The move record: one run row per admin action, one move row per agent it handled."""
+"""Moving every agent still outside Zerolag: one run row per admin action, one move row per
+agent it handled. A container agent is redeployed with its own deployed build and keeps its
+key; a native agent's owed copy is finished; an undeployed agent's volume is copied and it
+stays undeployed. Busy, unmovable and unreadable agents stay where they are (Review Focus
+1-3, 5)."""
 
-from sqlalchemy import func, select
+import asyncio
+from datetime import UTC, datetime
 
+import pytest
+from sqlalchemy import delete, func, select
+from test_runtime_deploy import bearer, ready_project, runtime, settle_all
+
+from agents.legacy_agents import counts, image_of, legacy_agent, runs_db
+from agents.migrate_helpers import finished, moves_of
+from agents.native_helpers import _close_native, public_client, settings  # noqa: F401 (fixtures)
+from agents.task.legacy_tasks import legacy_task_agent
 from zerolag.accounts.models import User
+from zerolag.agents import migrate
 from zerolag.agents.models import AgentMove, AgentMoveRun
+from zerolag.agents.scope import AgentScope, is_native
 from zerolag.builder.models import Project
+from zerolag.generate.models import Build, BuildFile
 from zerolag.ids import new_id
+from zerolag.proxy.tokens import hash_token
+from zerolag.runtime import deploy
+from zerolag.runtime.models import AgentRuntime
 
 
 async def _seed(app) -> tuple[str, str, str]:
@@ -69,3 +88,337 @@ async def test_run_deletion_deletes_its_moves_and_project_delete_keeps_the_run(a
         await db.commit()
         left = await db.scalar(select(AgentMoveRun).where(AgentMoveRun.kind == "tidy"))
         assert left is not None and left.project_id is None
+
+
+# --- the move run ---------------------------------------------------------------------------
+# (agents deployed as containers before they moved inside Zerolag: `legacy_agents`)
+
+
+ALL_COPIED = {"runs": 3, "conversations": 1, "memories": 3, "feedback": 1, "tasks": 0}
+
+
+@pytest.fixture(autouse=True)
+async def _settled(app):
+    yield
+    await settle_all(app)
+
+
+async def move(app, user_id: str, project_id: str | None = None) -> list[AgentMove]:
+    """Run a move to its end: its moves."""
+    run_id = await migrate.start_move(app, user_id, project_id)
+    run = await finished(app, run_id)
+    assert run.status == "done" and run.finished_at is not None
+    return await moves_of(app, run_id)
+
+
+async def set_runtime(app, pid: str, **values) -> None:
+    async with app.state.sessionmaker() as db:
+        rt = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        for k, v in values.items():
+            setattr(rt, k, v)
+        await db.commit()
+
+
+def counted(m: AgentMove) -> dict[str, int]:
+    return {k: v for k, v in m.counts.items() if k != "interrupted"}
+
+
+async def copy_owed_agent(app, fake_target, slug: str = "refund-helper") -> dict:
+    """Served inside Zerolag, its container gone, its history still on its volume."""
+    a = await legacy_agent(app, fake_target, runs_db(), slug=slug)
+    await set_runtime(app, a["pid"], deployed_container=AgentScope(a["pid"], "deployed").name())
+    del fake_target.containers[a["name"]]
+    fake_target.images[image_of(a)] = {}
+    return a
+
+
+async def volume_agent(app, fake_target, slug: str = "refund-helper") -> dict:
+    """Undeployed as a container: its container removed, its volume left."""
+    a = await legacy_agent(app, fake_target, runs_db(), slug=slug)
+    await set_runtime(app, a["pid"], deployed_container=None, deployed_status="stopped")
+    del fake_target.containers[a["name"]]
+    fake_target.images[image_of(a)] = {}
+    return a
+
+
+async def test_pending_lists_the_three_groups(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db(), slug="in-a-container")
+    b = await copy_owed_agent(app, fake_target, slug="copy-owed")
+    c = await volume_agent(app, fake_target, slug="on-a-volume")
+    t = await legacy_task_agent(app, fake_target, None)  # a task agent in its container
+    done = await legacy_agent(app, fake_target, runs_db(), slug="moved-already")
+    await set_runtime(
+        app,
+        done["pid"],
+        deployed_container=AgentScope(done["pid"], "deployed").name(),
+        legacy_copied_at=datetime.now(UTC),
+    )
+    await ready_project(app, a["owner"])  # never deployed
+    listed = await migrate.pending(app)
+    assert {(p.project_id, p.slug, p.group, p.kind) for p in listed} == {
+        (a["pid"], "in-a-container", "container", "runs"),
+        (t["pid"], "refund-helper", "container", "tasks"),
+        (b["pid"], "copy-owed", "copy_owed", "runs"),
+        (c["pid"], "on-a-volume", "volume", "runs"),
+    }
+    assert [p.group for p in listed] == ["container", "container", "copy_owed", "volume"]
+    assert all(p.name for p in listed)
+    for x in (a, b, c, t, done):
+        await x["c"].aclose()
+
+
+async def test_move_moves_a_container_agent_and_keeps_its_key(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    pid = a["pid"]
+    [m] = await move(app, a["owner"])
+    assert (m.project_id, m.group, m.outcome, m.reason) == (pid, "container", "moved", None)
+    assert counted(m) == ALL_COPIED
+    assert m.finished_at is not None and m.started_at <= m.finished_at
+    rt = await runtime(app, pid)
+    assert rt.deployed_container == AgentScope(pid, "deployed").name()
+    assert rt.deployed_status == "running" and rt.legacy_copied_at is not None
+    assert rt.agent_key_hash == hash_token(a["key"])
+    assert a["name"] not in fake_target.containers and a["volume"] in fake_target.volumes
+    assert await counts(app, pid) == {"runs": 3, "conversations": 1, "memories": 3, "feedback": 1}
+    async with public_client(app) as pub:
+        listed = await pub.get(
+            "/agents/refund-helper/v1/runs?allUsers=true", headers=bearer(a["key"])
+        )
+        mem = await pub.get("/agents/refund-helper/v1/users/alice/memory", headers=bearer(a["key"]))
+    assert listed.status_code == 200, listed.text
+    assert [x["id"] for x in listed.json()["runs"]] == ["run_b1", "run_a2", "run_a1"]
+    assert [x["text"] for x in mem.json()["memories"]] == ["Prefers email"]
+    await a["c"].aclose()
+
+
+async def test_move_keeps_the_deployed_build_not_the_latest(app, fake_target, monkeypatch):
+    a = await legacy_agent(app, fake_target, runs_db())
+    pid = a["pid"]
+    async with app.state.sessionmaker() as db:
+        old = await db.get(Build, a["build_id"])
+        newer = Build(project_id=pid, owner_id=a["owner"], prd_version=1, status="ready")
+        db.add(newer)
+        await db.flush()
+        files = await db.scalars(select(BuildFile).where(BuildFile.build_id == old.id))
+        db.add_all(BuildFile(build_id=newer.id, path=f.path, content=f.content) for f in files)
+        await db.commit()
+        newer_id = newer.id
+    calls = []
+    real = deploy._start_deploy
+
+    async def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deploy, "_start_deploy", spy)
+    [m] = await move(app, a["owner"])
+    assert m.outcome == "moved"
+    rt = await runtime(app, pid)
+    assert rt.deployed_build_id == a["build_id"] != newer_id
+    assert is_native(rt.deployed_container)
+    # the key is kept, the build is the deployed one, and the history names the owner
+    assert calls == [{"rotate_key": False, "build_id": a["build_id"], "actor": "owner"}]
+    await a["c"].aclose()
+
+
+async def test_move_copies_a_failed_agents_history_and_keeps_its_key(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    pid = a["pid"]
+    await fake_target.stop(a["name"])  # exited; kept so its address answers 503
+    await set_runtime(app, pid, deployed_status="failed", last_error="The agent stopped.")
+    [m] = await move(app, a["owner"])
+    assert m.outcome == "moved" and counted(m) == ALL_COPIED
+    rt = await runtime(app, pid)
+    assert rt.deployed_status == "running" and is_native(rt.deployed_container)
+    assert rt.agent_key_hash == hash_token(a["key"])
+    async with public_client(app) as pub:
+        listed = await pub.get(
+            "/agents/refund-helper/v1/runs?allUsers=true", headers=bearer(a["key"])
+        )
+    assert listed.status_code == 200 and len(listed.json()["runs"]) == 3
+    await a["c"].aclose()
+
+
+async def test_move_skips_a_version_that_cant_run_inside_zerolag(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    pid = a["pid"]
+    async with app.state.sessionmaker() as db:
+        await db.execute(delete(BuildFile).where(BuildFile.build_id == a["build_id"]))
+        await db.commit()
+    app.state.__dict__.pop("agent_configs", None)
+    [m] = await move(app, a["owner"])
+    assert (m.outcome, m.reason) == ("skipped", migrate.CANT_RUN)
+    assert migrate.CANT_RUN == (
+        "This version can't run inside Zerolag. Open the agent and deploy a newer version."
+    )
+    rt = await runtime(app, pid)
+    assert rt.deployed_container == a["name"] and rt.deployed_status == "running"
+    assert rt.legacy_copied_at is None
+    assert await fake_target.status(a["name"]) == "running"  # still serving
+    assert [p.project_id for p in await migrate.pending(app)] == [pid]
+    await a["c"].aclose()
+
+
+async def test_an_agent_mid_deploy_is_skipped_busy(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    pid = a["pid"]
+    in_flight = asyncio.get_running_loop().create_future()
+    app.state.deploys[pid] = in_flight
+    try:
+        [m] = await move(app, a["owner"])
+    finally:
+        app.state.deploys.pop(pid)
+        in_flight.cancel()
+    assert (m.outcome, m.reason) == ("skipped", migrate.BUSY)
+    assert migrate.BUSY == "Someone is deploying this agent; move it again in a minute."
+    assert (await runtime(app, pid)).deployed_container == a["name"]
+    assert await counts(app, pid) == {"runs": 0, "conversations": 0, "memories": 0, "feedback": 0}
+    await set_runtime(app, pid, deployed_status="deploying")  # recorded as deploying: busy too
+    [m] = await move(app, a["owner"])
+    assert (m.outcome, m.reason) == ("skipped", migrate.BUSY)
+    await a["c"].aclose()
+
+
+async def test_unreadable_history_fails_and_the_container_keeps_serving(app, fake_target):
+    a = await legacy_agent(app, fake_target, None)  # no runs.db in it
+    pid = a["pid"]
+    [m] = await move(app, a["owner"])
+    assert (m.outcome, m.reason) == ("failed", migrate.UNREADABLE)
+    assert migrate.UNREADABLE == "Its history couldn't be read, so it stays where it is."
+    rt = await runtime(app, pid)
+    assert rt.deployed_container == a["name"] and rt.deployed_status == "running"
+    assert rt.agent_key_hash == hash_token(a["key"]) and rt.legacy_copied_at is None
+    assert await fake_target.status(a["name"]) == "running"
+    await a["c"].aclose()
+
+
+async def test_copy_owed_agent_is_finished(app, fake_target):
+    a = await copy_owed_agent(app, fake_target)
+    [m] = await move(app, a["owner"])
+    assert (m.group, m.outcome) == ("copy_owed", "moved") and counted(m) == ALL_COPIED
+    rt = await runtime(app, a["pid"])
+    assert rt.legacy_copied_at is not None and is_native(rt.deployed_container)
+    assert await migrate.pending(app) == []
+    await a["c"].aclose()
+
+
+async def test_undeployed_agent_volume_is_copied_and_it_stays_undeployed(app, fake_target):
+    a = await volume_agent(app, fake_target)
+    [m] = await move(app, a["owner"])
+    assert (m.group, m.outcome) == ("volume", "moved") and counted(m) == ALL_COPIED
+    rt = await runtime(app, a["pid"])
+    assert rt.deployed_status == "stopped" and rt.deployed_container is None
+    assert rt.legacy_copied_at is not None
+    assert await counts(app, a["pid"]) == {
+        "runs": 3,
+        "conversations": 1,
+        "memories": 3,
+        "feedback": 1,
+    }
+    assert fake_target.containers == {}
+    await a["c"].aclose()
+
+
+async def test_undeployed_agent_without_a_volume_is_nothing(app, fake_target):
+    a = await volume_agent(app, fake_target)
+    del fake_target.volumes[a["volume"]]
+    b = await volume_agent(app, fake_target, slug="empty-volume")
+    del fake_target.volume_files[b["volume"]]  # a volume without the file
+    got = {m.project_id: m for m in await move(app, a["owner"])}
+    for x in (a, b):
+        assert (got[x["pid"]].outcome, got[x["pid"]].reason) == ("nothing", None)
+        rt = await runtime(app, x["pid"])
+        assert rt.legacy_copied_at is not None and rt.deployed_status == "stopped"
+        await x["c"].aclose()
+    assert await migrate.pending(app) == []
+
+
+async def test_running_move_twice_copies_nothing_twice(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    b = await volume_agent(app, fake_target, slug="on-a-volume")
+    first = await move(app, a["owner"])
+    assert sorted(m.outcome for m in first) == ["moved", "moved"]
+    assert await migrate.pending(app) == []
+    before = {x["pid"]: await counts(app, x["pid"]) for x in (a, b)}
+    assert await move(app, a["owner"]) == []
+    assert {x["pid"]: await counts(app, x["pid"]) for x in (a, b)} == before
+    for x in (a, b):
+        await x["c"].aclose()
+
+
+async def test_a_second_move_run_is_refused_while_one_runs(app, fake_target, monkeypatch):
+    a = await legacy_agent(app, fake_target, runs_db())
+    go = asyncio.Event()
+    real = migrate._move_one
+
+    async def held(*args):
+        await go.wait()
+        await real(*args)
+
+    monkeypatch.setattr(migrate, "_move_one", held)
+    run_id = await migrate.start_move(app, a["owner"])
+    with pytest.raises(migrate.MoveRunning) as refused:
+        await migrate.start_move(app, a["owner"])
+    assert str(refused.value) == migrate.RUNNING == "A move is already running."
+    with pytest.raises(migrate.MoveRunning):
+        await migrate.start_move(app, a["owner"], a["pid"])
+    go.set()
+    run = await finished(app, run_id)
+    assert run.status == "done" and run.counts == {"moved": 1}
+    [m] = await moves_of(app, run_id)
+    assert m.outcome == "moved"
+    assert await migrate.pending(app) == []
+    await a["c"].aclose()
+
+
+async def test_move_one_agent_moves_only_that_agent(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db(), slug="first-agent")
+    b = await legacy_agent(app, fake_target, runs_db(), slug="second-agent")
+    run_id = await migrate.start_move(app, a["owner"], a["pid"])
+    run = await finished(app, run_id)
+    assert run.project_id == a["pid"] and run.kind == "move"
+    [m] = await moves_of(app, run_id)
+    assert (m.project_id, m.outcome) == (a["pid"], "moved")
+    assert is_native((await runtime(app, a["pid"])).deployed_container)
+    assert (await runtime(app, b["pid"])).deployed_container == b["name"]
+    assert await fake_target.status(b["name"]) == "running"
+    assert [p.project_id for p in await migrate.pending(app)] == [b["pid"]]
+    for x in (a, b):
+        await x["c"].aclose()
+
+
+async def test_move_one_refuses_an_agent_not_pending(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    await move(app, a["owner"], a["pid"])
+    never, _ = await ready_project(app, a["owner"])
+    for pid in (a["pid"], never):
+        with pytest.raises(migrate.NotPending):
+            await migrate.start_move(app, a["owner"], pid)
+    assert getattr(app.state, "agent_move_run", None) is None  # a refusal holds nothing
+    async with app.state.sessionmaker() as db:
+        assert await db.scalar(select(func.count()).select_from(AgentMoveRun)) == 1
+    await a["c"].aclose()
+
+
+async def test_a_run_cut_short_by_a_restart_is_marked_and_the_next_run_finishes(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db(), slug="first-agent")
+    b = await legacy_agent(app, fake_target, runs_db(), slug="second-agent")
+    await move(app, a["owner"], a["pid"])  # moved before the restart
+    async with app.state.sessionmaker() as db:
+        cut = AgentMoveRun(kind="move", started_by=a["owner"], status="running")
+        db.add(cut)
+        await db.commit()
+        cut_id = cut.id
+    app.state.agent_move_run = cut_id  # the process that ran it is gone
+    async with app.router.lifespan_context(app):  # the API starts again
+        pass
+    async with app.state.sessionmaker() as db:
+        cut = await db.get(AgentMoveRun, cut_id)
+        assert cut.status == "interrupted" and cut.finished_at is not None
+    assert app.state.agent_move_run is None
+    [m] = await move(app, a["owner"])
+    assert (m.project_id, m.outcome) == (b["pid"], "moved")
+    assert is_native((await runtime(app, a["pid"])).deployed_container)  # stays moved
+    assert await migrate.pending(app) == []
+    for x in (a, b):
+        await x["c"].aclose()
