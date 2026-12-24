@@ -11,7 +11,9 @@ session spends on their own account). Candidates are chosen fairly in SQL (`_can
 owner at its limit contributes none, so one backlog never hides another owner's task. A build
 check's tasks (`check` scopes) are the owner's metered test work, exempt from the owner's and
 Zerolag's task ceilings as check runs are from the run ceilings: they neither wait for nor take
-those slots (`_check_candidates`), but their agent's own `concurrency` still holds.
+those slots (`_check_candidates`), but their agent's own `concurrency` still holds. A
+deployed agent that doesn't serve (undeployed, failed) starts none of its queued tasks
+(`_serving`).
 `run_admission` admits every 2 s while DBOS runs, first re-queueing a task whose stored
 workflow DBOS never started (`durable.requeue_lost_starts`); a request that creates a task
 admits at once (shielded: a request cut off never cuts a start in two). Batch items have their own ceiling (`durable.run_children`).
@@ -183,6 +185,7 @@ def _candidates(per_owner_max: int, free: int) -> Any:
             NativeTask.workflow_id.is_(None),
             NativeTask.env != _CHECK,
             owner_n < per_owner_max,
+            _serving(),
         )
         .subquery()
     )
@@ -205,6 +208,27 @@ def _candidates(per_owner_max: int, free: int) -> Any:
         .order_by(NativeTask.seq)
         .limit(free)
     )
+
+
+def _serving() -> Any:
+    """A deployed agent's queued tasks start only while it serves (`router.deployed_row`'s
+    rule: `running`, or `deploying` over a deployment that still serves): an undeployed or
+    failed agent has no model token, so its tasks would only fail. Other scopes always."""
+    from sqlalchemy import and_, exists, or_
+
+    from zerolag.runtime.models import AgentRuntime
+
+    not_serving = exists().where(
+        AgentRuntime.project_id == NativeTask.project_id,
+        ~or_(
+            AgentRuntime.deployed_status == "running",
+            and_(
+                AgentRuntime.deployed_status == "deploying",
+                AgentRuntime.agent_token_sealed.is_not(None),
+            ),
+        ),
+    )
+    return or_(NativeTask.env != "deployed", ~not_serving)
 
 
 def _wanted_concurrency() -> Any:

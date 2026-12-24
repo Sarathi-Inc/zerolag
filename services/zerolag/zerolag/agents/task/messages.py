@@ -15,6 +15,7 @@ IDEMPOTENCY_CONFLICT = "That Idempotency-Key was already used for a different ta
 BAD_WEBHOOK_URL = "The webhook URL must be a public https address."
 NO_WEBHOOK_SECRET = "This agent has no webhook secret set."
 CANCELLED = "The task was cancelled."
+TAKEN_OFFLINE = "This agent was taken offline before the task finished."
 ALL_ITEMS_FAILED = "Every item failed."
 NOTE_LIMIT = "This task already has 200 notes."
 NO_FINISH = "The model answered without calling finish."

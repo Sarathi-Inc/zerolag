@@ -707,6 +707,60 @@ async def cancel_scope(app: Any, scope: AgentScope) -> int:
     return ended
 
 
+async def end_offline(app: Any, project_id: str) -> tuple[int, bool]:
+    """The deployed agent is being taken offline (undeploy): end every unfinished task of its
+    deployed scope `cancelled` (TAKEN_OFFLINE), as a cancel does: its status first (a stop in
+    between never leaves `recover` a running task to carry on), its final event, a
+    never-started batch's items skipped, its workflow (a batch: its items; the parent writes
+    the result) cancelled, then its webhook started. Run before the undeploy drops the
+    agent's model token and secret, so nothing ends UNEXPECTED for want of them.
+    (ended, webhooks owed): the second is True when a task of the scope has a webhook that
+    may still be delivered (ended inside the retry window): the undeploy keeps the sealed
+    secret for those deliveries."""
+    from sqlalchemy import and_
+
+    scope = AgentScope(project_id, "deployed")
+    ended = 0
+    for task in await _scope_unfinished(app, scope):
+        store = store_of(app, task)
+        changed = await store.set_status(task.id, "cancelled", error=messages.TAKEN_OFFLINE)
+        now = await store.get(task.id)
+        if now is None or now.status != "cancelled":
+            continue  # it ended on its own meanwhile
+        ended += int(changed)
+        data = {"status": "cancelled", "error": now.error or messages.TAKEN_OFFLINE}
+        await store.append_event(task.id, "status", data, key=END_KEY)
+        if task.shape == "batch" and now.started_at is None:
+            await store.end_batch_items(task.id)  # its workflow stops before batch_end
+        try:
+            if changed and task.shape != "batch":
+                await cancel(app, task.id)
+            elif changed:  # its parent sweeps the items and writes the result
+                await cancel_items(app, task.id)
+        except Exception:  # DBOS is stopping: their next step sees the status and stops
+            log.exception("could not cancel an offline agent's task")
+        try:
+            await start_webhook(
+                app, TaskCtx(task.id, scope, "", task.build_id, store), task.id, "cancelled"
+            )
+        except Exception:  # DBOS isn't running: `recover` starts it at the next launch
+            log.exception("could not start an offline agent's task webhook")
+    since = _now() - timedelta(seconds=sum(WEBHOOK_BACKOFF_S))
+    async with app.state.sessionmaker() as db:
+        owed = await db.scalar(
+            select(NativeTask.seq)
+            .where(
+                NativeTask.project_id == project_id,
+                NativeTask.env == "deployed",
+                NativeTask.session == "",
+                NativeTask.webhook_url.is_not(None),
+                and_(NativeTask.finished_at.is_not(None), NativeTask.finished_at >= since),
+            )
+            .limit(1)
+        )
+    return ended, owed is not None
+
+
 async def restart_scope(app: Any, scope: AgentScope) -> int:
     """`restart_task` for every running task of the scope (Try's "Simulate a restart"):
     each restarts from its checkpoint, no step running twice. Queued tasks wait for

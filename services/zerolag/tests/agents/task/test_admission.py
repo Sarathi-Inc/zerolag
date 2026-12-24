@@ -299,6 +299,7 @@ async def test_a_queued_task_of_an_agent_redeployed_as_the_other_shape_is_interr
                 owner_id=owner,
                 slug=f"s-{project[:8]}",
                 deployed_build_id=build.id,
+                deployed_status="running",
             )
         )
         build_id = build.id
@@ -388,3 +389,30 @@ async def test_the_tick_requeues_a_task_whose_workflow_never_started(running, mo
     async with _admitting(app):
         assert (await finished(store, task.id)).status == "succeeded"
         assert (await finished(store, other.id)).status == "succeeded"
+
+
+async def test_a_deployed_agent_that_doesnt_serve_starts_no_queued_task(running):
+    """An undeployed (or failed) deployed agent has no model token: its queued tasks wait
+    instead of starting only to fail; other agents' tasks start as usual."""
+    from zerolag.runtime.models import AgentRuntime
+
+    app = running
+    project, owner = await make_project(app)
+    async with app.state.sessionmaker.begin() as db:
+        db.add(
+            AgentRuntime(
+                project_id=project,
+                owner_id=owner,
+                slug=f"s-{project[:8]}",
+                deployed_status="stopped",
+            )
+        )
+    offline = await new_task(store_for(app, project), LONG)
+    other = await new_task(store_for(app, (await make_project(app))[0]), LONG)
+    assert await admission.admit(app) == 1
+    assert set(await _started(app)) == {other.id}
+    async with app.state.sessionmaker.begin() as db:
+        rt = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project))
+        rt.deployed_status = "running"
+    assert await admission.admit(app) == 1
+    assert offline.id in await _started(app)

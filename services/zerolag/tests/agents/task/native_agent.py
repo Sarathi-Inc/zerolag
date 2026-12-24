@@ -175,6 +175,7 @@ async def _deployed(
                 project_id=project_id,
                 owner_id=owner_id,
                 slug=f"shop-{uuid.uuid4().hex[:8]}",
+                deployed_status="running",
                 agent_token_sealed=seal(MODEL_TOKEN, app.state.settings),
                 webhook_secret_sealed=(
                     seal(webhook_secret, app.state.settings) if webhook_secret else None

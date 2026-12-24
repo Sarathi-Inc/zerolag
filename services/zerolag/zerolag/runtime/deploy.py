@@ -30,8 +30,9 @@ A long-running (`task`) agent also gets a webhook secret (`whsec_` + base64 of 2
 bytes): shown once as `webhookSecret` when it is made, kept sealed on its record
 (`webhook_secret_sealed`) and across redeploys (read back like the key: from the record, or from
 a container's `WEBHOOK_SECRET` when it moves, so receivers keep verifying with it; one that
-isn't well formed or won't open is replaced), dropped by undeploy, and rotated by
-`POST /deployment/webhook-secret`, which seals a new one and restarts nothing (each delivery
+isn't well formed or won't open is replaced), dropped by undeploy (kept sealed only while the
+webhooks of the tasks undeploy ended may still be sent; the next deploy makes a new one), and
+rotated by `POST /deployment/webhook-secret`, which seals a new one and restarts nothing (each delivery
 reads the secret when it is sent). Its token carries the plan's tool-call limit and the
 long-running flag.
 
@@ -428,7 +429,9 @@ async def _prepare(
         new_secret = False
         if task is not None:
             secret = old.get("WEBHOOK_SECRET", "")
-            new_secret = rotate_secret or not _webhook_secret_ok(secret)
+            # undeployed since (no deployment recorded): a new one, as the old one went
+            # with it (a kept one only signs the deliveries the undeploy owed)
+            new_secret = rotate_secret or not _webhook_secret_ok(secret) or previous is None
             if new_secret:
                 secret = new_webhook_secret()
         plan = _Plan(
@@ -861,6 +864,21 @@ async def _shielded(coro: Any) -> None:
 
 
 async def _undeploy(app: FastAPI, project_id: str) -> AgentRuntime | None:
+    """Take the agent offline. A task agent's unfinished tasks end first, `cancelled` with a
+    plain sentence, and their webhooks start (`durable.end_offline`), while its model token
+    and webhook secret still exist. Then the container (if any) goes, the token is revoked
+    and the keys are dropped. The sealed webhook secret is kept only while a delivery may
+    still be owed (a task that ended inside the retry window has a webhook): each attempt
+    reads it when it is sent. The next deploy makes a new secret either way (`_prepare`)."""
+    from zerolag.agents.task import durable as task_durable  # lazy: the runtime imports much
+
+    async with app.state.sessionmaker() as s:
+        exists = await s.scalar(
+            select(AgentRuntime.id).where(AgentRuntime.project_id == project_id)
+        )
+    if exists is None:
+        return None
+    _ended, webhooks_owed = await task_durable.end_offline(app, project_id)
     async with app.state.sessionmaker() as s:
         runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
         if runtime is None:
@@ -878,7 +896,8 @@ async def _undeploy(app: FastAPI, project_id: str) -> AgentRuntime | None:
         runtime.agent_key_hash = None  # the key went with the container
         runtime.agent_key_sealed = None
         runtime.agent_token_sealed = None
-        runtime.webhook_secret_sealed = None  # as a container's went with it
+        if not webhooks_owed:  # else kept for the deliveries owed; a deploy makes a new one
+            runtime.webhook_secret_sealed = None  # as a container's went with it
         runtime.last_error = None
         await s.commit()
         await s.refresh(runtime)

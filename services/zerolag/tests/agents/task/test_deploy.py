@@ -271,6 +271,61 @@ async def test_undeploy_drops_the_webhook_secret(app, fake_target, no_containers
     await c.aclose()
 
 
+async def test_undeploy_ends_its_tasks_and_still_sends_their_webhooks(
+    app, running, fake_target, no_containers, hooks, monkeypatch
+):
+    """Undeploy with a running and a queued task: both end `cancelled` with a plain sentence
+    (none ends UNEXPECTED for want of the revoked token), and both webhooks are delivered,
+    signed with the agent's secret. The next deploy makes a new secret."""
+    from agents.task.conftest import new_task
+    from zerolag.agents.task import admission
+    from zerolag.agents.task.store import TaskStore
+
+    monkeypatch.setitem(durable.SHAPE_WORKFLOWS, "research", "agents.task.noop_task")
+    c, owner = await login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    first, _ = await deploy_now(app, c, pid)
+    secret = first.json()["webhookSecret"]
+    store = TaskStore(app.state.sessionmaker, AgentScope(pid, "deployed"))
+    hook = "https://hooks.example.com/done"
+    long = {"steps": 200, "delay": 0.1}
+    busy = await new_task(store, long, webhook_url=hook, concurrency=1)
+    waiting = await new_task(store, long, webhook_url=hook, concurrency=1)
+    assert await admission.admit(app) == 1
+    await _until(lambda: _status_is(store, busy.id, "running"))
+    assert (await store.get(waiting.id)).workflow_id is None
+
+    r = await c.post(f"/api/projects/{pid}/undeploy", json={})
+    assert r.status_code == 200, r.text
+    for task_id in (busy.id, waiting.id):
+        got = await store.get(task_id)
+        assert got.status == "cancelled" and got.error == messages.TAKEN_OFFLINE
+        assert await store.event_seq(task_id, "status:end") is not None
+    await _until(lambda: _count(hooks, 2))
+    assert len(hooks) == 2
+    for request in hooks:
+        assert webhooks.verify(secret, request.headers, request.content)
+        assert json.loads(request.content)["task"]["status"] == "cancelled"
+    assert {json.loads(h.content)["task"]["id"] for h in hooks} == {busy.id, waiting.id}
+    await asyncio.sleep(0.5)  # the running workflow was cancelled: nothing ends it again
+    for task_id in (busy.id, waiting.id):
+        assert (await store.get(task_id)).error == messages.TAKEN_OFFLINE
+    assert await admission.admit(app) == 0
+
+    again, _ = await deploy_now(app, c, pid)
+    new = again.json()["webhookSecret"]
+    assert _secret_ok(new) and new != secret
+    await c.aclose()
+
+
+async def _status_is(store, task_id: str, status: str) -> bool:
+    return (await store.get(task_id)).status == status
+
+
+async def _count(seen: list, n: int) -> bool:
+    return len(seen) >= n
+
+
 # --- moving a task container ----------------------------------------------------------------
 
 
