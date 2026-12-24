@@ -683,7 +683,8 @@ async def test_a_gone_container_without_a_sealed_key_is_skipped(app, fake_target
     [m] = await move(app, a["owner"])
     assert (m.outcome, m.reason) == ("skipped", migrate.GONE)
     assert migrate.GONE == (
-        "Its container is gone and its key can't be read. Deploy it from the agent's page instead."
+        "Its container is gone and its key or webhook secret can't be read. Deploy it from the "
+        "agent's page instead."
     )
     assert calls == []  # nothing deployed
     rt = await runtime(app, pid)

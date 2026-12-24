@@ -69,7 +69,10 @@ NEW_KEY = (
     "It was moved, but its old key couldn't be kept. Open the agent, rotate its key and give "
     "the new one to the apps that use it."
 )
-GONE = "Its container is gone and its key can't be read. Deploy it from the agent's page instead."
+GONE = (
+    "Its container is gone and its key or webhook secret can't be read. Deploy it from the "
+    "agent's page instead."
+)
 
 # Who the deploy history names for a move's redeploy: the Studio renders only the people
 # and tools it knows ("owner", "agent", "token", "editor", "collaborator"), and the column
