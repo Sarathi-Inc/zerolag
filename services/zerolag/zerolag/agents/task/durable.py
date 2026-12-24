@@ -641,7 +641,7 @@ async def _item_owner(app: Any, task_id: str) -> str | None:
                 if payer:
                     return payer
             return row.owner_id
-    except Exception:
+    except Exception:  # noqa: BLE001  (only the global ceiling holds then)
         log.warning("could not read a batch's owner: only the global item ceiling holds")
         return None
 
