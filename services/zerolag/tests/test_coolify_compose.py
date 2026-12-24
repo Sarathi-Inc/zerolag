@@ -82,7 +82,8 @@ def test_no_env_file():
 
 def test_api_stops_gracefully():
     """The API gives running task steps time to finish: uvicorn waits 20 s for open requests
-    (event streams), and the container gets 30 s before it is killed."""
-    assert compose()["services"]["api"]["stop_grace_period"] == "30s"
+    (event streams), the drain ends by 30 s after SIGTERM, and the container gets 45 s
+    before it is killed."""
+    assert compose()["services"]["api"]["stop_grace_period"] == "45s"
     dockerfile = (ROOT / "services/zerolag/Dockerfile").read_text()
     assert "--timeout-graceful-shutdown 20" in dockerfile

@@ -598,8 +598,9 @@ async def startup(app: FastAPI) -> None:
     """No session survives a restart: clear preview records and remove every preview
     container (only Zerolag-labelled ones) and every native session's rows (its tasks too),
     and the rows of build checks a restart cut short, then start the reaper. Each cleanup is
-    tried on its own. Runs before DBOS launches: a removed task's workflow that DBOS resumes
-    finds no task and stops."""
+    tried on its own. The API's startup runs it before DBOS launches (and so before the
+    task agents' `recover`): a removed task's workflow that DBOS resumes finds no task and
+    stops, and `recover` never sees it."""
     try:
         await store.delete_env(app.state.sessionmaker, "preview")
     except Exception:

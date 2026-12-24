@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import signal
+import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -139,14 +140,18 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await session.commit()
     except Exception:
         log.exception("could not seed invites")
+    # Try sessions' and build checks' rows (their tasks too) go before DBOS launches, so
+    # neither DBOS nor `recover` carries on with a task of theirs; orphaned preview
+    # containers go; the idle reaper starts.
+    await preview.startup(app)
     await _start_jobs(app)  # the Assistant's durable jobs: unfinished ones resume
     task_durable.resume_steps()
     task_service.set_draining(app, False)
+    app.state.stop_signal_at = None
+    # task agents' tasks, on the same DBOS: recovery, then admission every 2 s
     admitting = await _start_task_agents(app)
-    restore_signals = (
-        drain_on_signals(app) if admitting is not None else _no_restore
-    )  # draining starts at SIGTERM, before uvicorn waits for open streams  # task agents' tasks, on the same DBOS
-    await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
+    # draining starts at SIGTERM, before uvicorn waits for open streams
+    restore_signals = drain_on_signals(app) if admitting is not None else _no_restore
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
     warm = (
@@ -166,8 +171,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 task_service.set_draining(app, True)
             except Exception:
                 log.exception("could not start draining the task agents")
-            try:
-                await task_durable.drain(app.state.settings.task_drain_s)
+            try:  # measured from SIGTERM: uvicorn's wait came out of the same grace period
+                await task_durable.drain(drain_budget(app))
             except Exception:
                 log.exception("could not drain the task agents")
         restore_signals()
@@ -242,15 +247,36 @@ def _no_restore() -> None:
     return None
 
 
+# The stop's timeline, from SIGTERM: uvicorn waits up to 20 s for open requests
+# (--timeout-graceful-shutdown), then running task steps get up to `task_drain_s` (15 s) but
+# never past DRAIN_DEADLINE_S after SIGTERM, then DBOS and the closers stop. The container's
+# stop_grace_period (45 s) leaves them at least 15 s after that deadline.
+DRAIN_DEADLINE_S = 30.0
+
+
+def drain_budget(app: FastAPI, now: float | None = None) -> float:
+    """How long the stop gives running task steps: `task_drain_s`, cut so the drain ends by
+    DRAIN_DEADLINE_S after SIGTERM (when the signal handler saw one; else the whole
+    `task_drain_s`)."""
+    drain = app.state.settings.task_drain_s
+    at = getattr(app.state, "stop_signal_at", None)
+    if at is None:
+        return drain
+    now = time.monotonic() if now is None else now
+    return max(0.0, min(drain, at + DRAIN_DEADLINE_S - now))
+
+
 def drain_on_signals(app: FastAPI) -> Callable[[], None]:
     """At SIGTERM and SIGINT, before uvicorn's own wait for open connections: new tasks get a
     503, open event streams end (clients reconnect with their last id) and no new step starts;
-    then the previous handler (uvicorn's) runs. The lifespan's stop then drains the running
-    steps. Returns what puts the old handlers back. Off the main thread (tests) it does
+    then the previous handler (uvicorn's) runs, and the stop's clock starts (`drain_budget`).
+    The lifespan's stop then drains the running steps. Returns what puts the old handlers back. Off the main thread (tests) it does
     nothing: signals can't be set there."""
     previous: dict[int, Any] = {}
 
     def handler(signum: int, frame: Any) -> None:
+        if getattr(app.state, "stop_signal_at", None) is None:  # the stop's clock starts here
+            app.state.stop_signal_at = time.monotonic()
         task_service.set_draining(app, True)
         task_durable.pause_steps()
         old = previous.get(signum)

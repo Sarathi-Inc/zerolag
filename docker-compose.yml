@@ -52,8 +52,9 @@ services:
       retries: 10
 
   api:
-    # Running task steps get ~15 s to finish at a stop (ZEROLAG_TASK_DRAIN_S), then DBOS stops.
-    stop_grace_period: 30s
+    # The stop, from SIGTERM: uvicorn waits up to 20 s for open requests, running task steps
+    # get up to 15 s (ZEROLAG_TASK_DRAIN_S) but finish by 30 s, then DBOS and the closers stop.
+    stop_grace_period: 45s
     build:
       context: .
       dockerfile: services/zerolag/Dockerfile

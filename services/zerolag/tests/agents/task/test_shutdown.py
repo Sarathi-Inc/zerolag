@@ -11,7 +11,7 @@ from agents.task.served import proxied
 from agents.task.test_api import ids, read_events
 from agents.task.test_durable import _at_least, _events_ok, _start
 from zerolag.agents.task import durable, messages, service
-from zerolag.app import drain_on_signals
+from zerolag.app import DRAIN_DEADLINE_S, drain_budget, drain_on_signals
 from zerolag.assistant import runtime as jobs
 from zerolag.config import Settings
 
@@ -109,10 +109,14 @@ async def test_sigterm_drains_before_uvicorn_waits_for_streams(running):
             assert closed and ids(head)
             refused = await s.client.post("/v1/tasks", json={"input": "a"})
             assert (refused.status_code, refused.json()) == (503, {"detail": messages.DRAINING})
-            await durable.drain(5.0)
+            assert running.state.stop_signal_at >= started  # the stop's clock started here
+            budget = drain_budget(running)
+            assert 0 < budget <= running.state.settings.task_drain_s
+            assert await durable.drain(budget)  # the running step ends well inside it
             await jobs.shutdown()
-            assert time.monotonic() - started < 10
+            assert time.monotonic() - started < 5  # the drain plus DBOS's stop
         finally:
+            running.state.stop_signal_at = None
             restore()
             signal.signal(signal.SIGTERM, before)
         assert signal.getsignal(signal.SIGTERM) is not handler
@@ -130,3 +134,29 @@ def test_the_pool_and_drain_settings_have_the_planned_defaults():
     s = Settings(_env_file=None)
     assert (s.db_pool_size, s.db_max_overflow) == (20, 20)
     assert s.task_drain_s == 15.0
+
+
+def test_the_drain_budget_is_measured_from_sigterm(app):
+    """The drain ends by DRAIN_DEADLINE_S after SIGTERM, however long uvicorn's wait for open
+    requests took: the whole `task_drain_s` after a quick wait, what is left after a long one,
+    nothing past the deadline; without a signal, the whole `task_drain_s`."""
+    drain = app.state.settings.task_drain_s
+    app.state.stop_signal_at = None
+    assert drain_budget(app, now=1000.0) == drain
+    app.state.stop_signal_at = 1000.0
+    assert drain_budget(app, now=1001.0) == drain  # uvicorn's wait took a second
+    assert drain_budget(app, now=1020.0) == DRAIN_DEADLINE_S - 20  # its whole 20 s
+    assert drain_budget(app, now=1000.0 + DRAIN_DEADLINE_S + 5) == 0.0
+    app.state.stop_signal_at = None
+
+
+def test_the_stop_fits_the_containers_grace_period():
+    """uvicorn's wait (20 s) leaves the drain time before its deadline, and the grace period
+    leaves DBOS and the closers at least 15 s after it."""
+    from test_compose import compose as local
+    from test_coolify_compose import compose as coolify
+
+    assert DRAIN_DEADLINE_S > 20  # after uvicorn's longest wait the drain still gets time
+    for stack in (local(), coolify()):
+        grace = stack["services"]["api"]["stop_grace_period"]
+        assert grace.endswith("s") and float(grace[:-1]) >= DRAIN_DEADLINE_S + 15

@@ -19,8 +19,9 @@ class Settings(BaseSettings):
     # The API's connection pool (agents run inside it): this many kept, this many more at peak.
     db_pool_size: int = 20
     db_max_overflow: int = 20
-    # At stop, how long running task steps get to finish before DBOS stops (the container's
-    # stop_grace_period, 30 s, and uvicorn's --timeout-graceful-shutdown, 20 s, bound it).
+    # At stop, how long running task steps get to finish before DBOS stops; never past 30 s
+    # after SIGTERM (`app.DRAIN_DEADLINE_S`: uvicorn's 20 s wait comes first), inside the
+    # container's 45 s stop_grace_period.
     task_drain_s: float = 15.0
     anthropic_api_key: SecretStr = Field(
         default=SecretStr(""),

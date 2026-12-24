@@ -47,4 +47,4 @@ def test_testdb_keeps_nothing_and_skips_disk_syncs():
 
 
 def test_the_api_stops_gracefully():
-    assert compose()["services"]["api"]["stop_grace_period"] == "30s"
+    assert compose()["services"]["api"]["stop_grace_period"] == "45s"

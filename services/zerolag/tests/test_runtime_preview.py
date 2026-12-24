@@ -409,6 +409,33 @@ async def test_lifespan_runs_the_reaper_and_sweeps_orphans(app, fake_target, mon
     await c.aclose()
 
 
+async def test_lifespan_clears_try_and_check_rows_before_dbos_and_recovery(app, monkeypatch):
+    """Try sessions' and build checks' rows (their tasks too) go before DBOS launches and the
+    task agents' recovery runs, so neither carries on with a task about to be deleted."""
+    import zerolag.app as api
+
+    order: list[str] = []
+    real_startup = preview.startup
+
+    async def startup(app):
+        order.append("cleanup")
+        await real_startup(app)
+
+    async def start_jobs(app):
+        order.append("dbos")
+
+    async def start_task_agents(app):
+        order.append("recover")
+        return None
+
+    monkeypatch.setattr(preview, "startup", startup)
+    monkeypatch.setattr(api, "_start_jobs", start_jobs)
+    monkeypatch.setattr(api, "_start_task_agents", start_task_agents)
+    async with app.router.lifespan_context(app):
+        pass
+    assert order == ["cleanup", "dbos", "recover"]
+
+
 async def test_lifespan_without_docker_still_starts(app):
     app.state.target = Unavailable()
     async with app.router.lifespan_context(app):
