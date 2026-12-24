@@ -38,50 +38,69 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _run_json(run: AgentMoveRun) -> dict[str, Any]:
+    return {
+        "id": run.id,
+        "kind": run.kind,
+        "status": run.status,
+        "startedAt": _iso(run.started_at),
+        "finishedAt": _iso(run.finished_at),
+        "counts": run.counts,
+    }
+
+
+async def _report(s: Any, run: AgentMoveRun | None) -> tuple[dict[str, Any] | None, list[Any]]:
+    if run is None:
+        return None, []
+    rows = (
+        await s.execute(
+            select(AgentMove, Project.title)
+            .join(Project, Project.id == AgentMove.project_id)
+            .where(AgentMove.run_id == run.id)
+            .order_by(AgentMove.started_at)
+        )
+    ).all()
+    return _run_json(run), [
+        {
+            "projectId": m.project_id,
+            "name": title or "",
+            "group": m.group,
+            "outcome": m.outcome,
+            "reason": m.reason,
+            "counts": m.counts,
+            "finishedAt": _iso(m.finished_at),
+        }
+        for m, title in rows
+    ]
+
+
 @router.get("")
 async def overview(request: Request, _: Admin) -> dict[str, Any]:
     app = request.app
     items = await migrate.pending(app)
     async with app.state.sessionmaker() as s:
         run = await s.scalar(select(AgentMoveRun).order_by(AgentMoveRun.started_at.desc()))
-        rows = []
-        if run is not None:
-            rows = (
-                await s.execute(
-                    select(AgentMove, Project.title)
-                    .join(Project, Project.id == AgentMove.project_id)
-                    .where(AgentMove.run_id == run.id)
-                    .order_by(AgentMove.started_at)
-                )
-            ).all()
+        run_json, moves = await _report(s, run)
+        # The latest move run on its own, so the report stays visible after a tidy.
+        if run is not None and run.kind == "move":
+            move = {"run": run_json, "moves": moves}
+        else:
+            last_move = await s.scalar(
+                select(AgentMoveRun)
+                .where(AgentMoveRun.kind == "move")
+                .order_by(AgentMoveRun.started_at.desc())
+            )
+            move_run, move_rows = await _report(s, last_move)
+            move = None if move_run is None else {"run": move_run, "moves": move_rows}
     return {
         "docker": bool(getattr(app.state.target, "reaches_docker", False)),
         "pending": [
             {"projectId": p.project_id, "name": p.name, "slug": p.slug, "group": p.group}
             for p in items
         ],
-        "run": None
-        if run is None
-        else {
-            "id": run.id,
-            "kind": run.kind,
-            "status": run.status,
-            "startedAt": _iso(run.started_at),
-            "finishedAt": _iso(run.finished_at),
-            "counts": run.counts,
-        },
-        "moves": [
-            {
-                "projectId": m.project_id,
-                "name": title or "",
-                "group": m.group,
-                "outcome": m.outcome,
-                "reason": m.reason,
-                "counts": m.counts,
-                "finishedAt": _iso(m.finished_at),
-            }
-            for m, title in rows
-        ],
+        "run": run_json,
+        "moves": moves,
+        "move": move,
     }
 
 

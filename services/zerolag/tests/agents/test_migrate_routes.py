@@ -47,7 +47,7 @@ async def test_get_shape_with_nothing_pending(app):
         await db.commit()
     r = await c.get(BASE)
     assert r.status_code == 200
-    assert r.json() == {"docker": True, "pending": [], "run": None, "moves": []}
+    assert r.json() == {"docker": True, "pending": [], "run": None, "moves": [], "move": None}
     await c.aclose()
 
 
@@ -67,6 +67,21 @@ async def test_post_move_then_get_shows_the_run_and_its_rows(app, fake_target):
     assert m["projectId"] == a["pid"] and m["group"] == "container"
     assert m["outcome"] == "moved" and m["reason"] is None and m["finishedAt"]
     assert set(m["counts"]) >= {"runs"} and m["name"]
+    await c.aclose()
+
+
+async def test_move_report_stays_after_a_tidy(app, fake_target):
+    a = await legacy_agent(app, fake_target, runs_db())
+    c = await _admin(app, a)
+    move_id = (await c.post(f"{BASE}/move", json={})).json()["runId"]
+    await finished(app, move_id)
+    tidy_id = (await c.post(f"{BASE}/tidy", json={})).json()["runId"]
+    await finished(app, tidy_id)
+    body = (await c.get(BASE)).json()
+    assert body["run"]["id"] == tidy_id and body["run"]["kind"] == "tidy"
+    assert body["move"]["run"]["id"] == move_id and body["move"]["run"]["kind"] == "move"
+    [m] = body["move"]["moves"]
+    assert m["projectId"] == a["pid"] and m["outcome"] == "moved"
     await c.aclose()
 
 
